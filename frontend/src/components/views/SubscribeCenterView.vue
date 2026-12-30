@@ -22,16 +22,18 @@
       </div>
     </div>
 
-    <SubscriptionsView
-      v-if="activeTab === 'subscriptions'"
-      :api="api"
-      :plugin-id="pluginId"
-    />
-    <ChartsView
-      v-else
-      :api="api"
-      :plugin-id="pluginId"
-    />
+    <KeepAlive>
+      <SubscriptionsView
+        v-if="activeTab === 'subscriptions'"
+        :api="api"
+        :plugin-id="pluginId"
+      />
+      <ChartsView
+        v-else
+        :api="api"
+        :plugin-id="pluginId"
+      />
+    </KeepAlive>
   </div>
 </template>
 

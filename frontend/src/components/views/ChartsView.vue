@@ -182,7 +182,13 @@
                 {{ syncStatusLabel(chart.last_sync_status) }}
               </v-chip>
             </div>
-            <div v-if="chart.last_error" class="text-caption text-error mt-1 text-truncate" :title="chart.last_error">
+            <div
+              v-if="chart.last_error"
+              class="text-caption text-error mt-1 cursor-pointer"
+              :class="{ 'text-truncate': !expandedErrors[chart.id] }"
+              :title="expandedErrors[chart.id] ? '点击收起' : '点击展开完整报错'"
+              @click="expandedErrors[chart.id] = !expandedErrors[chart.id]"
+            >
               {{ chart.last_error }}
             </div>
           </div>
@@ -223,7 +229,7 @@
               color="error"
               title="删除规则"
               :loading="deletingId === chart.id"
-              @click="handleDelete(chart)"
+              @click="requestDelete(chart)"
             />
           </div>
         </div>
@@ -379,6 +385,50 @@
                   </div>
                 </div>
                 <v-row dense align="center">
+                  <!-- discover_custom 专属多维筛选编辑区 -->
+                  <template v-if="editorDialog.form.chart_key === 'discover_custom'">
+                    <v-col cols="6" sm="3">
+                      <v-select
+                        v-model="editorDialog.form.filters.genre"
+                        :items="discoverGenreOptions"
+                        label="类型"
+                        density="compact"
+                        variant="outlined"
+                        hide-details="auto"
+                      />
+                    </v-col>
+                    <v-col cols="6" sm="3">
+                      <v-select
+                        v-model="editorDialog.form.filters.region"
+                        :items="discoverRegionOptions"
+                        label="地区"
+                        density="compact"
+                        variant="outlined"
+                        hide-details="auto"
+                      />
+                    </v-col>
+                    <v-col cols="6" sm="3">
+                      <v-select
+                        v-model="editorDialog.form.filters.year"
+                        :items="discoverYearOptions"
+                        label="年代预设"
+                        density="compact"
+                        variant="outlined"
+                        hide-details="auto"
+                      />
+                    </v-col>
+                    <v-col cols="6" sm="3">
+                      <v-select
+                        v-model="editorDialog.form.filters.sort"
+                        :items="discoverSortOptions"
+                        label="排序方式"
+                        density="compact"
+                        variant="outlined"
+                        hide-details="auto"
+                      />
+                    </v-col>
+                  </template>
+
                   <v-col cols="6" sm="4">
                     <v-text-field
                       v-model.number="editorDialog.form.filters.year_min"
@@ -448,7 +498,7 @@
               </div>
             </v-col>
 
-            <v-col cols="12" sm="6">
+            <v-col cols="12" sm="5">
               <v-select
                 v-model="editorDialog.form.account_id"
                 :items="accountItems"
@@ -457,17 +507,35 @@
                 variant="outlined"
                 clearable
                 hide-details="auto"
+                @update:model-value="editorTargetCid = '0'"
               />
             </v-col>
-            <v-col cols="12" sm="6">
-              <v-text-field
-                v-model="editorDialog.form.target_path"
-                label="目标目录（留空用默认）"
-                placeholder="/影视/电影"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
+            <v-col cols="12" sm="7">
+              <div class="d-flex align-center ga-2">
+                <v-text-field
+                  v-model="editorDialog.form.target_path"
+                  label="目标目录（留空用默认）"
+                  placeholder="/影视/电影"
+                  prepend-inner-icon="mdi-folder-outline"
+                  density="compact"
+                  variant="outlined"
+                  hide-details="auto"
+                  class="flex-grow-1"
+                  @update:model-value="editorTargetCid = '0'"
+                />
+                <v-btn
+                  size="small"
+                  variant="tonal"
+                  color="primary"
+                  prepend-icon="mdi-folder-open-outline"
+                  class="flex-shrink-0"
+                  :disabled="!accounts.length"
+                  :title="accounts.length ? '浏览网盘目录' : '请先在插件配置中绑定网盘账号'"
+                  @click="dirPickerOpen = true"
+                >
+                  浏览目录
+                </v-btn>
+              </div>
             </v-col>
 
             <v-col cols="12" class="pt-1">
@@ -576,11 +644,12 @@
               <div class="ph-card pa-2 d-flex ga-3 h-100">
                 <div class="ph-preview-poster flex-shrink-0">
                   <img
-                    v-if="item.poster || item.poster_proxy_url || item.poster_url"
+                    v-if="(item.poster || item.poster_proxy_url || item.poster_url) && !previewBrokenMap[previewItemKey(item, idx)]"
                     :src="buildPosterProxyUrl(item, pluginId)"
                     :alt="item.title"
                     loading="lazy"
                     class="ph-preview-poster-img"
+                    @error="previewBrokenMap[previewItemKey(item, idx)] = true"
                   />
                   <v-icon v-else icon="mdi-movie-outline" color="medium-emphasis" size="24" />
                 </div>
@@ -607,6 +676,32 @@
       </v-card>
     </v-dialog>
 
+    <DirectoryPickerDialog
+      v-model="dirPickerOpen"
+      :api="api"
+      :plugin-id="pluginId"
+      mode="cloud"
+      :account-id="editorDialog.form.account_id || defaultAccountId || ''"
+      :account-name="selectedEditorAccount?.name || ''"
+      :provider="selectedEditorAccount?.provider || 'p115'"
+      :initial-path="editorDialog.form.target_path || '/'"
+      :initial-cid="editorTargetCid || '0'"
+      title="选择自动榜单目标网盘目录"
+      @select="onEditorDirSelected"
+    />
+
+    <ConfirmDialog
+      v-model="confirmDelete.open"
+      title="确认删除自动榜单"
+      :message="`确定要删除自动榜单「${confirmDelete.chart?.name || chartDisplayName(confirmDelete.chart?.source, confirmDelete.chart?.chart_key || confirmDelete.chart?.chart_id)}」吗？`"
+      warning-text="删除后将不再按该规则定时拉取榜单，已有追更订阅不受影响。"
+      confirm-text="确认删除"
+      color="error"
+      icon="mdi-delete-alert-outline"
+      :loading="Boolean(deletingId)"
+      @confirm="confirmDeleteChart"
+    />
+
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
@@ -622,13 +717,15 @@ import {
 } from "../../api/http.js";
 import { CHART_MEDIA_TYPE_OPTIONS, formatTimestamp } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
+import DirectoryPickerDialog from "../dialogs/DirectoryPickerDialog.vue";
+import ConfirmDialog from "../dialogs/ConfirmDialog.vue";
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
   pluginId: { type: String, default: "PanHub" },
 });
 
-const { snackbar, success, error: showError } = useSnackbar();
+const { snackbar, success, warning, error: showError } = useSnackbar();
 
 const sourceFilter = ref("all");
 const loading = ref(false);
@@ -646,6 +743,71 @@ const sourceFilterOptions = [
 
 const charts = ref([]);
 const accounts = ref([]);
+const defaultAccountId = ref("");
+const dirPickerOpen = ref(false);
+const editorTargetCid = ref("0");
+const expandedErrors = reactive({});
+const previewBrokenMap = reactive({});
+const confirmDelete = reactive({
+  open: false,
+  chart: null,
+});
+
+const discoverRegionOptions = [
+  { title: "全部地区", value: "all" },
+  { title: "中国大陆", value: "CN" },
+  { title: "中国香港", value: "HK" },
+  { title: "中国台湾", value: "TW" },
+  { title: "美国", value: "US" },
+  { title: "日本", value: "JP" },
+  { title: "韩国", value: "KR" },
+  { title: "英国", value: "GB" },
+  { title: "法国", value: "FR" },
+  { title: "德国", value: "DE" },
+  { title: "欧美", value: "EU" },
+  { title: "其他", value: "OTHER" },
+];
+
+const discoverYearOptions = [
+  { title: "全部年代", value: "all" },
+  { title: "2026", value: "2026" },
+  { title: "2025", value: "2025" },
+  { title: "2024", value: "2024" },
+  { title: "2023", value: "2023" },
+  { title: "2022", value: "2022" },
+  { title: "2021", value: "2021" },
+  { title: "2020", value: "2020" },
+  { title: "2010年代", value: "2010s" },
+  { title: "2000年代", value: "2000s" },
+  { title: "90年代", value: "1990s" },
+  { title: "更早", value: "earlier" },
+];
+
+const discoverSortOptions = [
+  { title: "近期热门", value: "hot" },
+  { title: "高分优先", value: "rating" },
+  { title: "最新上映", value: "latest" },
+];
+
+const discoverGenreOptions = [
+  { title: "全部类型", value: "all" },
+  { title: "剧情", value: "剧情" },
+  { title: "喜剧", value: "喜剧" },
+  { title: "动作", value: "动作" },
+  { title: "科幻", value: "科幻" },
+  { title: "悬疑", value: "悬疑" },
+  { title: "惊悚", value: "惊悚" },
+  { title: "犯罪", value: "犯罪" },
+  { title: "爱情", value: "爱情" },
+  { title: "动画", value: "动画" },
+  { title: "纪录片", value: "纪录片" },
+  { title: "奇幻", value: "奇幻" },
+  { title: "冒险", value: "冒险" },
+  { title: "战争", value: "战争" },
+  { title: "家庭", value: "家庭" },
+  { title: "综艺", value: "综艺" },
+  { title: "真人秀", value: "真人秀" },
+];
 const catalog = reactive({
   douban: [
     { chart_key: "movie-hot", name: "豆瓣热门电影", media_type: "movie" },
@@ -752,6 +914,21 @@ const accountItems = computed(() =>
     value: a.id,
   })),
 );
+
+const selectedEditorAccount = computed(() => {
+  const id = editorDialog.form.account_id || defaultAccountId.value;
+  return accounts.value.find((a) => a.id === id) || accounts.value[0] || null;
+});
+
+function onEditorDirSelected(sel) {
+  if (!sel) return;
+  editorDialog.form.target_path = sel.path || "/";
+  editorTargetCid.value = sel.cid || "0";
+}
+
+function previewItemKey(item, idx) {
+  return `${item.tmdb_id || item.douban_id || item.title || "item"}-${idx}`;
+}
 
 const logsTotalPages = computed(() => Math.max(1, Math.ceil((logsTotal.value || 0) / logsPageSize)));
 
@@ -878,6 +1055,7 @@ async function loadInitialData() {
 
   if (optRes.status === "fulfilled" && optRes.value) {
     accounts.value = Array.isArray(optRes.value.accounts) ? optRes.value.accounts : [];
+    defaultAccountId.value = optRes.value.default_account_id || "";
   }
   loading.value = false;
 }
@@ -930,13 +1108,32 @@ function openEditor(chart) {
       },
     };
   }
+  editorTargetCid.value = "0";
   editorDialog.open = true;
 }
 
 async function saveEditor() {
+  const f = editorDialog.form;
+  if (f.source === "douban" && f.chart_key === "custom") {
+    const customVal = String(f.filters?.custom_input || "").trim();
+    if (!customVal) {
+      warning("请填写自定义豆瓣榜单 URL 或 Tag");
+      return;
+    }
+  }
+  const ratingNum = Number(f.filters?.min_rating ?? 0);
+  if (Number.isNaN(ratingNum) || ratingNum < 0 || ratingNum > 10) {
+    warning("最低评分必须在 0 到 10 之间");
+    return;
+  }
+  const yMin = f.filters?.year_min;
+  const yMax = f.filters?.year_max;
+  if (yMin && yMax && Number(yMin) > Number(yMax)) {
+    warning("起始年份不能大于结束年份");
+    return;
+  }
   editorDialog.saving = true;
   try {
-    const f = editorDialog.form;
     const payload = {
       source: f.source,
       chart_key: f.chart_key,
@@ -972,6 +1169,7 @@ async function runPreview(params, title) {
   previewDialog.title = title;
   previewDialog.items = [];
   previewDialog.error = "";
+  Object.keys(previewBrokenMap).forEach((k) => delete previewBrokenMap[k]);
   previewDialog.loading = true;
   previewDialog.open = true;
   try {
@@ -1052,10 +1250,19 @@ async function handleSyncAll() {
   }
 }
 
-async function handleDelete(chart) {
+function requestDelete(chart) {
+  confirmDelete.chart = chart;
+  confirmDelete.open = true;
+}
+
+async function confirmDeleteChart() {
+  const chart = confirmDelete.chart;
+  if (!chart) return;
   deletingId.value = chart.id;
   try {
     await getClient().del(`charts/subscriptions/${chart.id}`);
+    confirmDelete.open = false;
+    confirmDelete.chart = null;
     success("已删除自动榜单");
     await fetchCharts();
   } catch (err) {
@@ -1109,5 +1316,9 @@ onMounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.cursor-pointer {
+  cursor: pointer;
 }
 </style>

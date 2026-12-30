@@ -91,15 +91,28 @@ class PanSouClient:
         self.result_limit = int(config_value(config, "search", "pansou_result_limit", 50) or 50)
         self.timeout = float(config_value(config, "search", "pansou_timeout_seconds", 30) or 30)
         proxy = str(config_value(config, "search", "http_proxy", "") or "").strip()
-        self.http = http or SearchHttpClient(timeout=self.timeout, proxy=proxy)
+        # PanSou 是用户显式配置的后端服务，允许局域网/回环地址（仍拒绝云元数据与非法协议）。
+        # 对注入的共享 HTTP 客户端做浅拷贝并单独开启 allow_private，绝不污染调用方对象。
+        if http is None:
+            self.http = SearchHttpClient(timeout=self.timeout, proxy=proxy, allow_private=True)
+        else:
+            self.http = http
+            if hasattr(http, "allow_private"):
+                try:
+                    import copy as _copy
+
+                    self.http = _copy.copy(http)
+                    self.http.allow_private = True
+                except Exception:
+                    self.http = http
         self._login_token = ""
         self._login_expires_at = 0.0
 
     # ------------------------------------------------------------------
     def _require_base(self) -> str:
-        if not self.base_url and not is_safe_http_url(self.base_url):
+        if not self.base_url:
             raise SearchSourceError("PanSou 地址未配置", source="pansou")
-        if not is_safe_http_url(self.base_url):
+        if not is_safe_http_url(self.base_url, allow_private=True):
             raise SearchSourceError(f"PanSou 地址无效: {self.base_url}", source="pansou")
         return self.base_url
 
@@ -380,7 +393,7 @@ class PanSouSearchSource(SearchSource):
         self.last_errors: list[dict[str, Any]] = []
 
     def is_configured(self) -> bool:
-        return bool(self.enabled and is_safe_http_url(self.client.base_url))
+        return bool(self.enabled and is_safe_http_url(self.client.base_url, allow_private=True))
 
     def options(self) -> dict[str, Any]:
         return {

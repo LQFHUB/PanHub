@@ -217,17 +217,12 @@
       </v-btn>
     </v-card>
 
-    <!-- 首次加载骨架屏 -->
+    <!-- 首次加载骨架屏（21 张对齐紧凑卡片高度） -->
     <div v-else-if="loading && !items.length" class="ph-poster-grid">
-      <div v-for="n in 12" :key="n" class="ph-poster-card">
+      <div v-for="n in 21" :key="n" class="ph-poster-card">
         <div class="ph-poster-ratio ph-skeleton" />
-        <div class="pa-3">
-          <div class="ph-skeleton rounded mb-2" style="height: 16px; width: 82%;" />
-          <div class="ph-skeleton rounded mb-3" style="height: 12px; width: 55%;" />
-          <div class="d-flex ga-2">
-            <div class="ph-skeleton rounded flex-grow-1" style="height: 28px;" />
-            <div class="ph-skeleton rounded flex-grow-1" style="height: 28px;" />
-          </div>
+        <div class="ph-poster-info">
+          <div class="ph-skeleton rounded" style="height: 15px; width: 82%;" />
         </div>
       </div>
     </div>
@@ -254,16 +249,17 @@
       </v-btn>
     </v-card>
 
-    <!-- 2:3 响应式海报墙 -->
+    <!-- MoviePilot「探索」风格 2:3 紧凑 5-7 列海报墙 -->
     <template v-else>
       <div class="ph-poster-grid">
         <article
           v-for="item in items"
           :key="cardKey(item)"
           class="ph-poster-card"
+          tabindex="0"
         >
-          <!-- 2:3 海报区 -->
-          <div class="ph-poster-ratio">
+          <!-- 2:3 沉浸式海报区 -->
+          <div class="ph-poster-ratio" :class="{ 'ph-skeleton': posterUrl(item) && !brokenMap[cardKey(item)] && !loadedMap[cardKey(item)] }">
             <img
               v-if="posterUrl(item) && !brokenMap[cardKey(item)]"
               :src="posterUrl(item)"
@@ -271,16 +267,18 @@
               loading="lazy"
               decoding="async"
               class="ph-poster-img"
+              :class="{ 'ph-poster-img--loaded': loadedMap[cardKey(item)] }"
+              @load="loadedMap[cardKey(item)] = true"
               @error="brokenMap[cardKey(item)] = true"
             />
             <div v-else class="ph-poster-placeholder">
-              <v-icon icon="mdi-movie-open-outline" size="30" />
+              <v-icon icon="mdi-movie-open-outline" size="28" />
               <span class="text-caption ph-line-clamp-2">{{ item.title }}</span>
             </div>
 
-            <!-- 左上角已订阅徽章 -->
+            <!-- 左上角精致已订阅徽章 -->
             <span v-if="item.subscribed" class="ph-sub-badge">
-              <v-icon icon="mdi-check" size="12" />
+              <v-icon icon="mdi-check" size="11" />
               已订阅
             </span>
 
@@ -292,63 +290,124 @@
             >
               ★ {{ Number(item.rating).toFixed(1) }}
             </span>
+
+            <!-- 海报底部渐变信息条（年份/地区/集数） -->
+            <div class="ph-poster-meta-bar" :title="formatSubMeta(item)">
+              {{ formatSubMeta(item) }}
+            </div>
+
+            <!-- 桌面端悬停/聚焦快捷操作层 -->
+            <div class="ph-poster-hover-actions">
+              <v-btn
+                size="x-small"
+                color="primary"
+                variant="flat"
+                class="ph-poster-hover-btn font-weight-medium"
+                prepend-icon="mdi-cloud-search-outline"
+                @click.stop="openQuickSearch(item)"
+              >
+                搜网盘转存
+              </v-btn>
+              <v-btn
+                size="x-small"
+                :color="item.subscribed ? 'success' : 'white'"
+                :variant="item.subscribed ? 'flat' : 'tonal'"
+                class="ph-poster-hover-btn font-weight-medium"
+                :prepend-icon="item.subscribed ? 'mdi-check' : 'mdi-bookmark-plus-outline'"
+                :loading="subscribingKey === cardKey(item)"
+                :disabled="item.subscribed"
+                @click.stop="handleSubscribe(item)"
+              >
+                {{ item.subscribed ? "已订阅" : "加入订阅" }}
+              </v-btn>
+            </div>
           </div>
 
-          <!-- 底部信息与双操作 -->
-          <div class="pa-3 d-flex flex-column flex-grow-1">
+          <!-- 紧凑 1-2 行片名区 -->
+          <div class="ph-poster-info">
             <div
-              class="text-body-2 font-weight-bold ph-line-clamp-2 ph-card-title"
+              class="ph-poster-title ph-line-clamp-2"
               :title="item.title"
             >
               {{ item.title }}
             </div>
+          </div>
 
-            <div class="text-caption text-medium-emphasis ph-line-clamp-1 mt-1 mb-3">
-              {{ formatSubMeta(item) }}
-            </div>
-
-            <div class="mt-auto d-flex align-center ga-2">
-              <v-btn
-                size="x-small"
-                color="primary"
-                variant="tonal"
-                class="flex-grow-1 font-weight-medium"
-                prepend-icon="mdi-cloud-search-outline"
-                @click="openQuickSearch(item)"
-              >
-                搜网盘
-              </v-btn>
-              <v-btn
-                size="x-small"
-                :color="item.subscribed ? 'success' : 'default'"
-                :variant="item.subscribed ? 'tonal' : 'outlined'"
-                class="flex-grow-1 font-weight-medium"
-                :prepend-icon="item.subscribed ? 'mdi-check' : 'mdi-bookmark-plus-outline'"
-                :loading="subscribingKey === cardKey(item)"
-                :disabled="item.subscribed"
-                @click="handleSubscribe(item)"
-              >
-                {{ item.subscribed ? "已订阅" : "订阅" }}
-              </v-btn>
-            </div>
+          <!-- 触屏设备兼容操作条（仅 @media (hover: none) 展示） -->
+          <div class="ph-poster-touch-actions">
+            <v-btn
+              size="x-small"
+              color="primary"
+              variant="tonal"
+              class="flex-grow-1"
+              prepend-icon="mdi-cloud-search-outline"
+              @click.stop="openQuickSearch(item)"
+            >
+              搜网盘
+            </v-btn>
+            <v-btn
+              size="x-small"
+              :color="item.subscribed ? 'success' : 'default'"
+              :variant="item.subscribed ? 'tonal' : 'outlined'"
+              icon
+              :title="item.subscribed ? '已订阅' : '加入订阅'"
+              :loading="subscribingKey === cardKey(item)"
+              :disabled="item.subscribed"
+              @click.stop="handleSubscribe(item)"
+            >
+              <v-icon :icon="item.subscribed ? 'mdi-check' : 'mdi-bookmark-plus-outline'" size="15" />
+            </v-btn>
           </div>
         </article>
       </div>
 
-      <!-- 底部加载更多 -->
-      <div class="d-flex flex-column align-center justify-center mt-6 ga-2">
-        <v-btn
-          v-if="hasMore"
+      <!-- 无限滚动哨兵与底部状态/兜底按钮 -->
+      <div ref="sentinelRef" class="ph-discover-sentinel d-flex flex-column align-center justify-center mt-6 ga-2">
+        <v-alert
+          v-if="loadMoreError"
+          type="warning"
           variant="tonal"
-          color="primary"
-          rounded="pill"
-          class="px-6"
-          :loading="loadingMore"
-          prepend-icon="mdi-chevron-down"
-          @click="loadMore"
+          density="compact"
+          class="text-caption"
+          style="max-width: 520px;"
         >
-          加载更多
-        </v-btn>
+          <div class="d-flex align-center justify-space-between ga-3">
+            <span>加载更多失败：{{ loadMoreError }}</span>
+            <v-btn
+              size="x-small"
+              color="primary"
+              variant="flat"
+              @click="retryLoadMore"
+            >
+              重试加载
+            </v-btn>
+          </div>
+        </v-alert>
+
+        <template v-else-if="loadingMore">
+          <div class="d-flex align-center ga-2 text-caption text-medium-emphasis py-2">
+            <v-progress-circular indeterminate color="primary" size="18" width="2" />
+            <span>正在加载更多影视条目…</span>
+          </div>
+        </template>
+
+        <template v-else-if="hasMore">
+          <div v-if="autoLoadBlocked" class="text-caption text-medium-emphasis mb-1">
+            上一页未新增不重复条目，已暂停自动加载
+          </div>
+          <v-btn
+            variant="tonal"
+            color="primary"
+            rounded="pill"
+            size="small"
+            class="px-6"
+            prepend-icon="mdi-chevron-down"
+            @click="loadMore(true)"
+          >
+            {{ autoLoadBlocked ? "继续加载更多" : "加载更多" }}
+          </v-btn>
+        </template>
+
         <span v-else class="text-caption text-medium-emphasis">
           已加载全部 {{ items.length }} 部结果
         </span>
@@ -460,7 +519,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import {
   buildPosterProxyUrl,
   createPanHubClient,
@@ -592,15 +651,19 @@ const mobileFilterExpanded = ref(false);
 const loading = ref(false);
 const loadingMore = ref(false);
 const errorMsg = ref("");
+const loadMoreError = ref("");
+const autoLoadBlocked = ref(false);
 const configured = ref(true);
 const setupHint = ref("");
 const items = ref([]);
 const page = ref(1);
-const pageSize = 24;
+const pageSize = 30;
 const total = ref(0);
 const hasMore = ref(false);
 const brokenMap = reactive({});
+const loadedMap = reactive({});
 const subscribingKey = ref("");
+const sentinelRef = ref(null);
 
 const quickDialog = reactive({
   open: false,
@@ -616,6 +679,8 @@ const saveChartDialog = reactive({
 });
 
 let requestSeq = 0;
+let debounceTimer = null;
+let intersectionObserver = null;
 
 const currentGenres = computed(() => {
   const key = filters.media_type === "tv" ? "tv" : "movie";
@@ -676,6 +741,51 @@ function formatSubMeta(item) {
   return parts.join(" · ") || (item.media_type === "tv" ? "剧集" : "电影");
 }
 
+function sanitizeFilters() {
+  let changed = false;
+  const validGenres = currentGenres.value.map((g) => g.value);
+  if (!validGenres.includes(filters.genre)) {
+    filters.genre = "all";
+    changed = true;
+  }
+  const validRegions = meta.regions.map((r) => r.value);
+  if (!validRegions.includes(filters.region)) {
+    filters.region = "all";
+    changed = true;
+  }
+  const validYears = meta.years.map((y) => y.value);
+  if (!validYears.includes(filters.year)) {
+    filters.year = "all";
+    changed = true;
+  }
+  const validSorts = meta.sorts.map((s) => s.value);
+  if (!validSorts.includes(filters.sort)) {
+    filters.sort = validSorts[0] || "hot";
+    changed = true;
+  }
+  const validRatings = meta.ratings.map((r) => Number(r.value));
+  if (!validRatings.includes(Number(filters.min_rating))) {
+    filters.min_rating = 0;
+    changed = true;
+  }
+  return changed;
+}
+
+function clearPendingDebounce() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+}
+
+function scheduleDiscoverFetch() {
+  clearPendingDebounce();
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null;
+    fetchDiscover(1, false);
+  }, 150);
+}
+
 async function loadMeta() {
   try {
     const data = await getClient().getDiscoverMeta();
@@ -696,20 +806,33 @@ async function loadMeta() {
     if (typeof data.tmdb_configured === "boolean") {
       meta.tmdb_configured = data.tmdb_configured;
     }
+    if (sanitizeFilters()) {
+      scheduleDiscoverFetch();
+    }
   } catch {
     // 使用内置默认元数据，保证首屏可用
   }
 }
 
 async function fetchDiscover(targetPage = 1, append = false) {
+  clearPendingDebounce();
   const seq = ++requestSeq;
   if (append) {
     loadingMore.value = true;
+    loadMoreError.value = "";
   } else {
     loading.value = true;
+    loadingMore.value = false;
     errorMsg.value = "";
+    loadMoreError.value = "";
+    autoLoadBlocked.value = false;
+    subscribingKey.value = "";
+    page.value = 1;
+    total.value = 0;
+    hasMore.value = false;
     items.value = [];
     Object.keys(brokenMap).forEach((k) => delete brokenMap[k]);
+    Object.keys(loadedMap).forEach((k) => delete loadedMap[k]);
   }
 
   try {
@@ -732,12 +855,20 @@ async function fetchDiscover(targetPage = 1, append = false) {
     const list = Array.isArray(data.items) ? data.items : [];
     if (append) {
       const seen = new Set(items.value.map(cardKey));
+      let addedCount = 0;
       for (const entry of list) {
         const k = cardKey(entry);
         if (!seen.has(k)) {
           seen.add(k);
           items.value.push(entry);
+          addedCount += 1;
         }
+      }
+      if (addedCount === 0 && Boolean(data.has_more)) {
+        // 去重后 0 新增，熔断自动触发，改由用户手动点击
+        autoLoadBlocked.value = true;
+      } else {
+        autoLoadBlocked.value = false;
       }
     } else {
       items.value = list;
@@ -748,8 +879,12 @@ async function fetchDiscover(targetPage = 1, append = false) {
   } catch (err) {
     if (seq !== requestSeq) return;
     const msg = extractErrorMessage(err, "加载影视榜单失败");
-    errorMsg.value = msg;
-    showError(msg);
+    if (append) {
+      loadMoreError.value = msg;
+    } else {
+      errorMsg.value = msg;
+      showError(msg);
+    }
   } finally {
     if (seq === requestSeq) {
       loading.value = false;
@@ -761,18 +896,22 @@ async function fetchDiscover(targetPage = 1, append = false) {
 function setFilter(key, value) {
   if (filters[key] === value) return;
   filters[key] = value;
-  fetchDiscover(1, false);
+  scheduleDiscoverFetch();
 }
 
 function onSourceChange() {
+  errorMsg.value = "";
+  loadMoreError.value = "";
+  setupHint.value = "";
+  configured.value = true;
+  sanitizeFilters();
   fetchDiscover(1, false);
 }
 
 function onMediaTypeChange() {
-  const validGenres = currentGenres.value.map((g) => g.value);
-  if (!validGenres.includes(filters.genre)) {
-    filters.genre = "all";
-  }
+  errorMsg.value = "";
+  loadMoreError.value = "";
+  sanitizeFilters();
   fetchDiscover(1, false);
 }
 
@@ -787,13 +926,52 @@ function resetFilters() {
 
 function switchToDouban() {
   filters.source = "douban";
-  fetchDiscover(1, false);
+  onSourceChange();
 }
 
-function loadMore() {
-  if (loadingMore.value || !hasMore.value) return;
+function loadMore(manual = false) {
+  if (loading.value || loadingMore.value || !hasMore.value) return;
+  if (!manual && (autoLoadBlocked.value || loadMoreError.value)) return;
   fetchDiscover(page.value + 1, true);
 }
+
+function retryLoadMore() {
+  loadMoreError.value = "";
+  loadMore(true);
+}
+
+function setupIntersectionObserver() {
+  disconnectObserver();
+  if (typeof IntersectionObserver === "undefined" || !sentinelRef.value) return;
+  intersectionObserver = new IntersectionObserver(
+    (entries) => {
+      const entry = entries[0];
+      if (entry && entry.isIntersecting) {
+        loadMore(false);
+      }
+    },
+    { rootMargin: "320px 0px", threshold: 0 },
+  );
+  intersectionObserver.observe(sentinelRef.value);
+}
+
+function disconnectObserver() {
+  if (intersectionObserver) {
+    intersectionObserver.disconnect();
+    intersectionObserver = null;
+  }
+}
+
+watch(
+  () => sentinelRef.value,
+  (el) => {
+    if (el) {
+      setupIntersectionObserver();
+    } else {
+      disconnectObserver();
+    }
+  },
+);
 
 function openQuickSearch(item) {
   quickDialog.item = item;
@@ -818,12 +996,18 @@ async function handleSubscribe(item) {
       auto_transfer: true,
     };
     await getClient().post("subscriptions", payload);
-    item.subscribed = true;
+    // 按 cardKey 在当前结果集中匹配更新，防止筛选切换后误改游离对象
+    const target = items.value.find((entry) => cardKey(entry) === key);
+    if (target) {
+      target.subscribed = true;
+    }
     success(`已添加追更订阅「${item.title}」`);
   } catch (err) {
     showError(extractErrorMessage(err, "创建订阅失败"));
   } finally {
-    subscribingKey.value = "";
+    if (subscribingKey.value === key) {
+      subscribingKey.value = "";
+    }
   }
 }
 
@@ -879,9 +1063,18 @@ async function confirmSaveChart() {
   }
 }
 
-onMounted(async () => {
-  await loadMeta();
-  await fetchDiscover(1, false);
+onMounted(() => {
+  // 并行加载筛选元数据与首屏列表，避免阻塞与覆盖用户操作
+  loadMeta();
+  fetchDiscover(1, false);
+  nextTick(() => {
+    setupIntersectionObserver();
+  });
+});
+
+onUnmounted(() => {
+  clearPendingDebounce();
+  disconnectObserver();
 });
 </script>
 
@@ -890,8 +1083,7 @@ onMounted(async () => {
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
 }
 
-.ph-card-title {
-  line-height: 1.35;
-  min-height: 2.7em;
+.ph-discover-sentinel {
+  min-height: 44px;
 }
 </style>

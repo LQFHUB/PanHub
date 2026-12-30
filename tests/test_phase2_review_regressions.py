@@ -391,10 +391,26 @@ def test_h4_media_refresh_test_validates_url_and_restricts_saved_api_key(monkeyp
 
     monkeypatch.setattr(panhub_module.urllib.request, "urlopen", fake_urlopen)
 
-    for bad in ("file:///etc/passwd", "http://127.0.0.1:8096", "ftp://emby.example.com/x"):
+    for bad in ("file:///etc/passwd", "http://169.254.169.254/latest/meta-data", "ftp://emby.example.com/x"):
         resp = instance.api_test_media_refresh({"server_type": "emby", "webhook_url": bad})
         assert resp["code"] == 4006
         assert captured == []
+    # 任意私网地址（即使 server_type=emby）不得被请求体单方面放行
+    arbitrary_private = instance.api_test_media_refresh({
+        "server_type": "emby", "webhook_url": "http://127.0.0.1:8096",
+    })
+    assert arbitrary_private["code"] == 4006
+    assert captured == []
+
+    # 与已保存 Emby 配置同源的私网地址允许访问
+    original_saved_url = instance._config.media_refresh.webhook_url
+    instance._config.media_refresh.webhook_url = "http://127.0.0.1:8096"
+    local_emby = instance.api_test_media_refresh({
+        "server_type": "emby", "webhook_url": "http://127.0.0.1:8096",
+    })
+    assert local_emby["code"] == 0
+    assert captured
+    instance._config.media_refresh.webhook_url = original_saved_url
 
     # 同源：自动附带已保存 api_key
     same = instance.api_test_media_refresh({

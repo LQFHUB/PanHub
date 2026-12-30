@@ -464,7 +464,7 @@ class ChartSubscriptionService:
         media_n = str(media_type or "all").strip().lower()
         target_media = [media_n] if media_n in {"movie", "tv"} else ["movie", "tv"]
         limit_i = max(1, int(limit or 20))
-        page_size = max(1, min(40, limit_i))
+        page_size = max(1, min(48, limit_i))
         query_source = "tmdb" if source == "tmdb" else "douban"
 
         per_media: list[list[ChartItem]] = []

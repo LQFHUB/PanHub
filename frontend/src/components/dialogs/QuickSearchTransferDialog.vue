@@ -45,6 +45,16 @@
 
       <!-- 搜索词与转存目标条 -->
       <div class="px-4 py-2 ph-quick-toolbar">
+        <v-alert
+          v-if="optionsLoaded && !transferOptions.accounts.length"
+          type="warning"
+          variant="tonal"
+          density="compact"
+          class="mb-2 text-caption"
+        >
+          当前尚未绑定网盘账号，暂无法执行一键转存或浏览目录，可先在「插件配置 → 网盘账号」完成 115 扫码登录。
+        </v-alert>
+
         <v-row dense align="center">
           <v-col cols="12" sm="4">
             <v-text-field
@@ -68,7 +78,7 @@
               variant="outlined"
               hide-details="auto"
               clearable
-              @update:model-value="targetCid = '0'"
+              @update:model-value="onAccountChange"
             />
           </v-col>
           <v-col cols="12" sm="5">
@@ -81,6 +91,7 @@
                 variant="outlined"
                 hide-details="auto"
                 class="flex-grow-1"
+                @update:model-value="targetCid = '0'"
               />
               <v-btn
                 size="small"
@@ -88,6 +99,7 @@
                 color="primary"
                 prepend-icon="mdi-folder-open-outline"
                 class="flex-shrink-0"
+                :disabled="!transferOptions.accounts.length"
                 @click="openDirPicker"
               >
                 浏览目录
@@ -120,6 +132,7 @@
               variant="tonal"
               prepend-icon="mdi-magnify"
               :loading="searching"
+              :disabled="!String(keyword || '').trim()"
               @click="runSearch(true)"
             >
               重新检索
@@ -132,6 +145,18 @@
 
       <!-- 结果主体 -->
       <v-card-text class="pa-5" style="min-height: 340px; max-height: 62vh;">
+        <v-alert
+          v-if="hasSearched && !searching && searchErrors.length"
+          type="warning"
+          variant="tonal"
+          density="compact"
+          class="mb-3 text-caption"
+        >
+          <div v-for="(errItem, idx) in searchErrors" :key="idx">
+            <strong>{{ errItem.source || "搜索源" }}：</strong>
+            {{ errItem.message || errItem.error || String(errItem) }}
+          </div>
+        </v-alert>
         <div v-if="searching" class="py-12 text-center">
           <v-progress-circular indeterminate color="primary" size="38" />
           <div class="text-body-2 text-medium-emphasis mt-3">
@@ -220,14 +245,27 @@
                 @click="copyText(res.share_url || res.url, '分享链接')"
               />
               <v-btn
+                v-if="isP115Resource(res)"
                 size="small"
                 :color="transferredMap[itemKey(res)] ? 'success' : 'primary'"
                 :variant="transferredMap[itemKey(res)] ? 'tonal' : 'flat'"
                 :prepend-icon="transferredMap[itemKey(res)] ? 'mdi-check' : 'mdi-cloud-download-outline'"
                 :loading="transferringKey === itemKey(res)"
+                :disabled="Boolean(transferredMap[itemKey(res)]) || !transferOptions.accounts.length"
                 @click="handleQuickTransfer(res)"
               >
                 {{ transferredMap[itemKey(res)] || "一键转存" }}
+              </v-btn>
+              <v-btn
+                v-else
+                size="small"
+                variant="tonal"
+                color="secondary"
+                prepend-icon="mdi-content-copy"
+                title="当前仅支持 115 网盘一键转存，非 115 资源请复制链接手动转存"
+                @click="copyText(res.share_url || res.url, '分享链接')"
+              >
+                复制链接
               </v-btn>
             </div>
           </div>
@@ -276,6 +314,7 @@ import {
 } from "../../api/http.js";
 import { CLOUD_TYPE_OPTIONS, formatBytes } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
+import { copyToClipboard } from "../../utils/clipboard.js";
 import DirectoryPickerDialog from "./DirectoryPickerDialog.vue";
 
 const props = defineProps({
@@ -294,10 +333,12 @@ const selectedCloud = ref("115");
 const searching = ref(false);
 const hasSearched = ref(false);
 const searchError = ref("");
+const searchErrors = ref([]);
 const results = ref([]);
 const total = ref(0);
 const tookMs = ref(0);
 const posterBroken = ref(false);
+const optionsLoaded = ref(false);
 
 const transferOptions = reactive({
   accounts: [],
@@ -377,6 +418,18 @@ function cloudTypeLabel(val) {
   return found ? found.title : val || "网盘";
 }
 
+function isP115Resource(res) {
+  const key = String(res?.cloud_type || res?.resource_type || "").toLowerCase();
+  if (key === "115" || key === "p115") return true;
+  const url = String(res?.share_url || res?.url || "").toLowerCase();
+  return url.includes("115.com") || url.includes("115cdn.com") || url.includes("anxia.com");
+}
+
+function onAccountChange() {
+  targetPath.value = resolveDefaultPath(props.item?.media_type);
+  targetCid.value = "0";
+}
+
 function resolveDefaultPath(mediaType) {
   if (mediaType === "movie" && transferOptions.movie_target_path) {
     return transferOptions.movie_target_path;
@@ -397,6 +450,8 @@ async function ensureTransferOptions() {
     transferOptions.tv_target_path = data.tv_target_path || "";
   } catch {
     // 忽略配置读取失败，保留已有或默认路径
+  } finally {
+    optionsLoaded.value = true;
   }
 }
 
@@ -407,6 +462,7 @@ async function runSearch(refresh = false) {
   searching.value = true;
   hasSearched.value = true;
   searchError.value = "";
+  searchErrors.value = [];
   try {
     const payload = {
       keyword: kw,
@@ -421,6 +477,7 @@ async function runSearch(refresh = false) {
     results.value = Array.isArray(data.items) ? data.items : [];
     total.value = data.total ?? results.value.length;
     tookMs.value = data.took_ms ?? 0;
+    searchErrors.value = Array.isArray(data.errors) ? data.errors : [];
   } catch (err) {
     if (seq !== searchSeq) return;
     results.value = [];
@@ -477,23 +534,27 @@ async function handleQuickTransfer(res) {
 
 async function copyText(text, label = "内容") {
   if (!text) return;
-  try {
-    await navigator.clipboard.writeText(String(text));
-    success(`已复制${label}`);
-  } catch {
-    showError("复制失败，请手动复制");
-  }
+  const ok = await copyToClipboard(String(text));
+  if (ok) success(`已复制${label}`);
+  else showError("复制失败，请手动复制");
 }
 
 watch(
   () => [props.modelValue, props.item],
   async ([open, item]) => {
-    if (!open || !item) return;
+    if (!open) {
+      // 关闭弹窗时递增序号，丢弃在途搜索回调
+      searchSeq += 1;
+      searching.value = false;
+      return;
+    }
+    if (!item) return;
     posterBroken.value = false;
     keyword.value = String(item.title || "").trim();
     selectedCloud.value = "115";
     results.value = [];
     searchError.value = "";
+    searchErrors.value = [];
     Object.keys(transferredMap).forEach((k) => delete transferredMap[k]);
 
     await ensureTransferOptions();

@@ -30,7 +30,7 @@
           variant="tonal"
           size="small"
           prepend-icon="mdi-view-dashboard-outline"
-          @click="emit('switch')"
+          @click="requestLeave('switch')"
         >
           状态概览
         </v-btn>
@@ -40,7 +40,7 @@
           size="small"
           density="compact"
           title="关闭"
-          @click="emit('close')"
+          @click="requestLeave('close')"
         />
       </div>
     </div>
@@ -137,11 +137,11 @@
                 </v-btn>
                 <v-btn
                   size="small"
-                  variant="outlined"
+                  variant="text"
                   prepend-icon="mdi-plus"
                   @click="openAccountEditor(null)"
                 >
-                  新增账号
+                  手动新增
                 </v-btn>
               </div>
             </div>
@@ -211,6 +211,15 @@
                       <span class="ph-kv-row__k">凭据状态</span>
                       <span class="ph-kv-row__v text-truncate">{{ maskedCookieText(acc) }}</span>
                     </div>
+                    <v-alert
+                      v-if="!remoteAccountInfo(acc.id)"
+                      type="warning"
+                      variant="tonal"
+                      density="compact"
+                      class="mt-2 mb-1 text-caption"
+                    >
+                      待绑定凭据：请点击下方「扫码重登」或「导入 Cookie」完成授权
+                    </v-alert>
                     <div class="ph-kv-row">
                       <span class="ph-kv-row__k">每日签到</span>
                       <span class="ph-kv-row__v">
@@ -343,7 +352,21 @@
             <div class="ph-switch-row">
               <div class="ph-switch-row__text">
                 <div class="ph-switch-row__title">同步后自动刷新媒体库</div>
-                <div class="ph-switch-row__desc">通知 Emby / Jellyfin / Plex 扫描新增或变更的 STRM 路径</div>
+                <div class="ph-switch-row__desc">
+                  通知 Emby / Jellyfin / Plex 扫描新增或变更的 STRM 路径
+                  <template v-if="form.media_refresh.enabled">
+                    · 当前：<strong>{{ mediaRefreshSummary }}</strong>
+                    <v-btn
+                      variant="text"
+                      size="x-small"
+                      color="primary"
+                      class="px-1 ml-1"
+                      @click="expandStrmAdvanced"
+                    >
+                      展开详细配置
+                    </v-btn>
+                  </template>
+                </div>
               </div>
               <div class="ph-switch-row__control">
                 <v-switch
@@ -473,8 +496,8 @@
           </div>
 
           <!-- 可折叠高级设置 -->
-          <v-expansion-panels variant="accordion" class="ph-advanced-panels mt-3">
-            <v-expansion-panel>
+          <v-expansion-panels v-model="advPanels.strm" variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel value="adv">
               <v-expansion-panel-title class="ph-adv-title">
                 <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
                 高级设置（同步调度、并发重试、生活事件与媒体库刷新参数）
@@ -539,9 +562,9 @@
                   <v-col cols="12" sm="4">
                     <v-text-field
                       v-model.number="form.sync.retry.max_attempts"
-                      label="失败重试次数"
+                      label="失败重试次数 (1-10)"
                       type="number"
-                      min="0"
+                      min="1"
                       max="10"
                       density="compact"
                       variant="outlined"
@@ -761,16 +784,57 @@
               </div>
             </div>
 
-            <v-text-field
-              v-model="form.gateway.public_base_url"
-              label="公网 / 外部访问地址 (public_base_url)"
-              placeholder="例如：https://media.example.com"
-              hint="写入 STRM 文件中的 302 跳转基址，确保播放器可访问"
-              persistent-hint
-              density="compact"
-              variant="outlined"
-              hide-details="auto"
-            />
+            <div class="d-flex flex-column ga-2">
+              <div class="d-flex flex-column flex-sm-row align-stretch align-sm-start ga-2">
+                <v-text-field
+                  v-model="form.gateway.public_base_url"
+                  label="MoviePilot 访问地址（用于生成 STRM 302 链接）"
+                  placeholder="例如：http://192.0.2.10:3000（局域网）或 https://mp.example.com（外网）"
+                  :rules="[validatePublicBaseUrlRule]"
+                  density="compact"
+                  variant="outlined"
+                  clearable
+                  hide-details="auto"
+                  class="flex-grow-1"
+                />
+                <v-btn
+                  size="small"
+                  variant="tonal"
+                  color="primary"
+                  prepend-icon="mdi-web-check"
+                  class="flex-shrink-0 mt-sm-1"
+                  @click="fillCurrentOrigin"
+                >
+                  使用当前访问地址
+                </v-btn>
+              </div>
+
+              <!-- 分段填写说明 -->
+              <div class="ph-url-guide text-caption text-medium-emphasis">
+                <div><strong>局域网观看：</strong>填写播放器可访问的 MoviePilot 内网地址（含协议与端口，如 <code>http://192.0.2.10:3000</code>）。</div>
+                <div><strong>外网播放：</strong>填写已反代或端口映射的 MoviePilot 公网域名（如 <code>https://mp.example.com</code>）。</div>
+                <div><strong>留空说明：</strong>仅需填写站点根地址，不要包含 <code>/api/v1/...</code>；留空时可能生成相对路径导致播放器无法播放。</div>
+              </div>
+
+              <!-- 留空风险告警 -->
+              <v-alert
+                v-if="showPublicBaseUrlEmptyWarning"
+                type="warning"
+                variant="tonal"
+                density="compact"
+                class="text-caption"
+              >
+                当前已启用 302 直链网关但未填写 MoviePilot 访问地址，生成的 .strm 文件将可能包含相对路径，导致 Emby / Jellyfin / Infuse / PotPlayer 无法播放。建议立即点击「使用当前访问地址」或手动填写。
+              </v-alert>
+
+              <!-- 实时 .strm 链接预览 -->
+              <div v-if="normalizedPublicBaseUrl" class="ph-strm-preview">
+                <span class="ph-strm-preview__label">STRM 链接预览</span>
+                <code class="ph-strm-preview__url">
+                  {{ normalizedPublicBaseUrl }}/api/v1/plugin/{{ pluginId || "PanHub" }}/direct-link/&lt;签名Token&gt;
+                </code>
+              </div>
+            </div>
           </div>
 
           <!-- 核心区：MediaWarp 内置托管 -->
@@ -890,8 +954,9 @@
                   <v-col cols="12" sm="6">
                     <v-text-field
                       v-model="form.mediawarp.emby_host"
-                      label="自定义 Emby 地址 (emby_host)"
+                      label="自定义 Emby 地址"
                       placeholder="例如：http://emby:8096"
+                      hint="仅开启自定义覆盖时生效（emby_host）"
                       density="compact"
                       variant="outlined"
                       hide-details="auto"
@@ -958,8 +1023,8 @@
           </div>
 
           <!-- 可折叠高级设置 -->
-          <v-expansion-panels variant="accordion" class="ph-advanced-panels mt-3">
-            <v-expansion-panel>
+          <v-expansion-panels v-model="advPanels.gateway" variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel value="adv">
               <v-expansion-panel-title class="ph-adv-title">
                 <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
                 高级设置（签名密钥、缓存 TTL、CIDR/UA 及 MediaWarp 目录与覆写参数）
@@ -1102,7 +1167,7 @@
                   <v-col cols="12" sm="4">
                     <v-text-field
                       v-model="form.mediawarp.binary_path"
-                      label="二进制路径 (binary_path)"
+                      label="MediaWarp 可执行文件路径"
                       placeholder="/usr/local/bin/mediawarp"
                       density="compact"
                       variant="outlined"
@@ -1122,7 +1187,7 @@
                   <v-col cols="12" sm="4">
                     <v-text-field
                       v-model.number="form.mediawarp.listen_port"
-                      label="本机监听端口 (listen_port)"
+                      label="本机监听端口"
                       type="number"
                       min="1"
                       max="65535"
@@ -1134,7 +1199,7 @@
                   <v-col cols="12" sm="6">
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
-                        <div class="ph-switch-row__title">启用反代转发 (proxy.enable)</div>
+                        <div class="ph-switch-row__title">启用反代转发</div>
                         <div class="ph-switch-row__desc">由 MediaWarp 反向代理上游媒体服务器</div>
                       </div>
                       <div class="ph-switch-row__control">
@@ -1151,7 +1216,7 @@
                   <v-col cols="12" sm="6">
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
-                        <div class="ph-switch-row__title">启用 STRM 直链拦截 (strm.enable)</div>
+                        <div class="ph-switch-row__title">启用 STRM 直链拦截</div>
                         <div class="ph-switch-row__desc">拦截 Emby STRM 播放请求并返回 302 直链</div>
                       </div>
                       <div class="ph-switch-row__control">
@@ -1388,8 +1453,8 @@
           </div>
 
           <!-- 可折叠高级设置 -->
-          <v-expansion-panels variant="accordion" class="ph-advanced-panels mt-3">
-            <v-expansion-panel>
+          <v-expansion-panels v-model="advPanels.search" variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel value="adv">
               <v-expansion-panel-title class="ph-adv-title">
                 <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
                 高级设置（PanSou 认证/过滤、TG 抓取频率、搜索缓存与转存策略）
@@ -1553,21 +1618,27 @@
                   <v-col cols="12" sm="6">
                     <v-textarea
                       v-model="jsonDrafts.pansou_headers"
-                      label="自定义请求头 JSON (pansou_headers)"
+                      label="自定义请求头 JSON"
+                      placeholder='{"X-Custom-Header": "value"}'
+                      :error-messages="jsonErrors.pansou_headers"
                       rows="2"
                       density="compact"
                       variant="outlined"
                       hide-details="auto"
+                      @blur="validateJsonDraft('pansou_headers', '自定义请求头')"
                     />
                   </v-col>
                   <v-col cols="12" sm="6">
                     <v-textarea
                       v-model="jsonDrafts.pansou_extra_params"
-                      label="附加请求参数 JSON (pansou_extra_params)"
+                      label="附加请求参数 JSON"
+                      placeholder='{"res": "merge"}'
+                      :error-messages="jsonErrors.pansou_extra_params"
                       rows="2"
                       density="compact"
                       variant="outlined"
                       hide-details="auto"
+                      @blur="validateJsonDraft('pansou_extra_params', '附加请求参数')"
                     />
                   </v-col>
                 </v-row>
@@ -1661,10 +1732,10 @@
                   <v-col cols="12" sm="4">
                     <v-text-field
                       v-model.number="form.transfer.max_concurrent"
-                      label="最大并发转存数"
+                      label="最大并发转存数 (1-4)"
                       type="number"
                       min="1"
-                      max="8"
+                      max="4"
                       density="compact"
                       variant="outlined"
                       hide-details="auto"
@@ -1719,7 +1790,13 @@
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
                         <div class="ph-switch-row__title">跳过已存在文件</div>
-                        <div class="ph-switch-row__desc">检测到重复文件时自动跳过</div>
+                        <div class="ph-switch-row__desc">
+                          {{
+                            form.transfer.conflict_policy === "skip"
+                              ? "检测到目标目录已有同名资源时自动跳过"
+                              : "当前冲突策略非 skip，将以「重名冲突策略」为准"
+                          }}
+                        </div>
                       </div>
                       <div class="ph-switch-row__control">
                         <v-switch
@@ -1728,6 +1805,7 @@
                           density="compact"
                           inset
                           hide-details
+                          :disabled="form.transfer.conflict_policy !== 'skip'"
                         />
                       </div>
                     </div>
@@ -1867,8 +1945,8 @@
           </div>
 
           <!-- 可折叠高级设置 -->
-          <v-expansion-panels variant="accordion" class="ph-advanced-panels mt-3">
-            <v-expansion-panel>
+          <v-expansion-panels v-model="advPanels.charts_notify" variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel value="adv">
               <v-expansion-panel-title class="ph-adv-title">
                 <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
                 高级设置（TMDB/豆瓣进阶参数、榜单过滤默认值、追更与 Webhook）
@@ -1987,7 +2065,10 @@
                       v-model.number="form.charts.year_min"
                       label="默认起始年份"
                       type="number"
+                      min="1900"
+                      max="2100"
                       placeholder="不限"
+                      clearable
                       density="compact"
                       variant="outlined"
                       hide-details="auto"
@@ -1998,7 +2079,10 @@
                       v-model.number="form.charts.year_max"
                       label="默认截止年份"
                       type="number"
+                      min="1900"
+                      max="2100"
                       placeholder="不限"
+                      clearable
                       density="compact"
                       variant="outlined"
                       hide-details="auto"
@@ -2674,6 +2758,22 @@
       @select="onDirPickerSelect"
     />
 
+    <!-- 统一二次确认弹窗（删除账号/映射/未保存离开确认） -->
+    <ConfirmDialog
+      v-model="confirmDialog.open"
+      :title="confirmDialog.title"
+      :message="confirmDialog.message"
+      :warning-text="confirmDialog.warningText"
+      :details="confirmDialog.details"
+      :confirm-text="confirmDialog.confirmText"
+      :cancel-text="confirmDialog.cancelText"
+      :color="confirmDialog.color"
+      :alert-type="confirmDialog.alertType"
+      :icon="confirmDialog.icon"
+      :loading="confirmDialog.loading"
+      @confirm="executeConfirmAction"
+    />
+
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
@@ -2708,6 +2808,7 @@ import { useAccounts } from "../composables/useAccounts.js";
 import { useSnackbar } from "../composables/useSnackbar.js";
 import QrLoginDialog from "./dialogs/QrLoginDialog.vue";
 import DirectoryPickerDialog from "./dialogs/DirectoryPickerDialog.vue";
+import ConfirmDialog from "./dialogs/ConfirmDialog.vue";
 
 const props = defineProps({
   api: { type: Object, required: true },
@@ -2720,6 +2821,12 @@ const props = defineProps({
 const emit = defineEmits(["save", "close", "switch", "layout"]);
 
 const activeTab = ref("accounts");
+const advPanels = reactive({
+  strm: [],
+  gateway: [],
+  search: [],
+  charts_notify: [],
+});
 const saving = ref(false);
 const showSignSecret = ref(false);
 const showRefreshKey = ref(false);
@@ -2743,6 +2850,25 @@ const jsonDrafts = reactive({
   pansou_headers: "{}",
   pansou_extra_params: "{}",
 });
+const jsonErrors = reactive({
+  pansou_headers: "",
+  pansou_extra_params: "",
+});
+
+const confirmDialog = reactive({
+  open: false,
+  title: "确认操作",
+  message: "",
+  warningText: "",
+  details: [],
+  confirmText: "确认",
+  cancelText: "取消",
+  color: "error",
+  alertType: "warning",
+  icon: "mdi-alert-circle-outline",
+  loading: false,
+  onConfirm: null,
+});
 
 const testingMappingId = ref("");
 const testingRefresh = ref(false);
@@ -2755,7 +2881,7 @@ const hostEmby = ref(props.initialConfig?.host_emby || null);
 const form = reactive(normalizeConfig(props.initialConfig));
 const savedSnapshot = ref("");
 
-const { snackbar, success, error: showError, info } = useSnackbar();
+const { snackbar, success, warning, error: showError, info } = useSnackbar();
 
 const {
   accounts: remoteAccounts,
@@ -2766,7 +2892,7 @@ const {
   refreshAccount,
   deleteAccount,
   triggerCheckin,
-} = useAccounts(() => props.api);
+} = useAccounts(() => props.api, () => props.pluginId);
 
 const accountDialog = reactive({
   open: false,
@@ -2820,6 +2946,162 @@ const enabledMappingCount = computed(
 );
 
 const anyMappingEnabled = computed(() => enabledMappingCount.value > 0);
+
+const mediaRefreshSummary = computed(() => {
+  const srvMap = {
+    emby: "Emby",
+    jellyfin: "Jellyfin",
+    plex: "Plex",
+    fnos: "飞牛影视",
+    webhook: "Webhook",
+  };
+  const target = form.media_refresh.webhook_url?.trim()
+    ? `${srvMap[form.media_refresh.server_type] || form.media_refresh.server_type} (${form.media_refresh.webhook_url.trim()})`
+    : "复用宿主 Emby";
+  const modeLabel = form.media_refresh.mode === "full" ? "全量刷新" : "局部路径刷新";
+  return `${target} · ${modeLabel}`;
+});
+
+function expandStrmAdvanced() {
+  advPanels.strm = ["adv"];
+}
+
+function validatePublicBaseUrlValue(raw) {
+  const val = String(raw || "").trim();
+  if (!val) return true;
+  if (/\s/.test(val)) {
+    return "访问地址不能包含空格";
+  }
+  if (/\/api\/v1\//i.test(val) || /\/direct-link/i.test(val)) {
+    return "只需填写站点根地址，不要包含 /api/v1/... 或 /direct-link 路径";
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "必须以 http:// 或 https:// 开头，例如 http://192.0.2.10:3000";
+    }
+    if (!parsed.hostname) {
+      return "访问地址缺少有效的主机名或 IP";
+    }
+    return true;
+  } catch {
+    return "请输入合法的 http:// 或 https:// 地址，例如 http://192.0.2.10:3000";
+  }
+}
+
+function validatePublicBaseUrlRule(val) {
+  return validatePublicBaseUrlValue(val);
+}
+
+const normalizedPublicBaseUrl = computed(() => {
+  const raw = String(form.gateway?.public_base_url || "").trim();
+  if (!raw) return "";
+  if (validatePublicBaseUrlValue(raw) !== true) return "";
+  return raw.replace(/\/+$/, "");
+});
+
+const hasEnabledGateway302Mapping = computed(() =>
+  form.strm_mappings.some((m) => m.enabled && (m.url_mode || "gateway_302") === "gateway_302"),
+);
+
+const showPublicBaseUrlEmptyWarning = computed(
+  () =>
+    (Boolean(form.gateway?.enabled) || hasEnabledGateway302Mapping.value) &&
+    !String(form.gateway?.public_base_url || "").trim(),
+);
+
+function fillCurrentOrigin() {
+  if (typeof window === "undefined" || !window.location?.origin) {
+    warning("无法获取当前浏览器访问地址，请手动填写");
+    return;
+  }
+  const origin = String(window.location.origin).replace(/\/+$/, "");
+  form.gateway.public_base_url = origin;
+  let isLoopback = false;
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    isLoopback =
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host === "0.0.0.0";
+  } catch {
+    isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?$/i.test(origin);
+  }
+  if (isLoopback) {
+    warning("本机回环/监听地址仅当前主机可访问，其他设备播放请改为局域网地址或公网域名");
+  } else {
+    success(`已填入当前访问地址：${origin}`);
+  }
+}
+
+function openConfirm(opts) {
+  confirmDialog.title = opts.title || "确认操作";
+  confirmDialog.message = opts.message || "";
+  confirmDialog.warningText = opts.warningText || "";
+  confirmDialog.details = Array.isArray(opts.details) ? opts.details : [];
+  confirmDialog.confirmText = opts.confirmText || "确认";
+  confirmDialog.cancelText = opts.cancelText || "取消";
+  confirmDialog.color = opts.color || "error";
+  confirmDialog.alertType = opts.alertType || "warning";
+  confirmDialog.icon = opts.icon || "mdi-alert-circle-outline";
+  confirmDialog.loading = false;
+  confirmDialog.onConfirm = typeof opts.onConfirm === "function" ? opts.onConfirm : null;
+  confirmDialog.open = true;
+}
+
+async function executeConfirmAction() {
+  if (typeof confirmDialog.onConfirm !== "function") {
+    confirmDialog.open = false;
+    return;
+  }
+  confirmDialog.loading = true;
+  try {
+    await confirmDialog.onConfirm();
+    confirmDialog.open = false;
+  } finally {
+    confirmDialog.loading = false;
+  }
+}
+
+function requestLeave(action) {
+  if (!hasUnsavedChanges.value) {
+    emit(action);
+    return;
+  }
+  openConfirm({
+    title: "存在未保存的配置更改",
+    message: action === "switch" ? "切换到状态概览将丢失当前未保存的配置修改，确认离开？" : "关闭配置窗口将丢失当前未保存的修改，确认离开？",
+    confirmText: "放弃更改并离开",
+    cancelText: "继续编辑",
+    color: "warning",
+    icon: "mdi-content-save-alert-outline",
+    onConfirm: () => {
+      emit(action);
+    },
+  });
+}
+
+function validateJsonDraft(key, label) {
+  const raw = String(jsonDrafts[key] || "").trim();
+  if (!raw) {
+    jsonErrors[key] = "";
+    return true;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      jsonErrors[key] = `${label} 必须是 JSON 对象，例如 {"key": "value"}`;
+      return false;
+    }
+    jsonErrors[key] = "";
+    return true;
+  } catch (err) {
+    jsonErrors[key] = `${label} JSON 语法错误：${err.message}`;
+    return false;
+  }
+}
 
 const tmdbNoticeDotClass = computed(() => {
   if (tmdbHostStatus.value?.configured === true) return "ph-readonly-notice__dot--success";
@@ -3322,16 +3604,49 @@ function confirmAccountEditor() {
   accountDialog.open = false;
 }
 
-async function handleRemoveAccount(idx, acc) {
-  form.accounts.splice(idx, 1);
-  if (remoteAccountInfo(acc.id)) {
-    try {
-      await deleteAccount(acc.id);
-      success(`已移除账号 ${acc.name}`);
-    } catch (err) {
-      showError(extractErrorMessage(err, "后端删除账号失败"));
+function handleRemoveAccount(idx, acc) {
+  const accName = acc?.name || acc?.id || "未命名账号";
+  const refs = [];
+  form.strm_mappings.forEach((m) => {
+    if (m.account_id === acc.id) {
+      refs.push(`STRM 映射：${m.remote_path || "/"} → ${m.local_path || "/"}`);
     }
+  });
+  if (form.transfer?.default_account_id === acc.id) {
+    refs.push("搜索与转存：当前设为默认转存账号");
   }
+  const hasRemote = Boolean(remoteAccountInfo(acc.id));
+  openConfirm({
+    title: "确认删除网盘账号",
+    message: `确定要删除账号「${accName}」吗？`,
+    warningText: hasRemote
+      ? "该账号已在后端保存凭据，删除后将立即从后端移除且不可通过「重置」恢复。"
+      : "删除后将从当前配置列表中移除该账号。",
+    details: refs.length ? [`以下配置正在引用该账号，删除后需手动调整：`, ...refs] : [],
+    confirmText: "确认删除",
+    color: "error",
+    icon: "mdi-account-remove-outline",
+    onConfirm: async () => {
+      if (hasRemote) {
+        try {
+          await deleteAccount(acc.id);
+        } catch (err) {
+          showError(extractErrorMessage(err, "后端删除账号失败"));
+          return;
+        }
+      }
+      const curIdx = form.accounts.findIndex((a) => a.id === acc.id);
+      if (curIdx >= 0) {
+        form.accounts.splice(curIdx, 1);
+      } else if (idx >= 0 && idx < form.accounts.length) {
+        form.accounts.splice(idx, 1);
+      }
+      if (hasRemote) {
+        captureSnapshot();
+      }
+      success(`已移除账号「${accName}」`);
+    },
+  });
 }
 
 function openCookieDialog(acc) {
@@ -3367,7 +3682,7 @@ async function submitCookie() {
       user_agent: cookieDialog.userAgent.trim(),
       validate: true,
       name: targetAccount?.name || cookieDialog.accountName || "115网盘",
-      provider: targetAccount?.provider || "115",
+      provider: targetAccount?.provider || "p115",
     });
     cookieDialog.cookie = "";
     cookieDialog.open = false;
@@ -3405,6 +3720,7 @@ async function onQrSuccess(data) {
       }
     });
   }
+  captureSnapshot();
 }
 
 async function handleRefreshAccount(accountId) {
@@ -3466,14 +3782,28 @@ function openMappingEditor(index) {
 }
 
 function confirmMappingEditor() {
-  if (!mappingDialog.draft.remote_path?.trim() || !mappingDialog.draft.local_path?.trim()) {
+  if (!mappingDialog.draft.account_id) {
+    showError("请先选择关联的网盘账号");
+    return;
+  }
+  const remotePath = String(mappingDialog.draft.remote_path || "").trim();
+  const localPath = String(mappingDialog.draft.local_path || "").trim();
+  if (!remotePath || !localPath) {
     showError("请先选择网盘源目录和本地 STRM 输出目录");
+    return;
+  }
+  if (!remotePath.startsWith("/")) {
+    showError("网盘源目录必须以 / 开头");
+    return;
+  }
+  if (!localPath.startsWith("/")) {
+    showError("本地 STRM 输出目录必须以 / 开头");
     return;
   }
   const cloned = {
     ...mappingDialog.draft,
-    remote_path: mappingDialog.draft.remote_path.trim(),
-    local_path: mappingDialog.draft.local_path.trim(),
+    remote_path: remotePath,
+    local_path: localPath,
     extensions: Array.isArray(mappingDialog.draft.extensions) ? [...mappingDialog.draft.extensions] : [],
     exclude_patterns: Array.isArray(mappingDialog.draft.exclude_patterns)
       ? [...mappingDialog.draft.exclude_patterns]
@@ -3488,13 +3818,26 @@ function confirmMappingEditor() {
 }
 
 function removeMapping(idx) {
-  form.strm_mappings.splice(idx, 1);
+  const target = form.strm_mappings[idx];
+  if (!target) return;
+  openConfirm({
+    title: "确认删除 STRM 目录映射",
+    message: `确定要删除映射「${target.remote_path || "/"} → ${target.local_path || "/"}」吗？`,
+    warningText: "仅移除同步配置，不会删除网盘源文件。",
+    confirmText: "确认删除",
+    color: "error",
+    icon: "mdi-folder-remove-outline",
+    onConfirm: () => {
+      form.strm_mappings.splice(idx, 1);
+      success("已移除该目录映射（点击「保存配置」后生效）");
+    },
+  });
 }
 
 async function testMapping(mapping) {
   testingMappingId.value = mapping.id;
   try {
-    const client = createPanHubClient(props.api);
+    const client = createPanHubClient(props.api, props.pluginId);
     const data = await client.post("strm/mappings/test", {
       mapping_id: mapping.id,
       account_id: mapping.account_id,
@@ -3513,7 +3856,7 @@ async function testMapping(mapping) {
 async function testMediaRefresh() {
   testingRefresh.value = true;
   try {
-    const client = createPanHubClient(props.api);
+    const client = createPanHubClient(props.api, props.pluginId);
     const data = await client.post("media-refresh/test", {
       server_type: form.media_refresh.server_type,
       webhook_url: form.media_refresh.webhook_url,
@@ -3528,9 +3871,13 @@ async function testMediaRefresh() {
 }
 
 async function applyMediaWarpConfig() {
+  if (hasUnsavedChanges.value) {
+    warning("当前有未保存配置，请先点击右下角「保存配置」后再点击「应用配置」");
+    return;
+  }
   applyingMediaWarp.value = true;
   try {
-    const client = createPanHubClient(props.api);
+    const client = createPanHubClient(props.api, props.pluginId);
     const overrides = JSON.parse(JSON.stringify(form.mediawarp.overrides || {}));
     overrides.server = {
       ...(overrides.server || {}),
@@ -3563,8 +3910,91 @@ function parseJsonObjectDraft(rawText, fieldLabel) {
   return parsed;
 }
 
+function failValidation(tab, message, options = {}) {
+  if (tab) {
+    activeTab.value = tab;
+    if (options.expandAdv && tab in advPanels) {
+      advPanels[tab] = ["adv"];
+    }
+  }
+  throw new Error(message);
+}
+
+function assertRange(val, min, max, tab, label, { integer = true, expandAdv = true } = {}) {
+  const num = Number(val);
+  if (val === "" || val === null || val === undefined || Number.isNaN(num)) {
+    failValidation(tab, `${label} 必须是有效数字`, { expandAdv });
+  }
+  if (min !== null && num < min) {
+    failValidation(tab, `${label} 不能小于 ${min}`, { expandAdv });
+  }
+  if (max !== null && num > max) {
+    failValidation(tab, `${label} 不能大于 ${max}`, { expandAdv });
+  }
+  return integer ? Math.round(num) : num;
+}
+
 function buildSavePayload() {
   const payload = JSON.parse(JSON.stringify(form));
+
+  // Tab 2: STRM 映射与同步参数校验
+  if (Array.isArray(payload.strm_mappings)) {
+    for (let i = 0; i < payload.strm_mappings.length; i += 1) {
+      const m = payload.strm_mappings[i];
+      if (!m.account_id) {
+        failValidation("strm", `第 ${i + 1} 条 STRM 映射未选择关联账号`);
+      }
+      m.remote_path = String(m.remote_path || "").trim();
+      m.local_path = String(m.local_path || "").trim();
+      if (!m.remote_path.startsWith("/") || !m.local_path.startsWith("/")) {
+        failValidation("strm", `第 ${i + 1} 条 STRM 映射的网盘与本地路径必须以 / 开头`);
+      }
+    }
+  }
+  if (payload.sync) {
+    payload.sync.concurrency = assertRange(payload.sync.concurrency, 1, 16, "strm", "同步并发任务数");
+    payload.sync.timeout_seconds = assertRange(payload.sync.timeout_seconds, 30, null, "strm", "单次同步超时（秒）");
+    payload.sync.full_scan_interval_hours = assertRange(
+      payload.sync.full_scan_interval_hours,
+      1,
+      null,
+      "strm",
+      "全量扫描间隔（小时）",
+    );
+    if (payload.sync.retry) {
+      payload.sync.retry.max_attempts = assertRange(
+        payload.sync.retry.max_attempts,
+        1,
+        10,
+        "strm",
+        "同步失败重试次数",
+      );
+    }
+  }
+
+  // Tab 3: 302 网关 public_base_url 与 MediaWarp 校验
+  if (payload.gateway) {
+    const rawBaseUrl = String(payload.gateway.public_base_url || "").trim();
+    const baseUrlCheck = validatePublicBaseUrlValue(rawBaseUrl);
+    if (baseUrlCheck !== true) {
+      failValidation("gateway", `MoviePilot 访问地址无效：${baseUrlCheck}`);
+    }
+    payload.gateway.public_base_url = rawBaseUrl ? rawBaseUrl.replace(/\/+$/, "") : "";
+    payload.gateway.token_ttl_seconds = assertRange(
+      payload.gateway.token_ttl_seconds,
+      30,
+      null,
+      "gateway",
+      "302 签名 Token 有效期（秒）",
+    );
+    payload.gateway.cache_max_entries = assertRange(
+      payload.gateway.cache_max_entries,
+      100,
+      null,
+      "gateway",
+      "302 缓存最大条目数",
+    );
+  }
   if (payload.mediawarp) {
     const portNum = Number(payload.mediawarp.listen_port);
     const validPort =
@@ -3574,31 +4004,122 @@ function buildSavePayload() {
     payload.mediawarp.emby_server_name = String(payload.mediawarp.emby_server_name || "").trim();
     payload.mediawarp.use_custom_emby = Boolean(payload.mediawarp.use_custom_emby);
     payload.mediawarp.emby_host = String(payload.mediawarp.emby_host || "").trim();
+    if (payload.mediawarp.enabled && payload.mediawarp.use_custom_emby) {
+      if (!payload.mediawarp.emby_host || !/^https?:\/\/[^/\s]+/i.test(payload.mediawarp.emby_host)) {
+        failValidation("gateway", "开启自定义 Emby 覆盖时，请填写有效的 http:// 或 https:// 地址");
+      }
+    }
     payload.mediawarp.overrides = payload.mediawarp.overrides || {};
     payload.mediawarp.overrides.server = {
       ...(payload.mediawarp.overrides.server || {}),
       port: validPort,
     };
   }
-  payload.search.pansou_headers = parseJsonObjectDraft(
-    jsonDrafts.pansou_headers,
-    "自定义请求头 (pansou_headers)",
-  );
-  payload.search.pansou_extra_params = parseJsonObjectDraft(
-    jsonDrafts.pansou_extra_params,
-    "附加请求参数 (pansou_extra_params)",
-  );
 
+  // Tab 4: 搜索与转存校验
+  if (payload.search) {
+    payload.search.pansou_url = String(payload.search.pansou_url || "").trim();
+    if (payload.search.pansou_enabled) {
+      if (!payload.search.pansou_url || !/^https?:\/\/[^/\s]+/i.test(payload.search.pansou_url)) {
+        failValidation("search", "启用 PanSou 搜索时，请填写有效的 http:// 或 https:// 服务地址");
+      }
+    }
+    payload.search.pansou_result_limit = assertRange(
+      payload.search.pansou_result_limit,
+      1,
+      200,
+      "search",
+      "PanSou 单次结果上限",
+    );
+    payload.search.pansou_timeout_seconds = assertRange(
+      payload.search.pansou_timeout_seconds,
+      5,
+      120,
+      "search",
+      "PanSou 请求超时（秒）",
+    );
+    payload.search.tg_max_messages = assertRange(
+      payload.search.tg_max_messages,
+      1,
+      200,
+      "search",
+      "Telegram 每频道最大抓取条数",
+    );
+    payload.search.tg_request_interval = assertRange(
+      payload.search.tg_request_interval,
+      0,
+      10,
+      "search",
+      "Telegram 频道请求间隔（秒）",
+      { integer: false },
+    );
+    payload.search.tg_timeout_seconds = assertRange(
+      payload.search.tg_timeout_seconds,
+      5,
+      60,
+      "search",
+      "Telegram 请求超时（秒）",
+    );
+    payload.search.max_results = assertRange(
+      payload.search.max_results,
+      1,
+      500,
+      "search",
+      "单次搜索最大合并结果数",
+    );
+    try {
+      payload.search.pansou_headers = parseJsonObjectDraft(
+        jsonDrafts.pansou_headers,
+        "自定义请求头",
+      );
+      jsonErrors.pansou_headers = "";
+    } catch (err) {
+      jsonErrors.pansou_headers = err.message;
+      failValidation("search", err.message, { expandAdv: true });
+    }
+    try {
+      payload.search.pansou_extra_params = parseJsonObjectDraft(
+        jsonDrafts.pansou_extra_params,
+        "附加请求参数",
+      );
+      jsonErrors.pansou_extra_params = "";
+    } catch (err) {
+      jsonErrors.pansou_extra_params = err.message;
+      failValidation("search", err.message, { expandAdv: true });
+    }
+  }
+  if (payload.transfer) {
+    payload.transfer.max_concurrent = assertRange(
+      payload.transfer.max_concurrent,
+      1,
+      4,
+      "search",
+      "最大并发转存数",
+    );
+  }
   if (payload.subscriptions) {
     const minSize = Number(payload.subscriptions.min_size_mb);
     const maxSize = Number(payload.subscriptions.max_size_mb);
-    payload.subscriptions.min_size_mb = !Number.isNaN(minSize) && minSize > 0 ? minSize : 0;
-    payload.subscriptions.max_size_mb = !Number.isNaN(maxSize) && maxSize > 0 ? maxSize : 0;
+    const normMin = !Number.isNaN(minSize) && minSize > 0 ? minSize : 0;
+    const normMax = !Number.isNaN(maxSize) && maxSize > 0 ? maxSize : 0;
+    if (normMax > 0 && normMin > normMax) {
+      failValidation(
+        "charts_notify",
+        "订阅体积过滤下限（最小体积）不能大于上限（最大体积）",
+        { expandAdv: true },
+      );
+    }
+    payload.subscriptions.min_size_mb = normMin;
+    payload.subscriptions.max_size_mb = normMax;
   }
+
+  // Tab 5: 榜单与通知校验
   if (payload.charts) {
     const minRating = Number(payload.charts.min_rating);
-    payload.charts.min_rating =
-      !Number.isNaN(minRating) && minRating >= 0 ? Math.min(10, minRating) : 0;
+    if (Number.isNaN(minRating) || minRating < 0 || minRating > 10) {
+      failValidation("charts_notify", "默认最低评分必须在 0 到 10 之间", { expandAdv: true });
+    }
+    payload.charts.min_rating = Math.min(10, Math.max(0, minRating));
     const yearMin =
       payload.charts.year_min === "" || payload.charts.year_min === null || payload.charts.year_min === undefined
         ? null
@@ -3607,8 +4128,13 @@ function buildSavePayload() {
       payload.charts.year_max === "" || payload.charts.year_max === null || payload.charts.year_max === undefined
         ? null
         : Number(payload.charts.year_max);
-    payload.charts.year_min = yearMin !== null && !Number.isNaN(yearMin) && yearMin > 0 ? yearMin : null;
-    payload.charts.year_max = yearMax !== null && !Number.isNaN(yearMax) && yearMax > 0 ? yearMax : null;
+    const normYearMin = yearMin !== null && !Number.isNaN(yearMin) && yearMin > 0 ? yearMin : null;
+    const normYearMax = yearMax !== null && !Number.isNaN(yearMax) && yearMax > 0 ? yearMax : null;
+    if (normYearMin !== null && normYearMax !== null && normYearMin > normYearMax) {
+      failValidation("charts_notify", "默认起始年份不能大于默认截止年份", { expandAdv: true });
+    }
+    payload.charts.year_min = normYearMin;
+    payload.charts.year_max = normYearMax;
     const limit = Number(payload.charts.limit);
     payload.charts.limit = !Number.isNaN(limit) && limit >= 1 ? Math.min(50, Math.round(limit)) : 20;
     delete payload.charts.min_vote;
@@ -3626,8 +4152,8 @@ async function handleSave() {
   try {
     const payload = buildSavePayload();
     emit("save", payload);
-    captureSnapshot();
-    success("配置已保存");
+    // 宿主 save 事件为同步派发，等待 props.initialConfig 回流时自动同步快照；同时提示已提交
+    info("配置已提交保存");
   } catch (err) {
     showError(extractErrorMessage(err, "配置校验失败"));
   } finally {
@@ -3680,6 +4206,39 @@ onMounted(() => {
   line-height: 1.35;
   color: rgba(var(--v-theme-on-surface), 0.72);
   margin-bottom: 6px;
+}
+
+.ph-url-guide {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: rgba(var(--v-theme-on-surface), 0.03);
+  border: 1px dashed rgba(var(--v-border-color), calc(var(--v-border-opacity) * 0.8));
+  line-height: 1.55;
+}
+
+.ph-strm-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: rgba(var(--v-theme-primary), 0.06);
+  border: 1px solid rgba(var(--v-theme-primary), 0.2);
+}
+
+.ph-strm-preview__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgb(var(--v-theme-primary));
+  flex-shrink: 0;
+}
+
+.ph-strm-preview__url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  color: rgb(var(--v-theme-on-surface));
 }
 
 .ph-adv-title {

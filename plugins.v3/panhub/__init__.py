@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from types import SimpleNamespace
 from urllib.parse import urlparse
 import inspect
 from pathlib import Path
@@ -199,12 +200,22 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         TransferServiceError,
     )
 
-try:  # MoviePilot 宿主 FastAPI 响应类型（离线环境可为空）
-    from fastapi.responses import JSONResponse, RedirectResponse, Response as FastAPIResponse
+try:  # MoviePilot 宿主 FastAPI 请求/响应类型（离线环境可为空）
+    from fastapi import Request as FastAPIRequest
+    from fastapi.responses import (
+        JSONResponse,
+        RedirectResponse,
+        Response as FastAPIResponse,
+        StreamingResponse,
+    )
 except Exception:  # pragma: no cover - 离线 / 无 FastAPI 依赖
+    class FastAPIRequest:  # type: ignore[no-redef]
+        """离线环境占位类型，仅供类型注解使用。"""
+
     JSONResponse = None  # type: ignore[assignment]
     RedirectResponse = None  # type: ignore[assignment]
     FastAPIResponse = None  # type: ignore[assignment]
+    StreamingResponse = None  # type: ignore[assignment]
 
 try:  # 可选的同步 HTTP 客户端（Webhook 通知禁用自动重定向）
     import httpx
@@ -389,6 +400,32 @@ def _restore_masked_placeholders(old_value: Any, new_value: Any) -> Any:
     return copy.deepcopy(new_value)
 
 
+def _strip_unresolved_masked_values(value: Any) -> Any:
+    """递归移除仍未解析的脱敏占位符，避免把 ``***`` 持久化进真实配置。"""
+    if isinstance(value, dict):
+        cleaned: Dict[str, Any] = {}
+        for key, item in value.items():
+            if isinstance(item, str) and _is_masked_secret(item):
+                continue
+            cleaned[key] = _strip_unresolved_masked_values(item)
+        return cleaned
+    if isinstance(value, list):
+        out: List[Any] = []
+        for item in value:
+            if isinstance(item, str) and _is_masked_secret(item):
+                continue
+            out.append(_strip_unresolved_masked_values(item))
+        return out
+    return value
+
+
+def _first_real_secret(*values: Any) -> str:
+    for value in values:
+        if isinstance(value, str) and value.strip() and not _is_masked_secret(value):
+            return value
+    return ""
+
+
 def _field(obj: Any, name: str, default: Any = None) -> Any:
     """兼容字典与对象读取字段值。"""
     if obj is None:
@@ -456,7 +493,7 @@ class PanHub(_PluginBase):
         "Phase 2 新增跨源（PanSou/Telegram）资源搜索、115 转存、独立洗版订阅与豆瓣/TMDB 榜单订阅。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.4.1"
+    plugin_version = "0.5.0"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -2595,18 +2632,47 @@ class PanHub(_PluginBase):
     def api_test_media_refresh(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """测试媒体服务器或 Webhook 地址连通性（携带已保存或入参 API Key）。"""
         request = payload if isinstance(payload, dict) else {}
-        server_type = str(request.get("server_type") or "webhook").strip().lower()
+        saved_refresh = _field(self._config, "media_refresh", None)
+        server_type = str(
+            request.get("server_type")
+            or _field(saved_refresh, "server_type", "webhook")
+            or "webhook"
+        ).strip().lower()
         webhook_url = str(request.get("webhook_url") or "").strip()
         effective_emby = self._resolve_effective_emby_safe()
         if not webhook_url and server_type in ("emby", "jellyfin") and effective_emby.get("host"):
             webhook_url = str(effective_emby.get("host") or "").strip()
         if not webhook_url:
             return self._err("未配置媒体服务器或 Webhook 地址", 4006)
+        target_origin = _url_origin(webhook_url)
+        allowed_private_origins: set = set()
+        emby_host_url = str(effective_emby.get("host") or "").strip()
+        if emby_host_url:
+            origin = _url_origin(emby_host_url)
+            if origin is not None:
+                allowed_private_origins.add(origin)
+        saved_type = str(_field(saved_refresh, "server_type", "") or "").strip().lower()
+        saved_configured_url = str(
+            _field(saved_refresh, "webhook_url", "")
+            or _field(saved_refresh, "server_url", "")
+            or ""
+        ).strip()
+        if saved_type in ("emby", "jellyfin") and saved_configured_url:
+            origin = _url_origin(saved_configured_url)
+            if origin is not None:
+                allowed_private_origins.add(origin)
+        allow_private_target = bool(
+            server_type in ("emby", "jellyfin")
+            and target_origin is not None
+            and target_origin in allowed_private_origins
+        )
         try:
-            webhook_url = validate_http_url(webhook_url)
+            webhook_url = validate_http_url(
+                webhook_url,
+                allow_private=allow_private_target,
+            )
         except ValueError as exc:
             return self._err(f"媒体服务器或 Webhook 地址不安全: {exc}", 4006)
-        saved_refresh = _field(self._config, "media_refresh", None)
         incoming_key = request.get("api_key")
         if incoming_key is not None and not _is_masked_secret(incoming_key):
             api_key = str(incoming_key).strip()
@@ -2726,20 +2792,99 @@ class PanHub(_PluginBase):
         message = f"已清空 {cleared} 条直链缓存"
         return self._ok({"cleared": cleared, "cache_size": 0, "message": message}, msg=message)
 
-    def api_issue_direct_link(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    @staticmethod
+    def _derive_public_base_url(request_obj: Any) -> str:
+        """从请求对象推导合法绝对站点地址；失败返回空字符串。"""
+        if request_obj is None:
+            return ""
+        raw = ""
+        try:
+            base_url = getattr(request_obj, "base_url", None)
+            if base_url:
+                raw = str(base_url)
+        except Exception:
+            raw = ""
+        if not raw:
+            try:
+                headers = getattr(request_obj, "headers", None) or {}
+                lower = {str(k).lower(): str(v) for k, v in dict(headers).items()}
+                host = lower.get("x-forwarded-host") or lower.get("host") or ""
+                proto = lower.get("x-forwarded-proto") or "http"
+                if host:
+                    raw = f"{proto}://{host}"
+            except Exception:
+                raw = ""
+        raw = raw.strip().rstrip("/")
+        if not raw:
+            return ""
+        try:
+            parsed = urlparse(raw)
+        except Exception:
+            return ""
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return ""
+        if parsed.username or parsed.password:
+            return ""
+        return raw.rstrip("/")
+
+    def _resolve_public_base_url(
+        self,
+        gateway: Any,
+        gateway_cfg: Any,
+        request_obj: Any = None,
+    ) -> tuple[str, list[str]]:
+        """解析网关外部访问根地址并返回 (base_url, warnings)。"""
+        warnings: List[str] = []
+        base = str(getattr(gateway, "public_base_url", "") or "").strip().rstrip("/")
+        if base:
+            return base, warnings
+        try:
+            base = str(_field(gateway_cfg, "public_base_url", "") or "").strip().rstrip("/")
+        except Exception:
+            base = ""
+        if base:
+            return base, warnings
+        derived = self._derive_public_base_url(request_obj)
+        if derived:
+            _LOGGER.info("PanHub public_base_url 未配置，已从请求地址自动兜底: %s", derived)
+            return derived, warnings
+        # 宿主配置 APP_DOMAIN 兜底
+        try:
+            from app.core.config import settings as _host_settings  # type: ignore
+            host_domain = str(getattr(_host_settings, "APP_DOMAIN", "") or "").strip().rstrip("/")
+        except Exception:
+            host_domain = ""
+        if host_domain:
+            candidate = self._derive_public_base_url(SimpleNamespace(base_url=host_domain))
+            if candidate:
+                _LOGGER.info("PanHub public_base_url 未配置，已从宿主 APP_DOMAIN 自动兜底: %s", candidate)
+                return candidate, warnings
+        warning = (
+            "gateway.public_base_url 未配置且无法从请求推导绝对地址，"
+            "生成的直链为相对路径，Emby/Jellyfin/播放器可能无法直接播放"
+        )
+        warnings.append(warning)
+        _LOGGER.warning("PanHub 302 网关警告: %s", warning)
+        return "", warnings
+
+    def api_issue_direct_link(
+        self,
+        payload: Optional[Dict[str, Any]] = None,
+        request: FastAPIRequest = None,
+    ) -> Dict[str, Any]:
         """为指定资产签发短时 HMAC 签名 302 直链（调试或前端预览用）。"""
-        request = payload if isinstance(payload, dict) else {}
+        req_payload = payload if isinstance(payload, dict) else {}
         gateway = getattr(self, "_gateway", None)
         if gateway is None:
             return self._err("302 网关未初始化", 5007)
         gateway_cfg = _field(self._config, "gateway", None)
         if not bool(_field(gateway_cfg, "enabled", True)):
             return self._err("302 直链网关已关闭", 4008)
-        provider_id = str(request.get("provider") or "p115")
-        account_id = str(request.get("account_id") or "")
-        file_id = str(request.get("file_id") or "")
-        pickcode = request.get("pickcode")
-        asset_id = request.get("asset_id")
+        provider_id = str(req_payload.get("provider") or "p115")
+        account_id = str(req_payload.get("account_id") or "")
+        file_id = str(req_payload.get("file_id") or "")
+        pickcode = req_payload.get("pickcode")
+        asset_id = req_payload.get("asset_id")
         if asset_id and (not account_id or not file_id):
             store = getattr(self, "_store", None)
             if store is not None:
@@ -2755,8 +2900,8 @@ class PanHub(_PluginBase):
                     pass
         if not account_id or not file_id:
             return self._err("缺少 account_id 或 file_id", 400)
-        user_agent = str(request.get("user_agent") or _field(gateway_cfg, "user_agent", "") or "").strip() or None
-        ttl_seconds = request.get("ttl_seconds")
+        user_agent = str(req_payload.get("user_agent") or _field(gateway_cfg, "user_agent", "") or "").strip() or None
+        ttl_seconds = req_payload.get("ttl_seconds")
         try:
             token = gateway.issue_token(
                 provider_id,
@@ -2767,24 +2912,37 @@ class PanHub(_PluginBase):
                 ttl_seconds=int(ttl_seconds) if ttl_seconds else None,
             )
             payload_data = gateway.token_payload(token) or {}
-            base_url = str(getattr(gateway, "public_base_url", "") or "").strip()
+            base_url, warnings = self._resolve_public_base_url(gateway, gateway_cfg, request)
             prefix = str(getattr(gateway, "route_prefix", "/api/v1/plugin/PanHub/direct-link")).rstrip("/")
             url = f"{base_url.rstrip('/')}{prefix}/{token}" if base_url else f"{prefix}/{token}"
         except Exception as exc:
             return self._err(f"签发直链失败: {type(exc).__name__}: {exc}", 5007)
-        return self._ok(
-            {
-                "url": url,
-                "token": token,
-                "expires_at": payload_data.get("exp"),
-                "provider": provider_id,
-                "account_id": account_id,
-                "file_id": file_id,
-            }
-        )
+        data = {
+            "url": url,
+            "token": token,
+            "expires_at": payload_data.get("exp"),
+            "provider": provider_id,
+            "account_id": account_id,
+            "file_id": file_id,
+            "public_base_url": base_url,
+            "relative_url": not bool(base_url),
+            "warnings": warnings,
+        }
+        if warnings:
+            data["warning"] = warnings[0]
+        return self._ok(data)
 
-    def api_direct_link(self, token: str, format: str = "redirect", client_ip: Optional[str] = None) -> Any:
-        """校验 HMAC 签名 token 并解析直链，支持 302 RedirectResponse 与 JSON 回退。"""
+    def api_direct_link(
+        self,
+        token: str,
+        format: Optional[str] = None,
+        client_ip: Optional[str] = None,
+        request: FastAPIRequest = None,
+        mode: Optional[str] = None,
+        range_header: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Any:
+        """校验签名 token 并解析直链：自动选择 302 跳转或服务端流式代理。"""
         gateway = getattr(self, "_gateway", None)
         if gateway is None:
             return self._json_response(self._err("302 网关未初始化", 5003), 503)
@@ -2792,6 +2950,12 @@ class PanHub(_PluginBase):
         config_enabled = bool(_field(gateway_cfg, "enabled", True))
         if not config_enabled or not bool(getattr(gateway, "enabled", True)):
             return self._json_response(self._err("302 直链网关已关闭", 4008), 403)
+        if client_ip in (None, "") and request is not None:
+            try:
+                client_obj = getattr(request, "client", None)
+                client_ip = getattr(client_obj, "host", None) if client_obj is not None else None
+            except Exception:
+                client_ip = None
         configured_cidrs = list(_field(gateway_cfg, "allowed_client_cidrs", []) or [])
         if configured_cidrs:
             allowed_client = is_client_ip_allowed(client_ip, configured_cidrs)
@@ -2827,31 +2991,141 @@ class PanHub(_PluginBase):
         link_url = str(getattr(link, "url", "") or "")
         if not link_url:
             return self._json_response(self._err("直链解析结果为空", 404), 404)
-        if str(format or "").strip().lower() == "json":
+
+        fmt = str(format or "").strip().lower()
+        mode_n = str(mode or "").strip().lower()
+        requires_proxy = False
+        try:
+            requires_proxy = bool(gateway.link_requires_proxy(link))
+        except Exception:
+            requires_proxy = bool(getattr(link, "requires_proxy", False))
+        if fmt == "json":
             return self._ok(
                 {
                     "url": link_url,
                     "expires_at": getattr(link, "expires_at", None),
                     "user_agent": getattr(link, "user_agent", None),
                     "headers": getattr(link, "headers", {}) or {},
+                    "requires_proxy": requires_proxy,
                     "status_code": 302,
                 }
             )
-        headers = {"Cache-Control": "no-store"}
-        if RedirectResponse is not None:
+        force_redirect = fmt in {"redirect", "302"} or mode_n in {"redirect", "302"}
+        force_proxy = fmt in {"proxy", "stream"} or mode_n in {"proxy", "stream"}
+        use_proxy = force_proxy or (requires_proxy and not force_redirect)
+        if not use_proxy:
+            redirect_headers = {"Cache-Control": "no-store"}
+            if RedirectResponse is not None:
+                try:
+                    return RedirectResponse(url=link_url, status_code=302, headers=redirect_headers)
+                except Exception:
+                    pass
+            return self._ok(
+                {
+                    "url": link_url,
+                    "location": link_url,
+                    "status_code": 302,
+                    "redirect": True,
+                    "expires_at": getattr(link, "expires_at", None),
+                    "user_agent": getattr(link, "user_agent", None),
+                    "headers": getattr(link, "headers", {}) or {},
+                }
+            )
+
+        # 服务端流式代理：携带上游 Cookie + 签发 UA，透传 Range 并流式返回
+        req_headers: Dict[str, str] = {}
+        if isinstance(headers, dict):
+            req_headers.update({str(k): str(v) for k, v in headers.items()})
+        if request is not None:
             try:
-                return RedirectResponse(url=link_url, status_code=302, headers=headers)
+                raw_req_headers = getattr(request, "headers", None) or {}
+                for key, value in dict(raw_req_headers).items():
+                    req_headers.setdefault(str(key), str(value))
             except Exception:
                 pass
+        lower_req_headers = {str(k).lower(): str(v) for k, v in req_headers.items()}
+        if not range_header:
+            range_header = lower_req_headers.get("range")
+        method = "GET"
+        if request is not None:
+            try:
+                method = str(getattr(request, "method", "GET") or "GET").upper()
+            except Exception:
+                method = "GET"
+        if method not in {"GET", "HEAD"}:
+            method = "GET"
+        try:
+            stream = gateway.open_stream(
+                link,
+                method=method,
+                range_header=range_header,
+                request_headers=req_headers,
+            )
+        except Exception as exc:
+            return self._json_response(
+                self._err(f"直链代理拉流失败: {type(exc).__name__}: {exc}", 502),
+                502,
+            )
+        upstream_headers = getattr(stream, "headers", {}) or {}
+        response_headers: Dict[str, str] = {}
+        header_name_map = {
+            "content-type": "Content-Type",
+            "content-length": "Content-Length",
+            "content-range": "Content-Range",
+            "accept-ranges": "Accept-Ranges",
+            "content-disposition": "Content-Disposition",
+            "etag": "ETag",
+            "last-modified": "Last-Modified",
+            "cache-control": "Cache-Control",
+        }
+        for lowered, title in header_name_map.items():
+            value = upstream_headers.get(lowered) or upstream_headers.get(title)
+            if value is not None and str(value) != "":
+                response_headers[title] = str(value)
+        response_headers.setdefault("Accept-Ranges", "bytes")
+        response_headers.setdefault("Cache-Control", "no-store")
+        status_code = int(getattr(stream, "status_code", 200) or 200)
+        media_type = response_headers.pop("Content-Type", "application/octet-stream")
+        if StreamingResponse is not None:
+            try:
+                if method == "HEAD":
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+                    return FastAPIResponse(
+                        status_code=status_code,
+                        headers=response_headers,
+                        media_type=media_type,
+                    ) if FastAPIResponse is not None else self._ok(
+                        {"proxy": True, "status_code": status_code, "headers": response_headers}
+                    )
+                return StreamingResponse(
+                    stream.iter_chunks(),
+                    status_code=status_code,
+                    headers=response_headers,
+                    media_type=media_type,
+                )
+            except Exception:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+                raise
+        # 离线 / 无 FastAPI 环境：返回可诊断的代理响应描述
+        try:
+            stream.close()
+        except Exception:
+            pass
         return self._ok(
             {
+                "proxy": True,
+                "stream": True,
+                "status_code": status_code,
+                "headers": response_headers,
+                "media_type": media_type,
                 "url": link_url,
-                "location": link_url,
-                "status_code": 302,
-                "redirect": True,
-                "expires_at": getattr(link, "expires_at", None),
-                "user_agent": getattr(link, "user_agent", None),
-                "headers": getattr(link, "headers", {}) or {},
+                "requires_proxy": True,
             }
         )
 
@@ -3036,10 +3310,58 @@ class PanHub(_PluginBase):
         if isinstance(overrides_raw, dict):
             old_mediawarp = _field(self._config, "mediawarp", None)
             old_overrides = _field(old_mediawarp, "overrides", None)
+            old_override_map = old_overrides if isinstance(old_overrides, dict) else {}
             overrides = _restore_masked_placeholders(
-                old_overrides if isinstance(old_overrides, dict) else {},
+                old_override_map,
                 overrides_raw,
             )
+            if isinstance(overrides, dict):
+                old_media_server = old_override_map.get("MediaServer")
+                old_proxy = old_override_map.get("proxy")
+                old_new_auth = (
+                    old_media_server.get("AUTH")
+                    if isinstance(old_media_server, dict)
+                    else ""
+                )
+                old_legacy_auth = (
+                    old_proxy.get("emby_api_key")
+                    if isinstance(old_proxy, dict)
+                    else ""
+                )
+                try:
+                    effective_emby = self._resolve_effective_emby_safe()
+                except Exception:
+                    effective_emby = {}
+                effective_auth = str(effective_emby.get("apikey") or "")
+                media_server = overrides.get("MediaServer")
+                if (
+                    isinstance(media_server, dict)
+                    and isinstance(media_server.get("AUTH"), str)
+                    and _is_masked_secret(media_server.get("AUTH"))
+                ):
+                    fallback_auth = _first_real_secret(
+                        old_new_auth,
+                        old_legacy_auth,
+                        _field(old_mediawarp, "emby_api_key", ""),
+                        effective_auth,
+                    )
+                    if fallback_auth:
+                        media_server["AUTH"] = fallback_auth
+                proxy_section = overrides.get("proxy")
+                if (
+                    isinstance(proxy_section, dict)
+                    and isinstance(proxy_section.get("emby_api_key"), str)
+                    and _is_masked_secret(proxy_section.get("emby_api_key"))
+                ):
+                    fallback_legacy = _first_real_secret(
+                        old_legacy_auth,
+                        old_new_auth,
+                        _field(old_mediawarp, "emby_api_key", ""),
+                        effective_auth,
+                    )
+                    if fallback_legacy:
+                        proxy_section["emby_api_key"] = fallback_legacy
+                overrides = _strip_unresolved_masked_values(overrides)
         else:
             overrides = None
         write_file = bool(request.get("write_file", True))
@@ -3058,6 +3380,17 @@ class PanHub(_PluginBase):
         data["restarted"] = restarted
         if data.get("error"):
             return self._err(f"应用 MediaWarp 配置失败: {data.get('error')}", 5010, data)
+        mediawarp_cfg = _field(self._config, "mediawarp", None)
+        if mediawarp_cfg is not None:
+            try:
+                _set_field(
+                    mediawarp_cfg,
+                    "overrides",
+                    copy.deepcopy(dict(getattr(manager, "overrides", {}) or {})),
+                )
+                self._persist_config()
+            except Exception as exc:
+                _LOGGER.warning("PanHub MediaWarp 配置持久化失败: %s", exc)
         message = "MediaWarp 配置已应用"
         data["message"] = message
         return self._ok(data, msg=message)
@@ -3316,10 +3649,11 @@ class PanHub(_PluginBase):
         self,
         enabled: Any = None,
         keyword: Optional[str] = None,
+        status: Optional[str] = None,
         page: Any = 1,
         page_size: Any = 50,
     ) -> Dict[str, Any]:
-        """分页列出独立订阅。"""
+        """分页列出独立订阅（支持 status=active/paused/completed 服务端过滤）。"""
         service = self._subscription_service
         if service is None:
             return self._err("订阅服务未初始化", 5001)
@@ -3334,6 +3668,7 @@ class PanHub(_PluginBase):
             return self._ok(service.list(
                 enabled=self._optional_bool(enabled),
                 keyword=str(keyword or ""),
+                status=str(status or "").strip() or None,
                 page=page_i,
                 page_size=size_i,
             ))
@@ -3791,7 +4126,7 @@ class PanHub(_PluginBase):
         genre: Any = "all",
         sort: Any = "hot",
         page: Any = 1,
-        page_size: Any = 20,
+        page_size: Any = 30,
     ) -> Dict[str, Any]:
         """实时多维筛选豆瓣 / TMDB 影视榜单，并标注是否已订阅。"""
         service = self._discover_service
@@ -4261,7 +4596,8 @@ class PanHub(_PluginBase):
                 "endpoint": self.api_direct_link,
                 "methods": ["GET"],
                 "auth": "none",
-                "summary": "校验 HMAC 签名并解析 302 直链跳转",
+                "allow_anonymous": True,
+                "summary": "校验 HMAC 签名并解析 302 直链跳转/流式代理",
             },
             {
                 "path": "/direct-link/issue",
@@ -4318,6 +4654,13 @@ class PanHub(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "渲染脱敏的 MediaWarp 配置预览",
+            },
+            {
+                "path": "/mediawarp/config/preview",
+                "endpoint": self.api_mediawarp_config_render,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "渲染脱敏的 MediaWarp 配置预览（render 别名）",
             },
             {
                 "path": "/mediawarp/config/apply",

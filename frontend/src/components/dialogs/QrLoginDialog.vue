@@ -51,6 +51,8 @@
               v-model="localName"
               label="账号备注名"
               placeholder="例如：115 主账号"
+              :hint="qrDataUrl && status !== 'confirmed' ? '已有二维码时修改备注名需点击下方「刷新二维码」生效' : ''"
+              :persistent-hint="Boolean(qrDataUrl && status !== 'confirmed')"
               density="compact"
               variant="outlined"
               hide-details="auto"
@@ -208,6 +210,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import QRCode from "qrcode";
 import { createPanHubClient, extractErrorMessage } from "../../api/http.js";
 import { P115_CLIENT_TYPE_OPTIONS } from "../../config/fields.js";
+import { copyToClipboard } from "../../utils/clipboard.js";
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -445,15 +448,15 @@ function onDialogToggle(val) {
 }
 
 async function copyQrContent() {
-  if (!qrContent.value || !navigator?.clipboard) return;
-  try {
-    await navigator.clipboard.writeText(qrContent.value);
+  if (!qrContent.value) return;
+  const ok = await copyToClipboard(qrContent.value);
+  if (ok) {
     copied.value = true;
     setTimeout(() => {
       copied.value = false;
     }, 2000);
-  } catch {
-    // ignore
+  } else {
+    errorText.value = "复制失败，请手动选中上方链接复制";
   }
 }
 

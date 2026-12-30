@@ -30,7 +30,10 @@ except ImportError:  # pragma: no cover
     from core.logging import logger as _DEFAULT_LOGGER
     from core.models import MediaWarpConfig
 
-_SENSITIVE_KEY_HINTS = ("password", "secret", "token", "api_key", "apikey", "cookie", "authorization")
+_SENSITIVE_KEY_HINTS = (
+    "password", "secret", "token", "api_key", "apikey", "cookie",
+    "authorization", "auth", "credential",
+)
 _UNSET = object()
 
 
@@ -187,87 +190,190 @@ class MediaWarpConfigRenderer:
         return port
 
     def default_config(self) -> dict[str, Any]:
-        """构造不包含任何个人信息的通用默认配置结构。"""
-        base_url = str(_cfg_value(self.config, "base_url", "") or "").strip()
-        config_dir = str(_cfg_value(self.config, "config_dir", "") or "").strip()
+        """构造符合 MediaWarp 0.1.12 真实 config.yaml schema 的默认配置。"""
         listen_port = self._listen_port()
         return {
-            "server": {
-                "host": "0.0.0.0",
-                "port": listen_port,
-                "base_url": base_url,
-                "config_dir": config_dir,
-                "emby_url": "",
-                "emby_proxy_url": "",
+            "Port": listen_port,
+            "MediaServer": {
+                "Type": "Emby",
+                "ADDR": "",
+                "AUTH": "",
             },
-            "proxy": {
-                "enable": True,
-                "emby_url": "",
-                "emby_proxy_url": "",
-                "emby_api_key": "",
+            "Logger": {
+                "AccessLogger": {"Console": False, "File": True},
+                "ServiceLogger": {"Console": True, "File": True},
             },
-            "strm": {
-                "enable": True,
-                "direct_link": True,
-                "url_mode": "302",
-                "listen_port": listen_port,
-                "gateway_prefix": "/api/v1/plugin/PanHub/direct-link",
+            "Web": {
+                "Enable": True,
+                "Custom": True,
+                "Index": False,
+                "Head": "",
+                "Crx": True,
+                "ActorPlus": True,
+                "FanartShow": True,
+                "ExternalPlayerUrl": True,
+                "Danmaku": False,
+                "VideoTogether": False,
             },
-            "custom": {
-                "external_player": {"enable": True},
-                "video_together": {"enable": False},
-                "external_player_enable": True,
-                "video_together_enable": False,
+            "ClientFilter": {
+                "Enable": False,
+                "Mode": "BlackList",
+                "ClientList": [],
             },
-            "filter": {"rules": []},
-            "logger": {"level": "info"},
+            "HTTPStrm": {
+                "Enable": True,
+                "TransCode": False,
+                "FinalURL": False,
+                "PrefixList": [],
+            },
+            "AlistStrm": {
+                "Enable": False,
+                "TransCode": False,
+                "RawURL": False,
+                "List": [],
+            },
+            "Subtitle": {
+                "Enable": True,
+                "SRT2ASS": False,
+                "ASSStyle": [
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+                    "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+                    "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+                    "Style: Default,楷体,20,&H03FFFFFF,&H00FFFFFF,&H00000000,&H02000000,-1,0,0,0,100,100,0,0,"
+                    "1,1,0,2,10,10,10,1",
+                ],
+            },
         }
 
-    def build_config(self, overrides: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-        """合并默认模板、配置内 overrides 与调用方 overrides 后返回配置字典。"""
+    @staticmethod
+    def _bool(value: Any, default: bool = False) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return value != 0
+        text = str(value).strip().lower()
+        if text in {"1", "true", "yes", "on", "enabled"}:
+            return True
+        if text in {"0", "false", "no", "off", "disabled"}:
+            return False
+        return default
+
+    @staticmethod
+    def _apply_legacy_overrides(target: dict[str, Any], overrides: dict[str, Any]) -> None:
+        """把旧版 PanHub 模板 overrides 映射到 MediaWarp 0.1.12 真实 schema。"""
+        if not isinstance(overrides, dict):
+            return
+        legacy_server = overrides.get("server")
+        if isinstance(legacy_server, dict):
+            if "port" in legacy_server:
+                try:
+                    target["Port"] = int(legacy_server.get("port"))
+                except (TypeError, ValueError):
+                    pass
+            if legacy_server.get("emby_url"):
+                target["MediaServer"]["ADDR"] = str(legacy_server.get("emby_url") or "").strip().rstrip("/")
+        legacy_proxy = overrides.get("proxy")
+        if isinstance(legacy_proxy, dict):
+            if legacy_proxy.get("enable") is not None:
+                target["Web"]["Enable"] = MediaWarpConfigRenderer._bool(legacy_proxy.get("enable"), True)
+            if legacy_proxy.get("emby_url"):
+                target["MediaServer"]["ADDR"] = str(legacy_proxy.get("emby_url") or "").strip().rstrip("/")
+            if legacy_proxy.get("emby_api_key"):
+                target["MediaServer"]["AUTH"] = str(legacy_proxy.get("emby_api_key") or "")
+        legacy_strm = overrides.get("strm")
+        if isinstance(legacy_strm, dict):
+            if legacy_strm.get("enable") is not None:
+                target["HTTPStrm"]["Enable"] = MediaWarpConfigRenderer._bool(legacy_strm.get("enable"), True)
+        legacy_custom = overrides.get("custom")
+        if isinstance(legacy_custom, dict):
+            for legacy_key, new_key in (
+                ("external_player", "ExternalPlayerUrl"),
+                ("external_player_enable", "ExternalPlayerUrl"),
+                ("video_together", "VideoTogether"),
+                ("video_together_enable", "VideoTogether"),
+            ):
+                if legacy_key not in legacy_custom:
+                    continue
+                raw = legacy_custom.get(legacy_key)
+                if isinstance(raw, dict):
+                    raw = raw.get("enable", raw.get("Enable"))
+                if raw is not None:
+                    target["Web"][new_key] = MediaWarpConfigRenderer._bool(raw, False)
+        # 扁平兼容字段
+        if "listen_port" in overrides:
+            try:
+                target["Port"] = int(overrides.get("listen_port"))
+            except (TypeError, ValueError):
+                pass
+        if "emby_url" in overrides and overrides.get("emby_url") is not None:
+            target["MediaServer"]["ADDR"] = str(overrides.get("emby_url") or "").strip().rstrip("/")
+        if "emby_api_key" in overrides and overrides.get("emby_api_key") is not None:
+            target["MediaServer"]["AUTH"] = str(overrides.get("emby_api_key") or "")
+        if "external_player_enable" in overrides:
+            target["Web"]["ExternalPlayerUrl"] = MediaWarpConfigRenderer._bool(
+                overrides.get("external_player_enable"), False
+            )
+        if "video_together_enable" in overrides:
+            target["Web"]["VideoTogether"] = MediaWarpConfigRenderer._bool(
+                overrides.get("video_together_enable"), False
+            )
+
+    def build_config(
+        self,
+        overrides: Optional[dict[str, Any]] = None,
+        *,
+        existing: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """合并默认模板、既有真实配置、配置内 overrides 与调用方 overrides。"""
         merged = self.default_config()
+        if isinstance(existing, dict) and existing:
+            # 仅迁移真实 schema（或部分真实顶层键），保留用户已有配置
+            real_top_keys = {"Port", "MediaServer", "Logger", "Web", "ClientFilter", "HTTPStrm", "AlistStrm", "Subtitle"}
+            if any(key in existing for key in real_top_keys):
+                merged = _deep_merge(merged, existing)
+                if "Port" in merged:
+                    try:
+                        merged["Port"] = int(str(merged["Port"]).strip())
+                    except (TypeError, ValueError):
+                        pass
+        real_top_keys = ("Port", "MediaServer", "Logger", "Web", "ClientFilter", "HTTPStrm", "AlistStrm", "Subtitle")
+
+        def merge_real(source: Optional[dict[str, Any]]) -> None:
+            nonlocal merged
+            if not isinstance(source, dict):
+                return
+            self._apply_legacy_overrides(merged, source)
+            clean: dict[str, Any] = {}
+            for key in real_top_keys:
+                if key not in source:
+                    continue
+                value = source.get(key)
+                if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                    merged[key] = _deep_merge(merged[key], value)
+                elif key == "Port":
+                    try:
+                        merged["Port"] = int(value)
+                    except (TypeError, ValueError):
+                        pass
+                else:
+                    merged[key] = value
+            return None
+
         configured = _cfg_value(self.config, "overrides", {})
-        if isinstance(configured, dict):
-            merged = _deep_merge(merged, configured)
-        if isinstance(overrides, dict):
-            merged = _deep_merge(merged, overrides)
-        # 兼容扁平开关参数：映射到对应嵌套键
-        if isinstance(overrides, dict):
-            if "emby_url" in overrides:
-                merged.setdefault("server", {})["emby_url"] = overrides["emby_url"]
-                merged.setdefault("proxy", {})["emby_url"] = overrides["emby_url"]
-            if "emby_proxy_url" in overrides:
-                merged.setdefault("server", {})["emby_proxy_url"] = overrides["emby_proxy_url"]
-                merged.setdefault("proxy", {})["emby_proxy_url"] = overrides["emby_proxy_url"]
-            if "listen_port" in overrides:
-                merged.setdefault("server", {})["port"] = overrides["listen_port"]
-            if "external_player_enable" in overrides:
-                merged.setdefault("custom", {})["external_player_enable"] = bool(
-                    overrides["external_player_enable"]
-                )
-                merged["custom"].setdefault("external_player", {})["enable"] = bool(
-                    overrides["external_player_enable"]
-                )
-            if "video_together_enable" in overrides:
-                merged.setdefault("custom", {})["video_together_enable"] = bool(
-                    overrides["video_together_enable"]
-                )
-                merged["custom"].setdefault("video_together", {})["enable"] = bool(
-                    overrides["video_together_enable"]
-                )
+        merge_real(configured if isinstance(configured, dict) else None)
+        merge_real(overrides if isinstance(overrides, dict) else None)
         effective = self.resolve_emby()
         if effective.get("source") in ("host", "custom") and effective.get("host"):
             emby_host = str(effective.get("host") or "").strip().rstrip("/")
             emby_key = str(effective.get("apikey") or "").strip()
-            play_host = str(effective.get("play_host") or "").strip().rstrip("/")
-            server_section = merged.setdefault("server", {})
-            proxy_section = merged.setdefault("proxy", {})
-            server_section["emby_url"] = emby_host
-            proxy_section["emby_url"] = emby_host
-            proxy_section["emby_api_key"] = emby_key
-            if play_host:
-                server_section["emby_proxy_url"] = play_host
-                proxy_section["emby_proxy_url"] = play_host
+            server_section = merged.setdefault("MediaServer", {})
+            server_section.setdefault("Type", "Emby")
+            server_section["ADDR"] = emby_host
+            server_section["AUTH"] = emby_key
+            if str(effective.get("server_name") or "").lower().find("jellyfin") >= 0:
+                server_section["Type"] = "Jellyfin"
         return merged
 
     def render(
@@ -276,9 +382,10 @@ class MediaWarpConfigRenderer:
         *,
         mask_sensitive: bool = False,
         config: Optional[dict[str, Any]] = None,
+        existing: Optional[dict[str, Any]] = None,
     ) -> str:
         """渲染 YAML 文本；``mask_sensitive=True`` 时对敏感字段值脱敏。"""
-        data = self.build_config(overrides)
+        data = self.build_config(overrides, existing=existing)
         if isinstance(config, dict):
             data = _deep_merge(data, config)
         if mask_sensitive:
@@ -288,9 +395,14 @@ class MediaWarpConfigRenderer:
 
     render_yaml = render
 
-    def render_preview(self, overrides: Optional[dict[str, Any]] = None) -> str:
+    def render_preview(
+        self,
+        overrides: Optional[dict[str, Any]] = None,
+        *,
+        existing: Optional[dict[str, Any]] = None,
+    ) -> str:
         """渲染脱敏预览文本。"""
-        return self.render(overrides, mask_sensitive=True)
+        return self.render(overrides, mask_sensitive=True, existing=existing)
 
     def _mask_dict(self, data: Any) -> Any:
         """递归脱敏字典中的密码、Token、API Key 等字段。"""
@@ -329,6 +441,7 @@ class MediaWarpManager:
         auto_restart: bool = True,
         restart_backoff_base: float = 1.0,
         restart_backoff_max: float = 30.0,
+        startup_check_delay: float = 0.6,
         logger: Any = None,
     ) -> None:
         """初始化托管器配置、探测函数与进程管理状态。"""
@@ -354,6 +467,7 @@ class MediaWarpManager:
         self.auto_restart = bool(auto_restart)
         self.restart_backoff_base = max(0.01, float(restart_backoff_base))
         self.restart_backoff_max = max(self.restart_backoff_base, float(restart_backoff_max))
+        self.startup_check_delay = max(0.0, float(startup_check_delay))
         self.logger = logger if logger is not None else _DEFAULT_LOGGER
 
         self._lock = threading.RLock()
@@ -371,10 +485,16 @@ class MediaWarpManager:
         self._version: Optional[str] = None
 
     def _listen_port(self) -> int:
-        """读取渲染后生效的本机监听端口。"""
+        """读取渲染后生效的本机监听端口（包含既有 config.yaml 的 Port 迁移值）。"""
         try:
-            rendered = self.renderer.build_config(dict(self.overrides))
-            port = int(((rendered.get("server") or {}).get("port", 9099)) or 9099)
+            rendered = self.renderer.build_config(
+                dict(self.overrides),
+                existing=self._read_existing_config(),
+            )
+            raw_port = rendered.get("Port")
+            if raw_port in (None, ""):
+                raw_port = (rendered.get("server") or {}).get("port", 9099)
+            port = int(raw_port or 9099)
             if 1 <= port <= 65535:
                 return port
         except Exception:
@@ -467,17 +587,41 @@ class MediaWarpManager:
     # ------------------------------------------------------------------
     # 配置渲染与写入
     # ------------------------------------------------------------------
+    def _read_existing_config(self) -> Optional[dict[str, Any]]:
+        """读取现有真实 MediaWarp 配置，用于迁移保护与保留未知字段。"""
+        target = self.config_path()
+        if target is None or not target.exists():
+            return None
+        try:
+            text = target.read_text(encoding="utf-8")
+        except Exception:
+            return None
+        try:
+            import yaml  # type: ignore
+
+            data = yaml.safe_load(text)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return None
+
     def render_config(
         self,
         overrides: Optional[dict[str, Any]] = None,
         *,
         mask_sensitive: bool = False,
     ) -> str:
-        """渲染 MediaWarp 配置文本，合并当前托管 overrides。"""
+        """渲染 MediaWarp 配置文本，合并当前托管 overrides 与既有真实配置。"""
         merged = dict(self.overrides)
         if isinstance(overrides, dict):
             merged = _deep_merge(merged, overrides)
-        return self.renderer.render(merged, mask_sensitive=mask_sensitive)
+        existing = self._read_existing_config()
+        return self.renderer.render(
+            merged,
+            mask_sensitive=mask_sensitive,
+            existing=existing,
+        )
 
     def config_path(self) -> Optional[Path]:
         """返回托管目录下 ``config.yaml`` 路径，未配置目录时返回 None。"""
@@ -612,7 +756,7 @@ class MediaWarpManager:
         cmd = [binary]
         cfg = self.config_path()
         if cfg is not None and cfg.exists():
-            cmd.extend(["-c", str(cfg)])
+            cmd.extend(["-config", str(cfg)])
         return cmd
 
     def _create_process(self, cmd: list[str]) -> Any:
@@ -627,14 +771,67 @@ class MediaWarpManager:
                     return factory(cmd, cwd=cwd)
                 except TypeError:
                     return factory(cmd)
-        return subprocess.Popen(  # noqa: S603 - 路径由用户显式配置
+        process = subprocess.Popen(  # noqa: S603 - 路径由用户显式配置
             cmd,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             close_fds=os.name != "nt",
         )
+        self._attach_stderr_drain(process)
+        return process
+
+    @staticmethod
+    def _attach_stderr_drain(process: Any, buffer_limit: int = 8192) -> None:
+        """为真实子进程启动后台 stderr 消费线程，保留尾部环形缓冲避免管道写满阻塞。"""
+        stream = getattr(process, "stderr", None)
+        if stream is None:
+            return
+        buffer = bytearray()
+        lock = threading.Lock()
+        done = threading.Event()
+        try:
+            process._panhub_stderr_buffer = buffer  # type: ignore[attr-defined]
+            process._panhub_stderr_lock = lock  # type: ignore[attr-defined]
+            process._panhub_stderr_done = done  # type: ignore[attr-defined]
+        except Exception:
+            return
+
+        def _drain() -> None:
+            try:
+                fd = None
+                try:
+                    fd = stream.fileno()
+                except Exception:
+                    fd = None
+                while True:
+                    if fd is not None:
+                        chunk = os.read(fd, 1024)
+                    else:
+                        read_fn = getattr(stream, "read", None)
+                        if not callable(read_fn):
+                            break
+                        chunk = read_fn(1024)
+                    if not chunk:
+                        break
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode("utf-8", errors="replace")
+                    with lock:
+                        buffer.extend(chunk)
+                        if len(buffer) > buffer_limit:
+                            del buffer[: len(buffer) - buffer_limit]
+            except Exception:
+                pass
+            finally:
+                done.set()
+
+        thread = threading.Thread(
+            target=_drain,
+            name="panhub-mediawarp-stderr",
+            daemon=True,
+        )
+        thread.start()
 
     def _process_alive(self, process: Any) -> bool:
         """判断进程对象是否仍在运行。"""
@@ -649,6 +846,12 @@ class MediaWarpManager:
 
     def _spawn_locked(self) -> bool:
         """在持锁状态下启动外部进程（不启动守护线程）。"""
+        if self._process is not None:
+            try:
+                self._close_process_handles(self._process)
+            except Exception:
+                pass
+            self._process = None
         if not self.validate_binary():
             self._last_error = "binary path is missing or not executable"
             return False
@@ -665,6 +868,81 @@ class MediaWarpManager:
         self._last_error = None
         return True
 
+    @staticmethod
+    def _read_process_error(process: Any, limit: int = 600) -> str:
+        """有界读取子进程 stderr 诊断信息，绝不因后代进程持有管道而无限阻塞。"""
+        text = ""
+        buffer = getattr(process, "_panhub_stderr_buffer", None)
+        if buffer is not None:
+            done = getattr(process, "_panhub_stderr_done", None)
+            if done is not None and not done.is_set():
+                try:
+                    done.wait(timeout=0.15)
+                except Exception:
+                    pass
+            lock = getattr(process, "_panhub_stderr_lock", None)
+            try:
+                if lock is not None:
+                    with lock:
+                        raw_buffer = bytes(buffer[-max(limit * 4, 1024):])
+                else:
+                    raw_buffer = bytes(buffer[-max(limit * 4, 1024):])
+                text = raw_buffer.decode("utf-8", "replace")
+            except Exception:
+                text = ""
+        else:
+            stream = getattr(process, "stderr", None)
+            if stream is not None:
+                try:
+                    if isinstance(stream, (str, bytes, bytearray)):
+                        text = stream.decode("utf-8", "replace") if isinstance(stream, (bytes, bytearray)) else stream
+                    elif hasattr(stream, "read"):
+                        readable = True
+                        try:
+                            if callable(getattr(stream, "fileno", None)):
+                                import select
+
+                                readable = bool(select.select([stream], [], [], 0.05)[0])
+                        except Exception:
+                            readable = True
+                        if readable:
+                            raw = stream.read(limit * 4)
+                            if isinstance(raw, (bytes, bytearray)):
+                                text = raw.decode("utf-8", "replace")
+                            elif raw is not None:
+                                text = str(raw)
+                except Exception:
+                    text = ""
+        text = " ".join(str(text or "").replace("\r", " ").replace("\n", " ").split()).strip()
+        if len(text) > limit:
+            text = text[: max(1, limit - 3)] + "..."
+        return text
+
+    def _verify_process_startup(self, process: Any) -> bool:
+        """启动后短暂检查存活状态，捕获秒退进程的 stderr 并记录错误。"""
+        deadline = time.monotonic() + self.startup_check_delay
+        while True:
+            if not self._process_alive(process):
+                code = None
+                try:
+                    if hasattr(process, "poll"):
+                        code = process.poll()
+                except Exception:
+                    code = None
+                stderr_text = self._read_process_error(process)
+                detail = f"process exited immediately (code={code})"
+                if stderr_text:
+                    detail = f"{detail}: {stderr_text}"
+                self._last_error = detail
+                self._close_process_handles(process)
+                self._process = None
+                return False
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+            if not self.startup_check_delay:
+                return self._process_alive(process)
+
     def start(self) -> bool:
         """启动托管服务；``managed=False`` 时仅置为启用状态不拉起进程。"""
         with self._lock:
@@ -678,6 +956,9 @@ class MediaWarpManager:
             self._stop_event.clear()
             ok = self._spawn_locked()
             if not ok:
+                return False
+            process = self._process
+            if not self._verify_process_startup(process):
                 return False
             self._ensure_watchdog_locked()
             return True
@@ -717,9 +998,18 @@ class MediaWarpManager:
                 if self._stop_event.is_set() or self._manual_stop:
                     break
                 if self._spawn_locked():
-                    self._restarts += 1
-                    backoff = self.restart_backoff_base
-                    continue
+                    process = self._process
+                    if self._verify_process_startup(process):
+                        self._restarts += 1
+                        backoff = self.restart_backoff_base
+                        continue
+                    try:
+                        self.logger.warning(
+                            "PanHub MediaWarp 守护重启后立即退出: %s",
+                            self._last_error or "unknown",
+                        )
+                    except Exception:
+                        pass
                 wait_seconds = backoff
                 backoff = min(self.restart_backoff_max, backoff * 2)
             self._stop_event.wait(wait_seconds)

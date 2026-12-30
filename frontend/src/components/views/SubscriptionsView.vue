@@ -23,7 +23,7 @@
               type="button"
               class="ph-chip"
               :class="{ 'ph-chip--active': filters.status === opt.value }"
-              @click="filters.status = opt.value"
+              @click="onStatusFilterChange(opt.value)"
             >
               {{ opt.label }}
             </button>
@@ -147,7 +147,13 @@
                   <span>已转存 <strong class="text-success">{{ sub.transferred_count ?? 0 }}</strong></span>
                   <span v-if="sub.last_run_at">{{ formatTimestamp(sub.last_run_at) }}</span>
                 </div>
-                <div v-if="sub.last_error" class="text-caption text-error mt-1 text-truncate" :title="sub.last_error">
+                <div
+                  v-if="sub.last_error"
+                  class="text-caption text-error mt-1 cursor-pointer"
+                  :class="{ 'text-truncate': !expandedErrors[sub.id] }"
+                  :title="expandedErrors[sub.id] ? '点击收起' : '点击展开完整报错'"
+                  @click="expandedErrors[sub.id] = !expandedErrors[sub.id]"
+                >
                   {{ sub.last_error }}
                 </div>
               </div>
@@ -190,7 +196,7 @@
               color="error"
               title="删除订阅"
               :loading="deletingId === sub.id"
-              @click="handleDelete(sub)"
+              @click="requestDelete(sub)"
             />
           </div>
         </div>
@@ -543,6 +549,18 @@
       </v-card>
     </v-dialog>
 
+    <ConfirmDialog
+      v-model="confirmDelete.open"
+      title="确认删除追更订阅"
+      :message="`确定要删除追更订阅「${confirmDelete.sub?.title || ''}」吗？`"
+      warning-text="删除后将停止该片的自动检索与转存，且不可恢复。"
+      confirm-text="确认删除"
+      color="error"
+      icon="mdi-delete-alert-outline"
+      :loading="Boolean(deletingId)"
+      @confirm="confirmDeleteSub"
+    />
+
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
@@ -567,6 +585,7 @@ import {
 } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
 import DirectoryPickerDialog from "../dialogs/DirectoryPickerDialog.vue";
+import ConfirmDialog from "../dialogs/ConfirmDialog.vue";
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -590,6 +609,11 @@ const defaultAccountId = ref("");
 const dirPickerOpen = ref(false);
 const editorTargetCid = ref("0");
 const brokenPosters = reactive({});
+const expandedErrors = reactive({});
+const confirmDelete = reactive({
+  open: false,
+  sub: null,
+});
 
 const filters = reactive({
   keyword: "",
@@ -680,6 +704,12 @@ const filteredItems = computed(() => {
   return items.value.filter((sub) => resolveStatus(sub) === filters.status);
 });
 
+function onStatusFilterChange(statusVal) {
+  if (filters.status === statusVal) return;
+  filters.status = statusVal;
+  fetchSubscriptions(1);
+}
+
 const totalPages = computed(() => Math.max(1, Math.ceil((total.value || 0) / pageSize)));
 
 function getClient() {
@@ -746,6 +776,7 @@ async function fetchSubscriptions(targetPage = page.value) {
   try {
     const params = { page: page.value, page_size: pageSize };
     if (filters.keyword?.trim()) params.keyword = filters.keyword.trim();
+    if (filters.status && filters.status !== "all") params.status = filters.status;
     const data = await getClient().get("subscriptions", params);
     items.value = Array.isArray(data.items) ? data.items : [];
     total.value = data.total ?? items.value.length;
@@ -787,6 +818,12 @@ async function saveEditor() {
   const title = String(editorDialog.form.title || "").trim();
   if (!title) {
     warning("请输入订阅标题");
+    return;
+  }
+  const minMb = Number(editorDialog.form.min_size_mb || 0);
+  const maxMb = Number(editorDialog.form.max_size_mb || 0);
+  if (maxMb > 0 && minMb > maxMb) {
+    warning("最小体积不能大于最大体积");
     return;
   }
   editorDialog.saving = true;
@@ -879,10 +916,19 @@ async function handleRunAll() {
   }
 }
 
-async function handleDelete(sub) {
+function requestDelete(sub) {
+  confirmDelete.sub = sub;
+  confirmDelete.open = true;
+}
+
+async function confirmDeleteSub() {
+  const sub = confirmDelete.sub;
+  if (!sub) return;
   deletingId.value = sub.id;
   try {
     await getClient().del(`subscriptions/${sub.id}`);
+    confirmDelete.open = false;
+    confirmDelete.sub = null;
     success(`已删除「${sub.title}」`);
     await fetchSubscriptions();
   } catch (err) {
@@ -940,5 +986,9 @@ onMounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.cursor-pointer {
+  cursor: pointer;
 }
 </style>

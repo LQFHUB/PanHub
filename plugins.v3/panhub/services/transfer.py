@@ -44,6 +44,9 @@ _TRANSFER_CFG_DEFAULT = {
     "default_target_path": "/",
     "movie_target_path": "",
     "tv_target_path": "",
+    "default_target_cid": "",
+    "movie_target_cid": "",
+    "tv_target_cid": "",
     "create_subdir": False,
     "conflict_policy": "skip",
     "skip_existing": True,
@@ -428,6 +431,9 @@ class TransferService:
             "default_target_path": str(cfg.get("default_target_path") or "/"),
             "movie_target_path": str(cfg.get("movie_target_path") or ""),
             "tv_target_path": str(cfg.get("tv_target_path") or ""),
+            "default_target_cid": str(cfg.get("default_target_cid") or ""),
+            "movie_target_cid": str(cfg.get("movie_target_cid") or ""),
+            "tv_target_cid": str(cfg.get("tv_target_cid") or ""),
             "create_subdir": bool(cfg.get("create_subdir", False)),
             "conflict_policy": str(cfg.get("conflict_policy") or "skip"),
             "auto_strm_sync": bool(cfg.get("auto_strm_sync", False)),
@@ -488,6 +494,21 @@ class TransferService:
     # ------------------------------------------------------------------
     # 目标目录解析
     # ------------------------------------------------------------------
+    def _resolve_target_cid(self, payload: dict[str, Any]) -> Optional[str]:
+        """解析前端目录选择器写入或配置的目标目录 CID。"""
+        explicit = payload.get("target_dir_id")
+        if explicit not in (None, ""):
+            return str(explicit)
+        cfg = self.transfer_config
+        media_type = str(payload.get("media_type") or "").strip().lower()
+        if media_type == "movie":
+            chosen = str(cfg.get("movie_target_cid") or "").strip() or str(cfg.get("default_target_cid") or "").strip()
+        elif media_type == "tv":
+            chosen = str(cfg.get("tv_target_cid") or "").strip() or str(cfg.get("default_target_cid") or "").strip()
+        else:
+            chosen = str(cfg.get("default_target_cid") or "").strip()
+        return chosen or None
+
     def _resolve_target_path(self, payload: dict[str, Any]) -> tuple[str, str]:
         """返回 ``(base_path, effective_path)``；effective 含可选子目录。"""
         cfg = self.transfer_config
@@ -650,6 +671,9 @@ class TransferService:
 
         account = self._select_account(data.get("account_id"), provider_hint=provider_id)
         provider = account["provider"]
+        resolved_cid = self._resolve_target_cid(data)
+        if resolved_cid and data.get("target_dir_id") in (None, ""):
+            data["target_dir_id"] = resolved_cid
         base_path, effective_path = self._resolve_target_path(data)
         create_subdir = bool(data.get("_create_subdir"))
         subdir_name = str(data.get("_subdir_name") or "")

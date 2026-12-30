@@ -432,7 +432,7 @@ def test_tmdb_multidim_mapping_movie_and_tv_auth_headers():
     assert call["url"] == "https://api.themoviedb.org/3/discover/movie"
     params = call["params"]
     assert params["sort_by"] == "vote_average.desc"
-    assert params["with_origin_country"] == "GB|FR|DE|IT|ES"
+    assert params["with_origin_country"] == "GB,FR,DE,IT,ES"
     assert params["with_genres"] == 878
     assert params["primary_release_date.gte"] == "2020-01-01"
     assert params["primary_release_date.lte"] == "2024-12-31"

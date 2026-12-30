@@ -2,6 +2,8 @@
 """115 网盘 CloudProvider 实现，串联 client / auth / checkin。"""
 from __future__ import annotations
 
+import json
+import re
 import time
 from typing import Any, ClassVar, Optional, Sequence
 
@@ -27,6 +29,7 @@ except ImportError:  # pragma: no cover
     )
 from .auth import P115QRLoginManager, normalize_cookie_fields, validate_cookie_credential
 from .checkin import P115CheckinService
+from .cipher import rsa_decrypt, rsa_encrypt
 from .client import (
     DEFAULT_USER_AGENT,
     P115RateLimitedClient,
@@ -39,13 +42,41 @@ from .transfer import P115ShareService, P115TransferError, ShareSnapshot
 PROVIDER_ID = "p115"
 ENDPOINT_FILES = "files"
 ENDPOINT_FILE_INFO = "files/get_info"
-ENDPOINT_FIND_BY_PATH = "files/find_by_path"
+ENDPOINT_FILES_GETID = "files/getid"
+ENDPOINT_FIND_BY_PATH = ENDPOINT_FILES_GETID
 ENDPOINT_DOWNLOAD = "files/download"
 ENDPOINT_ACCOUNT_INFO = "user/info"
+ENDPOINT_ACCOUNT_NAV = "?ct=ajax&ac=nav"
+ENDPOINT_ACCOUNT_HOME = "api/1.0/web/1.0/user/user_info"
 ENDPOINT_SPACE_INFO = "files/index_info"
-ENDPOINT_LIFE_EVENTS = "life/list"
+ENDPOINT_BEHAVIOR_DETAIL = "behavior/detail"
 APS_FILES_URL = "https://aps.115.com/natsort/files.php"
 FILES_SORT_INCOMPAT_CODES = {20130827}
+ACCOUNT_NAV_BASE = "https://my.115.com"
+ACCOUNT_HOME_BASE = "https://home.115.com"
+DOWNLOAD_SMALL_LIMIT_BYTES = 200 * 1024 * 1024
+_SET_COOKIE_RE = re.compile(r"([0-9a-fA-F]{32}=[0-9a-fA-F]{32})")
+
+_BEHAVIOR_TYPE_MAP = {
+    1: "create",
+    2: "create",
+    5: "move",
+    6: "move",
+    7: "browse",
+    8: "browse",
+    9: "browse",
+    10: "browse",
+    14: "create",
+    17: "create",
+    18: "create",
+    19: "update",
+    20: "rename",
+    22: "delete",
+    23: "create",
+    24: "rename",
+    3: "update",
+    4: "update",
+}
 
 
 def _to_int(value: Any) -> Optional[int]:
@@ -280,62 +311,169 @@ class P115Provider(CloudProvider):
             raise ProviderError(str(result.get("message") or result.get("msg") or f"115 接口返回失败: {endpoint}"))
         return result if isinstance(result, dict) else {"state": True, "data": result}
 
+    @staticmethod
+    def _account_profile(payload: Any) -> dict[str, Any]:
+        """从 115 账号接口响应中提取昵称、UID、VIP 与空间字段。"""
+        result: dict[str, Any] = {
+            "nickname": "",
+            "uid": "",
+            "vip": False,
+            "vip_known": False,
+            "space_used": None,
+            "space_total": None,
+        }
+        if not isinstance(payload, dict):
+            return result
+        roots: list[dict[str, Any]] = []
+        data = payload.get("data")
+        if isinstance(data, dict):
+            roots.append(data)
+            for key in ("user", "userinfo", "user_info", "profile", "info"):
+                nested = data.get(key)
+                if isinstance(nested, dict):
+                    roots.append(nested)
+        elif isinstance(data, list) and data and isinstance(data[0], dict):
+            roots.append(data[0])
+        roots.append(payload)
+        for root in roots:
+            if not result["nickname"]:
+                for key in ("user_name", "nickname", "uname", "name"):
+                    value = root.get(key)
+                    if value not in (None, ""):
+                        result["nickname"] = str(value)
+                        break
+            if not result["uid"]:
+                for key in ("user_id", "uid", "id"):
+                    value = root.get(key)
+                    if value not in (None, ""):
+                        result["uid"] = str(value)
+                        break
+            if not result["vip_known"]:
+                vip_value = None
+                for key in ("is_vip", "svip", "is_svip", "vip_level", "vip"):
+                    if key in root and root.get(key) not in (None, ""):
+                        vip_value = root.get(key)
+                        break
+                for nested_key in ("vip_info", "vipInfo"):
+                    nested_vip = root.get(nested_key)
+                    if isinstance(nested_vip, dict):
+                        for key in ("is_vip", "is_forever", "vip_level", "level"):
+                            if key in nested_vip and nested_vip.get(key) not in (None, ""):
+                                vip_value = nested_vip.get(key)
+                                break
+                    if vip_value is not None:
+                        break
+                if vip_value is not None:
+                    if isinstance(vip_value, dict):
+                        for key in ("is_vip", "is_forever", "vip_level", "level"):
+                            raw = vip_value.get(key)
+                            if raw not in (None, ""):
+                                result["vip"] = _to_bool(raw)
+                                result["vip_known"] = True
+                                break
+                    else:
+                        result["vip"] = _to_bool(vip_value)
+                        result["vip_known"] = True
+            for key in ("space_used", "space_use", "used"):
+                raw = root.get(key)
+                if raw not in (None, ""):
+                    result["space_used"] = _to_int(raw) or result["space_used"]
+                    break
+            for key in ("space_total", "space_all", "total"):
+                raw = root.get(key)
+                if raw not in (None, ""):
+                    result["space_total"] = _to_int(raw) or result["space_total"]
+                    break
+        return result
+
+    @staticmethod
+    def _numeric_uid(value: Any) -> str:
+        text = str(value or "").strip()
+        head = text.split("_", 1)[0].strip()
+        return head if head.isdigit() else text
+
     def get_account_info(self, session: AuthSession) -> AccountInfo:
         self._require_authenticated(session)
         client = self._get_client()
-        try:
-            result = client.call(ENDPOINT_ACCOUNT_INFO)
-        except (ProviderAuthError, ProviderRiskControlError):
-            raise
-        except ProviderError as exc:
-            text = str(exc)
-            error_payload: dict[str, Any] = {"state": False, "error": text}
-            if any(marker in text for marker in ("HTTP 401", "HTTP 403", "认证失败")):
-                error_payload["errno"] = 401
-            mapped, is_auth = map_p115_error(error_payload, "账号信息获取")
-            if is_auth:
-                raise ProviderAuthError(f"115 Cookie 已失效或登录超时: {mapped}") from exc
-            raise
-        except Exception as exc:
-            raise ProviderError(
-                f"115 接口调用失败({ENDPOINT_ACCOUNT_INFO}): {type(exc).__name__}: {exc}"
-            ) from exc
-        if isinstance(result, dict) and result.get("state") is False:
-            mapped, is_auth = map_p115_error(result, "账号信息获取")
-            if is_auth:
-                raise ProviderAuthError(f"115 Cookie 已失效或登录超时: {mapped}")
-            if is_risk_control_response(result):
-                raise ProviderRiskControlError(mapped, code=_error_code(result))
-            raise ProviderError(mapped)
-        payload = result if isinstance(result, dict) else {"state": True, "data": result}
-        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-        uid = str(data.get("user_id") or data.get("uid") or session.user_id or session.account_id)
-        vip_raw = data.get("vip")
-        vip_dict = vip_raw if isinstance(vip_raw, dict) else (data.get("vip_info") if isinstance(data.get("vip_info"), dict) else {})
-        user_nested = data.get("user") if isinstance(data.get("user"), dict) else {}
-        nickname = (
-            data.get("nickname")
-            or data.get("user_name")
-            or data.get("uname")
-            or data.get("name")
-            or user_nested.get("nickname")
-            or user_nested.get("name")
-            or user_nested.get("uname")
-        )
-        name = str(data.get("name") or nickname or data.get("uname") or session.account_id)
-        vip = _to_bool(
-            data.get("is_vip")
-            or data.get("svip")
-            or data.get("is_svip")
-            or (vip_dict.get("is_vip") if vip_dict else None)
-            or (vip_dict.get("is_forever") if vip_dict else None)
-            or (vip_raw if not isinstance(vip_raw, dict) else False)
-        )
-        space_used = _to_int(data.get("space_used", data.get("space_use")))
-        space_total = _to_int(data.get("space_total", data.get("space_all")))
+
+        def fetch(endpoint: str, *, base_url: Optional[str] = None, params: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+            try:
+                if base_url:
+                    result = client.call(endpoint, base_url=base_url, params=params)
+                else:
+                    result = client.call(endpoint, params=params)
+            except (ProviderAuthError, ProviderRiskControlError):
+                raise
+            except ProviderError as exc:
+                text = str(exc)
+                error_payload: dict[str, Any] = {"state": False, "error": text}
+                if any(marker in text for marker in ("HTTP 401", "HTTP 403", "认证失败")):
+                    error_payload["errno"] = 401
+                mapped, is_auth = map_p115_error(error_payload, "账号信息获取")
+                if is_auth:
+                    raise ProviderAuthError(f"115 Cookie 已失效或登录超时: {mapped}") from exc
+                return None
+            except Exception:
+                return None
+            if not isinstance(result, dict):
+                return {"state": True, "data": result}
+            if result.get("state") is False:
+                mapped, is_auth = map_p115_error(result, "账号信息获取")
+                if is_auth:
+                    raise ProviderAuthError(f"115 Cookie 已失效或登录超时: {mapped}")
+                if is_risk_control_response(result):
+                    raise ProviderRiskControlError(mapped, code=_error_code(result))
+                return None
+            return result
+
+        profile: dict[str, Any] = {
+            "nickname": "",
+            "uid": "",
+            "vip": False,
+            "vip_known": False,
+            "space_used": None,
+            "space_total": None,
+        }
+
+        def merge(payload: Optional[dict[str, Any]]) -> None:
+            if not payload:
+                return
+            parsed = self._account_profile(payload)
+            if parsed["nickname"] and not profile["nickname"]:
+                profile["nickname"] = parsed["nickname"]
+            if parsed["uid"] and not profile["uid"]:
+                profile["uid"] = parsed["uid"]
+            if parsed["vip_known"] and not profile["vip_known"]:
+                profile["vip"] = parsed["vip"]
+                profile["vip_known"] = True
+            if parsed["space_used"] is not None and profile["space_used"] is None:
+                profile["space_used"] = parsed["space_used"]
+            if parsed["space_total"] is not None and profile["space_total"] is None:
+                profile["space_total"] = parsed["space_total"]
+
+        # 1) 优先真实昵称 / VIP 来源：my.115.com nav
+        merge(fetch(ENDPOINT_ACCOUNT_NAV, base_url=ACCOUNT_NAV_BASE))
+        # 2) 通过数字 UID 兜底 home.115.com user_info
+        uid_raw = profile.get("uid") or session.user_id or ""
+        if not self._numeric_uid(uid_raw).isdigit() and session.credential is not None:
+            try:
+                cookie_fields = normalize_cookie_fields(session.credential.cookie or "")
+                uid_raw = cookie_fields.get("UID") or uid_raw
+            except Exception:
+                pass
+        uid_hint = self._numeric_uid(uid_raw)
+        if uid_hint.isdigit():
+            merge(fetch(ENDPOINT_ACCOUNT_HOME, base_url=ACCOUNT_HOME_BASE, params={"uid": uid_hint}))
+        # 3) 旧 user/info 仅作为兼容兜底（新版可能只返回脱敏手机号）
+        if not profile["nickname"] or not profile["vip_known"]:
+            merge(fetch(ENDPOINT_ACCOUNT_INFO))
+
+        uid = self._numeric_uid(profile.get("uid") or uid_raw or session.account_id)
+        nickname = str(profile.get("nickname") or "")
+        name = nickname or session.account_id
+        vip = bool(profile["vip"])
 
         def apply_space(space_payload: Any) -> None:
-            nonlocal space_used, space_total
             if not isinstance(space_payload, dict):
                 return
             space_root = space_payload.get("data") if isinstance(space_payload.get("data"), dict) else space_payload
@@ -347,18 +485,17 @@ class P115Provider(CloudProvider):
             all_total = space_info.get("all_total") or space_info.get("total")
             all_use = space_info.get("all_use") or space_info.get("used")
             if isinstance(all_total, dict):
-                space_total = _to_int(all_total.get("size", all_total.get("total"))) or space_total
+                profile["space_total"] = _to_int(all_total.get("size", all_total.get("total"))) or profile["space_total"]
             elif all_total is not None:
-                space_total = _to_int(all_total) or space_total
+                profile["space_total"] = _to_int(all_total) or profile["space_total"]
             if isinstance(all_use, dict):
-                space_used = _to_int(all_use.get("size", all_use.get("used"))) or space_used
+                profile["space_used"] = _to_int(all_use.get("size", all_use.get("used"))) or profile["space_used"]
             elif all_use is not None:
-                space_used = _to_int(all_use) or space_used
-            space_used = _to_int(space_root.get("space_used")) or space_used
-            space_total = _to_int(space_root.get("space_total")) or space_total
+                profile["space_used"] = _to_int(all_use) or profile["space_used"]
+            profile["space_used"] = _to_int(space_root.get("space_used")) or profile["space_used"]
+            profile["space_total"] = _to_int(space_root.get("space_total")) or profile["space_total"]
 
-        apply_space(data)
-        # 空间配额使用真实端点 files/index_info，失败时保留用户信息内的空间字段
+        # 空间配额继续使用真实端点 files/index_info，失败时保留用户信息内的空间字段
         try:
             space_payload = self._call(
                 ENDPOINT_SPACE_INFO,
@@ -372,10 +509,10 @@ class P115Provider(CloudProvider):
             account_id=session.account_id,
             provider=PROVIDER_ID,
             name=name,
-            nickname=str(nickname) if nickname else None,
+            nickname=nickname or None,
             vip=vip,
-            space_used=space_used,
-            space_total=space_total,
+            space_used=profile["space_used"],
+            space_total=profile["space_total"],
             uid=uid,
         )
 
@@ -717,36 +854,160 @@ class P115Provider(CloudProvider):
             return _parse_cloud_file(payload["file"])
         return None
 
+    @staticmethod
+    def _extract_getid(payload: Any) -> str:
+        """从 files/getid 响应中提取目录 cid（兼容顶层与 data 包装）。"""
+        if not isinstance(payload, dict):
+            return ""
+        containers: list[Any] = [payload]
+        data = payload.get("data")
+        if isinstance(data, dict):
+            containers.insert(0, data)
+        elif isinstance(data, list) and data and isinstance(data[0], dict):
+            containers.insert(0, data[0])
+        for container in containers:
+            if not isinstance(container, dict):
+                continue
+            for key in ("id", "cid", "file_id", "fid"):
+                value = container.get(key)
+                if value not in (None, ""):
+                    return str(value)
+        return ""
+
     def find_by_path(self, session: AuthSession, remote_path: str) -> Optional[CloudFile]:
-        path = "/" + "/".join(p for p in str(remote_path or "").split("/") if p)
+        """按远端路径解析文件/目录：优先 files/getid，失败时从根逐级查找兜底。"""
+        path = self._normalize_dir_path(remote_path)
+        if path == "/":
+            return CloudFile(
+                provider=PROVIDER_ID,
+                file_id="0",
+                parent_id=None,
+                name="/",
+                is_dir=True,
+                path="/",
+            )
+        cid = ""
         try:
             payload = self._call(
-                ENDPOINT_FIND_BY_PATH,
+                ENDPOINT_FILES_GETID,
                 session=session,
                 params={"path": path},
             )
+            cid = self._extract_getid(payload)
+        except (ProviderAuthError, ProviderRiskControlError):
+            raise
         except ProviderError:
-            return None
-        data = payload.get("data")
-        if isinstance(data, list):
-            data = data[0] if data else None
-        if isinstance(data, dict):
-            parsed = _parse_cloud_file(data, path=path)
-            if parsed is not None:
-                parsed.path = parsed.path or path
-                return parsed
-            nested = data.get("file") or data.get("info")
-            if isinstance(nested, dict):
-                parsed = _parse_cloud_file(nested, path=path)
-                if parsed is not None:
-                    parsed.path = parsed.path or path
-                return parsed
-        elif payload.get("file_id") or payload.get("fid"):
-            parsed = _parse_cloud_file(payload, path=path)
-            if parsed is not None:
-                parsed.path = parsed.path or path
-            return parsed
+            cid = ""
+        if cid:
+            info = self.stat(session, cid)
+            if info is not None:
+                info.path = info.path or path
+                return info
+            name = path.rsplit("/", 1)[-1]
+            return CloudFile(
+                provider=PROVIDER_ID,
+                file_id=cid,
+                parent_id=None,
+                name=name,
+                is_dir=True,
+                path=path,
+            )
+        # getid 未命中（如文件或接口异常）：从根目录逐级 files?cid=... 查找
+        segments = [seg for seg in path.split("/") if seg]
+        current_id = "0"
+        parent_id = "0"
+        for idx, segment in enumerate(segments):
+            matched: Optional[CloudFile] = None
+            cursor: Optional[str] = None
+            while True:
+                try:
+                    page = self.list_dir(session, current_id, cursor=cursor, limit=200)
+                except (ProviderAuthError, ProviderRiskControlError):
+                    raise
+                except Exception:
+                    return None
+                for item in list(getattr(page, "items", None) or []):
+                    if str(getattr(item, "name", "") or "") == segment:
+                        matched = item
+                        break
+                if matched is not None:
+                    break
+                next_cursor = getattr(page, "next_cursor", None)
+                if not next_cursor or next_cursor == cursor:
+                    break
+                cursor = str(next_cursor)
+            if matched is None:
+                return None
+            if idx == len(segments) - 1:
+                matched.parent_id = str(current_id)
+                matched.path = matched.path or path
+                return matched
+            if not bool(matched.is_dir):
+                return None
+            parent_id = current_id
+            current_id = str(matched.file_id)
         return None
+
+    @staticmethod
+    def _extract_download_url(payload: Any) -> str:
+        """从下载接口响应（顶层 / data / 解密后 JSON）提取 file_url。"""
+        if isinstance(payload, str):
+            text = payload.strip()
+            if text.startswith(("http://", "https://")):
+                return text
+            return ""
+        if isinstance(payload, dict):
+            for key in ("file_url", "download_url", "url"):
+                value = payload.get(key)
+                if isinstance(value, str) and value.strip().startswith(("http://", "https://")):
+                    return value.strip()
+            data = payload.get("data")
+            if data is not None:
+                found = P115Provider._extract_download_url(data)
+                if found:
+                    return found
+            for key, value in payload.items():
+                if key in {"headers", "file_name", "name", "pickcode", "pick_code", "sha1"}:
+                    continue
+                if isinstance(value, (dict, list)):
+                    found = P115Provider._extract_download_url(value)
+                    if found:
+                        return found
+            return ""
+        if isinstance(payload, list):
+            for item in payload:
+                found = P115Provider._extract_download_url(item)
+                if found:
+                    return found
+        return ""
+
+    @staticmethod
+    def _extract_cookies_from_headers(headers: Optional[dict[str, Any]]) -> tuple[dict[str, str], str]:
+        cookies: dict[str, str] = {}
+        if not isinstance(headers, dict):
+            return cookies, ""
+        for key, value in headers.items():
+            if str(key).lower() != "set-cookie":
+                continue
+            text = str(value or "")
+            # 优先匹配 115 标准的 32hex=32hex 下载校验 Cookie
+            for match in _SET_COOKIE_RE.finditer(text):
+                pair = match.group(1)
+                name, _, cookie_value = pair.partition("=")
+                if name and cookie_value:
+                    cookies[name] = cookie_value
+            # 兼容普通 Set-Cookie（含多个逗号拼接的 Set-Cookie 头）
+            for chunk in re.split(r",(?=\s*[A-Za-z0-9_-]+=)", text):
+                first = chunk.split(";", 1)[0].strip()
+                if "=" not in first:
+                    continue
+                name, _, cookie_value = first.partition("=")
+                name = name.strip()
+                cookie_value = cookie_value.strip()
+                if name and cookie_value and name not in cookies:
+                    cookies[name] = cookie_value
+        cookie_header = "; ".join(f"{name}={value}" for name, value in cookies.items())
+        return cookies, cookie_header
 
     def get_direct_link(
         self,
@@ -756,33 +1017,199 @@ class P115Provider(CloudProvider):
         user_agent: Optional[str] = None,
     ) -> DirectLink:
         ua = user_agent or self.user_agent or DEFAULT_USER_AGENT
-        params: dict[str, Any] = {"file_id": file.file_id, "user_agent": ua}
-        if file.pickcode:
-            params["pickcode"] = file.pickcode
-        payload = self._call(ENDPOINT_DOWNLOAD, session=session, params=params)
-        data = payload.get("data")
-        url: Optional[str] = None
-        expires_at: Optional[int] = None
-        link_ua: Optional[str] = None
-        headers: dict[str, str] = {}
-        if isinstance(data, str):
-            url = data
-        elif isinstance(data, dict):
-            url = data.get("url") or data.get("download_url") or data.get("file_url")
-            expires_at = _to_int(data.get("expires_at") or data.get("expire") or data.get("expire_time"))
-            link_ua = data.get("user_agent") or data.get("ua")
-            if isinstance(data.get("headers"), dict):
-                headers.update({str(k): str(v) for k, v in data["headers"].items()})
+        client = self._get_client()
+
+        def invoke(
+            *,
+            method: str,
+            params: Optional[dict[str, Any]] = None,
+            data: Optional[dict[str, Any]] = None,
+            headers: Optional[dict[str, str]] = None,
+        ) -> tuple[dict[str, Any], dict[str, str]]:
+            kwargs = {
+                "method": method,
+                "params": params,
+                "data": data,
+                "headers": headers,
+            }
+            if hasattr(client, "call_with_headers"):
+                try:
+                    payload, resp_headers = client.call_with_headers(ENDPOINT_DOWNLOAD, **kwargs)
+                    return (
+                        payload if isinstance(payload, dict) else {"state": True, "data": payload},
+                        dict(resp_headers or {}),
+                    )
+                except TypeError:
+                    pass
+            payload = client.call(ENDPOINT_DOWNLOAD, **kwargs)
+            if not isinstance(payload, dict):
+                payload = {"state": True, "data": payload}
+            return payload, {}
+
+        def failure_code(payload: dict[str, Any]) -> Optional[int]:
+            for key in ("msg_code", "errno", "errNo", "errcode", "code", "error_code"):
+                raw = payload.get(key)
+                if raw in (None, ""):
+                    continue
+                try:
+                    number = int(str(raw).strip())
+                except (TypeError, ValueError):
+                    continue
+                if number != 0:
+                    return number
+            return None
+
+        def state_failure(payload: dict[str, Any]) -> Optional[ProviderError]:
+            if payload.get("state") is False or failure_code(payload) is not None:
+                message = str(
+                    payload.get("message")
+                    or payload.get("msg")
+                    or payload.get("error")
+                    or "下载接口返回失败"
+                )
+                msg_code = failure_code(payload)
+                if msg_code is not None and str(msg_code) not in message:
+                    message = f"{message}（msg_code={msg_code}）"
+                return ProviderError(f"115 直链接口失败: {message}")
+            return None
+
+        pickcode = str(file.pickcode or "").strip()
+        needs_post = bool(file.size is not None and int(file.size) > DOWNLOAD_SMALL_LIMIT_BYTES)
+        payload: dict[str, Any] = {}
+        resp_headers: dict[str, str] = {}
+        used_post = False
+        if not needs_post:
+            get_params: dict[str, Any]
+            if pickcode:
+                get_params = {"pickcode": pickcode, "local": 1}
+            else:
+                get_params = {
+                    "pickcode": pickcode,
+                    "file_id": str(file.file_id),
+                    "user_agent": ua,
+                    "local": 1,
+                }
+            payload, resp_headers = invoke(
+                method="GET",
+                params=get_params,
+                headers={"User-Agent": ua},
+            )
+            failure = state_failure(payload)
+            if failure is not None:
+                message_text = str(
+                    payload.get("msg")
+                    or payload.get("message")
+                    or payload.get("error")
+                    or ""
+                )
+                code = failure_code(payload)
+                if (
+                    code in {50028, 300104}
+                    or "50028" in message_text
+                    or "200MB" in message_text.upper()
+                    or "超出限制" in message_text
+                    or "大小超出" in message_text
+                    or "大小超限" in message_text
+                    or "电脑端" in message_text
+                ):
+                    needs_post = True
+                else:
+                    raise failure
+        if needs_post:
+            if not pickcode:
+                raise ProviderError("115 大文件直链缺少 pickcode，无法加密签发下载链接")
+            plain = json.dumps(
+                {"pickcode": pickcode, "local": 1},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            encrypted = rsa_encrypt(plain).decode("ascii")
+            payload, resp_headers = invoke(
+                method="POST",
+                data={"data": encrypted},
+                headers={"User-Agent": ua},
+            )
+            used_post = True
+            failure = state_failure(payload)
+            if failure is not None:
+                raise failure
+
+        original_data = payload.get("data")
+        parsed_data: Any = original_data
+        decrypt_error: Optional[Exception] = None
+        if isinstance(original_data, str) and original_data.strip():
+            text = original_data.strip()
+            if not text.startswith(("http://", "https://")):
+                if text.startswith(("{", "[")):
+                    try:
+                        parsed_data = json.loads(text)
+                    except Exception as exc:
+                        decrypt_error = exc
+                        parsed_data = original_data
+                else:
+                    try:
+                        decrypted = rsa_decrypt(text)
+                        decoded_text = decrypted.decode("utf-8", errors="replace").strip()
+                        parsed_data = json.loads(decoded_text)
+                    except Exception as exc:
+                        decrypt_error = exc
+                        parsed_data = original_data
+        elif isinstance(original_data, dict) and "data" in original_data and used_post:
+            nested_data = original_data.get("data")
+            if isinstance(nested_data, str):
+                try:
+                    parsed_data = json.loads(rsa_decrypt(nested_data).decode("utf-8", errors="replace"))
+                except Exception as exc:
+                    decrypt_error = exc
+
+        url = self._extract_download_url({"data": parsed_data})
         if not url:
-            url = payload.get("url") or payload.get("download_url")
-            if isinstance(url, dict):
-                url = url.get("url")
+            url = self._extract_download_url(payload)
         if not url:
+            if decrypt_error is not None and used_post:
+                raise ProviderError(f"115 直链响应解密失败: {type(decrypt_error).__name__}: {decrypt_error}")
             raise ProviderError("115 直链接口未返回下载地址")
-        final_ua = link_ua or (ua if ua else None)
-        if final_ua:
-            headers.setdefault("User-Agent", final_ua)
-        return DirectLink(url=str(url), expires_at=expires_at, user_agent=final_ua, headers=headers)
+
+        data_container: dict[str, Any] = {}
+        for candidate in (parsed_data, original_data, payload):
+            if isinstance(candidate, dict):
+                if not data_container:
+                    data_container = candidate
+                for key in ("user_agent", "ua"):
+                    if not data_container.get("user_agent") and candidate.get(key):
+                        data_container["user_agent"] = candidate.get(key)
+                for key in ("expires_at", "expire", "expire_time", "file_expire_time"):
+                    if data_container.get("expires_at") in (None, "") and candidate.get(key) not in (None, ""):
+                        data_container["expires_at"] = candidate.get(key)
+                for key in ("headers",):
+                    if isinstance(candidate.get("headers"), dict):
+                        data_container.setdefault("headers", candidate["headers"])
+
+        expires_at = _to_int(
+            data_container.get("expires_at")
+            or data_container.get("expire")
+            or data_container.get("expire_time")
+        )
+        link_ua = data_container.get("user_agent") or data_container.get("ua")
+        headers: dict[str, str] = {}
+        if isinstance(data_container.get("headers"), dict):
+            headers.update({str(k): str(v) for k, v in data_container["headers"].items()})
+        if isinstance(payload.get("headers"), dict):
+            for key, value in payload["headers"].items():
+                headers.setdefault(str(key), str(value))
+        cookies, cookie_header = self._extract_cookies_from_headers(resp_headers)
+        final_ua = str(link_ua or ua)
+        headers["User-Agent"] = final_ua
+        if cookie_header:
+            headers["Cookie"] = cookie_header
+        return DirectLink(
+            url=str(url),
+            expires_at=expires_at,
+            user_agent=final_ua,
+            headers=headers,
+            cookies=cookies,
+            requires_proxy=True,
+        )
 
     # ------------------------------------------------------------------
     # 扫码 / 签到 / 增量事件
@@ -815,52 +1242,191 @@ class P115Provider(CloudProvider):
             notify=False,
         )
 
+    @staticmethod
+    def _map_behavior_event_type(raw_type: Any) -> str:
+        """将 115 behavior/detail 数字或字符串 type 映射为标准事件类型。"""
+        if isinstance(raw_type, bool):
+            return "unknown"
+        if isinstance(raw_type, (int, float)) or str(raw_type or "").strip().isdigit():
+            try:
+                number = int(raw_type)
+                return _BEHAVIOR_TYPE_MAP.get(number, "unknown")
+            except (TypeError, ValueError):
+                pass
+        text = str(raw_type or "").strip().lower()
+        mapping = {
+            "upload_file": "create",
+            "upload_image_file": "create",
+            "receive_files": "create",
+            "new_folder": "create",
+            "copy_folder": "create",
+            "copy_file": "create",
+            "delete_file": "delete",
+            "move_file": "move",
+            "move_image_file": "move",
+            "folder_rename": "rename",
+            "file_rename": "rename",
+            "folder_label": "update",
+        }
+        if text in mapping:
+            return mapping[text]
+        if text in {"create", "delete", "move", "rename", "update", "browse"}:
+            return text
+        return text or "unknown"
+
+    @staticmethod
+    def _parse_cursor_offset(
+        cursor: Optional[str],
+        since: Optional[int],
+    ) -> tuple[int, bool, Optional[int], Optional[int]]:
+        """解析游标；返回 (offset, is_continuation, original_watermark, running_latest)。
+
+        游标格式 ``off:<offset>:<original_since>:<latest>`` 同时携带原始时间水位与当前
+        推进水位，确保跨页/中断恢复时仍按原始水位过滤且最终水位不倒退。
+        """
+        text = str(cursor or "").strip()
+        if not text:
+            return 0, False, None, None
+        if text.startswith(("off:", "offset:")):
+            parts = text.split(":")
+            try:
+                offset = max(0, int(parts[1]))
+            except (TypeError, ValueError, IndexError):
+                return 0, False, None, None
+            original = None
+            latest = None
+            if len(parts) > 2 and str(parts[2]).strip().isdigit():
+                original = int(str(parts[2]).strip())
+            if len(parts) > 3 and str(parts[3]).strip().isdigit():
+                latest = int(str(parts[3]).strip())
+            return offset, True, original, latest
+        if text.lower().startswith("watermark:"):
+            _, _, value = text.partition(":")
+            try:
+                return 0, False, int(value), int(value)
+            except (TypeError, ValueError):
+                return 0, False, None, None
+        if text.isdigit():
+            # 纯数字游标代表时间水位（兼容历史同步游标）
+            number = int(text)
+            if since is not None and number == int(since):
+                return 0, False, None, number
+            return 0, False, number, number
+        return 0, False, None, None
+
     def list_changes(
         self,
         session: AuthSession,
         *,
         since: Optional[int] = None,
         cursor: Optional[str] = None,
+        limit: int = 100,
     ) -> ChangePage:
-        params: dict[str, Any] = {"since": int(since) if since is not None else 0}
-        if cursor:
-            params["cursor"] = cursor
-        payload = self._call(ENDPOINT_LIFE_EVENTS, session=session, params=params)
+        """拉取 115 操作明细（behavior/detail），按时间水位 + offset 实现增量分页。"""
+        offset, is_continuation, cursor_watermark, cursor_latest = self._parse_cursor_offset(cursor, since)
+        original_since = cursor_watermark if cursor_watermark is not None else since
+        latest_candidates = [value for value in (cursor_latest, since, original_since) if value is not None]
+        running_latest = max(latest_candidates) if latest_candidates else None
+        try:
+            page_limit = max(1, min(1000, int(limit or 100)))
+        except (TypeError, ValueError):
+            page_limit = 100
+        max_offset = 10000
+        if offset >= max_offset:
+            return ChangePage(items=[], next_cursor=None, has_more=False, latest_time=original_since)
+        params: dict[str, Any] = {"limit": page_limit, "offset": offset}
+        payload = self._call(
+            ENDPOINT_BEHAVIOR_DETAIL,
+            session=session,
+            params=params,
+        )
         data = payload.get("data")
         container = data if isinstance(data, dict) else payload
-        raw_events = data if isinstance(data, list) else container.get("items") or container.get("events") or container.get("list") or []
+        raw_events: Any = None
+        if isinstance(data, list):
+            raw_events = data
+        else:
+            for key in ("list", "items", "events", "data"):
+                value = container.get(key) if isinstance(container, dict) else None
+                if isinstance(value, list):
+                    raw_events = value
+                    break
+        if not isinstance(raw_events, list):
+            raw_events = []
+
         events: list[ChangeEvent] = []
-        latest = since
+        latest = running_latest
+        reached_watermark = False
         for raw in raw_events:
             if not isinstance(raw, dict):
                 continue
-            event_type = str(raw.get("event_type") or raw.get("type") or raw.get("event") or "unknown")
-            occurred = _to_int(raw.get("occurred_at") or raw.get("event_time") or raw.get("time") or raw.get("t"))
+            occurred = _to_int(
+                raw.get("update_time")
+                or raw.get("create_time")
+                or raw.get("time")
+                or raw.get("t")
+            )
+            if original_since is not None and occurred is not None and occurred < int(original_since):
+                reached_watermark = True
+                continue
             if occurred is not None and (latest is None or occurred > latest):
                 latest = occurred
+            event_type = self._map_behavior_event_type(raw.get("type"))
             file_id = raw.get("file_id", raw.get("fid", raw.get("cid", raw.get("id"))))
+            if file_id in (None, ""):
+                file_id = raw.get("file_id")
             is_dir_raw = raw.get("is_dir")
+            if is_dir_raw is None:
+                file_type = raw.get("file_type")
+                if file_type is not None:
+                    is_dir = str(file_type).strip().lower() in {"1", "folder", "dir", "directory"}
+                else:
+                    is_dir = None
+            else:
+                is_dir = _to_bool(is_dir_raw)
+            event_id = raw.get("id")
+            if event_id in (None, ""):
+                event_id = raw.get("event_id")
             events.append(
                 ChangeEvent(
                     provider=PROVIDER_ID,
                     account_id=session.account_id,
                     event_type=event_type,
-                    file_id=str(file_id) if file_id is not None else None,
-                    parent_id=str(raw["parent_id"]) if raw.get("parent_id") is not None else None,
-                    name=raw.get("name") or raw.get("file_name"),
+                    file_id=str(file_id) if file_id not in (None, "") else None,
+                    parent_id=str(raw["parent_id"]) if raw.get("parent_id") not in (None, "") else None,
+                    name=raw.get("file_name") or raw.get("name"),
                     remote_path=raw.get("remote_path") or raw.get("path"),
-                    is_dir=_to_bool(is_dir_raw) if is_dir_raw is not None else None,
-                    size=_to_int(raw.get("size", raw.get("s"))),
+                    is_dir=is_dir,
+                    size=_to_int(raw.get("file_size", raw.get("size", raw.get("s")))),
                     occurred_at=occurred,
-                    event_id=str(raw.get("event_id") or raw.get("id")) if raw.get("event_id") or raw.get("id") is not None else None,
+                    event_id=str(event_id) if event_id not in (None, "") else None,
                     payload=raw,
                 )
             )
-        next_cursor = container.get("next_cursor") or container.get("cursor") or payload.get("next_cursor")
-        has_more = bool(container.get("has_more")) if "has_more" in container else False
+
+        count_raw = container.get("count") if isinstance(container, dict) else None
+        count = _to_int(count_raw)
+        next_offset = offset + len(raw_events)
+        next_page_flag = bool(container.get("next_page")) if isinstance(container, dict) else False
+        has_more = bool(next_page_flag and raw_events) and not reached_watermark
+        if has_more and count is not None and next_offset >= count:
+            has_more = False
+        if has_more and next_offset >= max_offset:
+            has_more = False
+        next_cursor: Optional[str]
+        if has_more:
+            original_text = str(original_since) if original_since is not None else ""
+            latest_text = str(latest) if latest is not None else ""
+            next_cursor = f"off:{next_offset}:{original_text}:{latest_text}"
+        elif latest is not None:
+            next_cursor = str(latest)
+        elif cursor:
+            next_cursor = str(cursor)
+        else:
+            next_cursor = None
         return ChangePage(
             items=events,
-            next_cursor=str(next_cursor) if next_cursor else None,
+            next_cursor=next_cursor,
             has_more=has_more,
             latest_time=latest,
         )

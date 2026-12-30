@@ -381,14 +381,19 @@ class SubscriptionService:
         *,
         enabled: Optional[bool] = None,
         keyword: str = "",
+        status: Optional[str] = None,
         page: int = 1,
         page_size: int = 50,
     ) -> dict[str, Any]:
         page_i = max(1, _safe_int(page, 1))
         size_i = max(1, min(500, _safe_int(page_size, 50)))
+        status_norm = str(status or "").strip().lower()
+        if status_norm and status_norm not in VALID_STATUSES:
+            raise SubscriptionError(f"无效的订阅状态: {status_norm}", 4301)
         items, total = self.store.list_subscriptions(
             enabled=enabled,
             keyword=str(keyword or "").strip() or None,
+            status=status_norm or None,
             page=page_i,
             page_size=size_i,
         )

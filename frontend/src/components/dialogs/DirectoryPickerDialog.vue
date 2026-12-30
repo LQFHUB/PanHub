@@ -250,7 +250,7 @@
             color="primary"
             variant="flat"
             size="small"
-            :disabled="loading && !effectiveSelection.path"
+            :disabled="loading || Boolean(errorText) || !effectiveSelection.path"
             @click="confirmSelection"
           >
             选择此目录

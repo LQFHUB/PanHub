@@ -121,34 +121,55 @@
   color: rgb(var(--v-theme-primary));
 }
 
-/* 2:3 响应式海报墙网格 */
+/* MoviePilot「探索」风格紧凑 5-7 列 2:3 海报墙网格 */
 .ph-poster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 14px;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 1599px) {
   .ph-poster-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1279px) {
+  .ph-poster-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 959px) {
+  .ph-poster-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
   }
 }
 
-.ph-poster-card {
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--ph-radius-card);
-  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  background-color: rgb(var(--v-theme-surface));
-  overflow: hidden;
-  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+@media (max-width: 599px) {
+  .ph-poster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
 }
 
-.ph-poster-card:hover {
-  transform: translateY(-2px);
-  border-color: rgba(var(--v-theme-primary), 0.42);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+.ph-poster-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * 0.85));
+  background-color: rgb(var(--v-theme-surface));
+  overflow: hidden;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.2s ease;
+}
+
+.ph-poster-card:hover,
+.ph-poster-card:focus-within {
+  transform: translateY(-4px);
+  border-color: rgba(var(--v-theme-primary), 0.5);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
 }
 
 .ph-poster-ratio {
@@ -164,11 +185,17 @@
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform 0.3s ease;
+  opacity: 0;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
 }
 
-.ph-poster-card:hover .ph-poster-img {
-  transform: scale(1.04);
+.ph-poster-img--loaded {
+  opacity: 1;
+}
+
+.ph-poster-card:hover .ph-poster-img,
+.ph-poster-card:focus-within .ph-poster-img {
+  transform: scale(1.05);
 }
 
 .ph-poster-placeholder {
@@ -181,7 +208,7 @@
   gap: 6px;
   padding: 12px;
   text-align: center;
-  color: rgba(var(--v-theme-on-surface), 0.42);
+  color: rgba(var(--v-theme-on-surface), 0.44);
   background: linear-gradient(
     145deg,
     rgba(var(--v-theme-on-surface), 0.04),
@@ -192,18 +219,19 @@
 /* 评分徽章 */
 .ph-rating-badge {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 7px;
+  right: 7px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px 8px;
+  gap: 2px;
+  padding: 2px 7px;
   border-radius: 6px;
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-weight: 700;
   line-height: 1.3;
   color: #fff;
-  background: rgba(15, 23, 42, 0.76);
+  background: rgba(15, 23, 42, 0.74);
   backdrop-filter: blur(6px);
   letter-spacing: 0.01em;
 }
@@ -216,19 +244,118 @@
 /* 已订阅角标 */
 .ph-sub-badge {
   position: absolute;
-  top: 8px;
-  left: 8px;
+  top: 7px;
+  left: 7px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px 8px;
+  gap: 2px;
+  padding: 2px 7px;
   border-radius: 6px;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
   line-height: 1.3;
   color: #fff;
-  background: rgba(var(--v-theme-success), 0.92);
+  background: rgba(22, 163, 74, 0.88);
   backdrop-filter: blur(6px);
+}
+
+/* 海报底部渐变信息条 */
+.ph-poster-meta-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  padding: 20px 8px 6px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0.36) 55%, transparent 100%);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 0.72rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+
+/* 桌面端悬停/聚焦快捷操作层 */
+.ph-poster-hover-actions {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 10px 8px;
+  background: linear-gradient(
+    to top,
+    rgba(10, 14, 24, 0.9) 0%,
+    rgba(10, 14, 24, 0.52) 48%,
+    rgba(10, 14, 24, 0.12) 100%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.ph-poster-card:hover .ph-poster-hover-actions,
+.ph-poster-card:focus-within .ph-poster-hover-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ph-poster-card:hover .ph-poster-meta-bar,
+.ph-poster-card:focus-within .ph-poster-meta-bar {
+  opacity: 0;
+}
+
+.ph-poster-hover-btn {
+  width: 100%;
+  justify-content: center;
+  font-size: 0.75rem !important;
+  letter-spacing: 0;
+}
+
+/* 紧凑片名区 */
+.ph-poster-info {
+  padding: 8px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ph-poster-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgb(var(--v-theme-on-surface));
+  min-height: 1.35em;
+}
+
+/* 触屏设备：隐藏桌面悬停层，展示底部轻量可点击操作条 */
+.ph-poster-touch-actions {
+  display: none;
+  padding: 0 8px 8px;
+  gap: 6px;
+}
+
+@media (hover: none) {
+  .ph-poster-hover-actions {
+    display: none;
+  }
+
+  .ph-poster-card:hover .ph-poster-meta-bar,
+  .ph-poster-card:focus-within .ph-poster-meta-bar {
+    opacity: 1;
+  }
+
+  .ph-poster-touch-actions {
+    display: flex;
+    align-items: center;
+  }
 }
 
 /* 骨架屏闪烁动画 */
@@ -269,47 +396,6 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-
-/* 驾驶舱与配置页扩展样式 */
-.ph-metric-card {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  height: 100%;
-  padding: 18px 20px;
-  border-radius: var(--ph-radius-card);
-  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  background-color: rgb(var(--v-theme-surface));
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
-}
-
-.ph-metric-card:hover {
-  border-color: rgba(var(--v-theme-primary), 0.36);
-}
-
-.ph-metric-value {
-  font-size: 1.75rem;
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.ph-sticky-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: 5;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ph-gap-sm);
-  padding: 14px 20px;
-  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  background-color: rgb(var(--v-theme-surface));
-  border-bottom-left-radius: var(--ph-radius-card);
-  border-bottom-right-radius: var(--ph-radius-card);
 }
 
 .panhub-ui .ph-advanced-panels .v-expansion-panel {
@@ -760,4 +846,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .panhub-ui .ph-readonly-notice {
+    align-items: flex-start;
+  }
+
+  .panhub-ui .ph-readonly-notice__dot {
+    margin-top: 5px;
+  }
+
+  .panhub-ui .ph-readonly-notice__text {
+    white-space: normal;
+    word-break: break-word;
+    overflow: visible;
+    text-overflow: clip;
+  }
 }

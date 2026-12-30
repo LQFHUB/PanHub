@@ -46,6 +46,17 @@ CHECKIN_MAX_RETRIES = 1
 CHECKIN_BACKOFF_MAX = 2.0
 
 
+def _numeric_uid(value: Any) -> str:
+    """提取 115 数字 UID：Cookie UID 常形如 ``<numeric>_R2_<ts>``。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    head = text.split("_", 1)[0].strip()
+    if head.isdigit():
+        return head
+    return text
+
+
 def _cookie_uid(cookie: Optional[str]) -> str:
     if not cookie:
         return ""
@@ -55,12 +66,12 @@ def _cookie_uid(cookie: Optional[str]) -> str:
         fields = {}
     uid = fields.get("UID")
     if uid:
-        return str(uid)
+        return _numeric_uid(uid)
     for part in str(cookie).split(";"):
         if "=" in part:
             key, value = part.split("=", 1)
             if key.strip().upper() == "UID":
-                return value.strip()
+                return _numeric_uid(value)
     return ""
 
 
@@ -509,6 +520,7 @@ def _remote_checkin(
         uid = _cookie_uid(cookie)
     if not uid:
         uid = _cookie_uid(getattr(client, "cookie", None))
+    uid = _numeric_uid(uid)
     if not uid:
         return CheckinResult(
             account_id=account_id,

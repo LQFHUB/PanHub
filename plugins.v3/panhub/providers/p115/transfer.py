@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence
 from urllib.parse import parse_qs, urlparse
@@ -116,17 +117,36 @@ def _is_dir_item(item: dict[str, Any]) -> bool:
     raw = item.get("is_dir")
     if raw is not None:
         return _to_bool(raw)
-    if item.get("file_type") is not None:
-        return str(item.get("file_type")) in {"1", "folder", "dir"}
-    if item.get("type") is not None:
-        return str(item.get("type")).lower() in {"1", "folder", "dir"}
+    for key in ("file_type", "type"):
+        value = item.get(key)
+        if value is not None:
+            text = str(value).strip().lower()
+            if text in {"1", "folder", "dir", "directory"}:
+                return True
+            if text in {"0", "2", "file"}:
+                return False
+    # 115 share/snap 真实条目使用 cid/pid/n/s/fc；fc=1 目录、2 文件
+    fc_raw = item.get("fc")
+    if fc_raw is not None and fc_raw != "":
+        if isinstance(fc_raw, bool):
+            return fc_raw
+        fc_text = str(fc_raw).strip().lower()
+        if fc_text in {"1", "folder", "dir", "directory", "true"}:
+            return True
+        if fc_text in {"2", "file", "false"}:
+            return False
+        if fc_text == "0":
+            size_value = item.get("size", item.get("s", item.get("fs")))
+            if size_value in (None, "", 0, "0"):
+                return True
+            return False
     # 115 列表里目录通常只有 cid 而没有 fid / size
     return (
         ("cid" in item or "dir_id" in item)
         and not item.get("fid")
         and not item.get("file_id")
-        and item.get("size") in (None, "")
-        and item.get("s") in (None, "")
+        and item.get("size") in (None, "", 0, "0")
+        and item.get("s") in (None, "", 0, "0")
     )
 
 
@@ -148,6 +168,28 @@ def _parse_snapshot_item(item: dict[str, Any]) -> Optional[dict[str, Any]]:
         "is_dir": bool(is_dir),
         "size_bytes": int(size or 0) if not is_dir else 0,
     }
+
+
+def _is_transient_receive_error(exc: BaseException) -> bool:
+    """识别 share/receive 上游瞬态/限流错误（如 Redis OOM）。"""
+    text = str(exc or "").lower()
+    return any(
+        marker in text
+        for marker in (
+            "oom",
+            "maxmemory",
+            "command not allowed",
+            "temporarily",
+            "try again",
+            "timeout",
+            "timed out",
+            "too many",
+            "busy",
+            "稍后再试",
+            "服务器开小差",
+            "请求过于频繁",
+        )
+    )
 
 
 def _cloudfile_from_receive(payload: dict[str, Any], file_id: str, target_dir_id: str) -> CloudFile:
@@ -177,9 +219,20 @@ def _cloudfile_from_receive(payload: dict[str, Any], file_id: str, target_dir_id
 class P115ShareService:
     """115 分享快照与逐文件转存服务（复用外部注入的限流客户端）。"""
 
-    def __init__(self, client: Any, *, user_agent: str = "") -> None:
+    def __init__(
+        self,
+        client: Any,
+        *,
+        user_agent: str = "",
+        receive_retries: int = 2,
+        receive_backoff: float = 0.4,
+        sleep: Any = None,
+    ) -> None:
         self.client = client
         self.user_agent = user_agent or ""
+        self.receive_retries = max(0, int(receive_retries))
+        self.receive_backoff = max(0.0, float(receive_backoff))
+        self._sleep = sleep or time.sleep
         # 最近一次 receive 的失败明细（供上层汇总部分失败 message）
         self.last_errors: list[dict[str, str]] = []
         self.last_transferred: list[CloudFile] = []
@@ -276,8 +329,16 @@ class P115ShareService:
             parsed = _parse_snapshot_item(raw)
             if parsed is not None:
                 files.append(parsed)
+        shareinfo = meta.get("shareinfo") if isinstance(meta, dict) else None
+        if not isinstance(shareinfo, dict) and isinstance(data, dict):
+            shareinfo = data.get("shareinfo") if isinstance(data.get("shareinfo"), dict) else None
+        info_meta = shareinfo if isinstance(shareinfo, dict) else {}
         title = (
-            meta.get("share_title")
+            info_meta.get("share_title")
+            or info_meta.get("title")
+            or info_meta.get("share_name")
+            or info_meta.get("name")
+            or meta.get("share_title")
             or meta.get("title")
             or meta.get("share_name")
             or meta.get("name")
@@ -409,25 +470,45 @@ class P115ShareService:
             raise P115TransferError("share_code 为空，无法转存")
         successes: list[CloudFile] = []
         for file_id in ids:
-            try:
-                payload = self.client.call(
-                    "share/receive",
-                    data={
-                        "cid": target,
-                        "share_code": code,
-                        "receive_code": pwd,
-                        "file_id": file_id,
-                    },
-                    method="POST",
-                    headers=dict(SHARE_RECEIVE_HEADERS),
-                )
-                checked = _check_payload(payload, "share/receive")
-                successes.append(_cloudfile_from_receive(checked, file_id, target))
-            except (ProviderRiskControlError, ProviderAuthError):
-                self.last_transferred = successes
-                raise
-            except P115TransferError as exc:
-                self.last_errors.append({"file_id": file_id, "message": str(exc)})
+            attempts = self.receive_retries + 1
+            last_exc: Optional[BaseException] = None
+            for attempt in range(attempts):
+                try:
+                    payload = self.client.call(
+                        "share/receive",
+                        data={
+                            "cid": target,
+                            "share_code": code,
+                            "receive_code": pwd,
+                            "file_id": file_id,
+                        },
+                        method="POST",
+                        headers=dict(SHARE_RECEIVE_HEADERS),
+                    )
+                    checked = _check_payload(payload, "share/receive")
+                    successes.append(_cloudfile_from_receive(checked, file_id, target))
+                    last_exc = None
+                    break
+                except (ProviderRiskControlError, ProviderAuthError):
+                    self.last_transferred = successes
+                    raise
+                except ProviderError as exc:
+                    last_exc = exc
+                    transient = _is_transient_receive_error(exc)
+                    if attempt < attempts - 1 and transient:
+                        delay = self.receive_backoff * (2 ** attempt)
+                        if delay > 0:
+                            self._sleep(delay)
+                        continue
+                    if transient:
+                        message = (
+                            f"{exc}（上游瞬态错误，已重试 {attempts} 次仍失败，请稍后重试）"
+                        )
+                        self.last_errors.append({"file_id": file_id, "message": message})
+                    else:
+                        self.last_errors.append({"file_id": file_id, "message": str(exc)})
+                    break
+            if last_exc is not None:
                 continue
         self.last_transferred = successes
         if ids and not successes and self.last_errors:

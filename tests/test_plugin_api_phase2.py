@@ -515,7 +515,7 @@ def test_phase2_search_transfer_subscriptions_charts_overview_e2e(monkeypatch, t
         overview = instance.api_overview()
         assert overview["code"] == 0
         data = overview["data"]
-        assert data["version"] == "0.4.1"
+        assert data["version"] == "0.5.0"
         assert {"assets", "gateway", "mediawarp", "media_refresh"}.issubset(data)
         phase2 = data["phase2"]
         assert phase2["transfer_history_total"] >= 2

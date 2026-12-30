@@ -2,13 +2,17 @@
 import { ref } from "vue";
 import { createPanHubClient, extractErrorMessage } from "../api/http.js";
 
-export function useAccounts(getApi) {
+export function useAccounts(getApi, getPluginId) {
   const accounts = ref([]);
   const loading = ref(false);
   const busyAccountId = ref("");
   const checkinLoading = ref(false);
 
-  const client = () => createPanHubClient(typeof getApi === "function" ? getApi() : getApi);
+  const client = () => {
+    const api = typeof getApi === "function" ? getApi() : getApi;
+    const pluginId = typeof getPluginId === "function" ? getPluginId() : getPluginId;
+    return createPanHubClient(api, pluginId || "PanHub");
+  };
 
   async function fetchAccounts() {
     loading.value = true;

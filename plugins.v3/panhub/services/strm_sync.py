@@ -186,11 +186,13 @@ class StrmSyncService:
             extensions.append(text)
         excludes = _pick(mapping, ("exclude_patterns", "exclude"), []) or []
         cleanup = _pick(mapping, ("cleanup_orphan", "clean_orphan_strm", "clean_orphan"), False)
+        remote_cid = str(_pick(mapping, ("remote_cid", "cloud_cid"), "") or "").strip()
         return {
             "id": str(_pick(mapping, ("id", "mapping_id"), "") or ""),
             "provider": str(_pick(mapping, ("provider",), "p115")),
             "account_id": str(_pick(mapping, ("account_id",), "")),
             "remote_path": _normalize_remote_path(str(remote_raw)),
+            "remote_cid": remote_cid,
             "local_path": str(local_raw or "/"),
             "media_type": str(_pick(mapping, ("media_type",), "mixed")),
             "recursive": bool(_pick(mapping, ("recursive",), True)),
@@ -441,6 +443,7 @@ class StrmSyncService:
             "skipped": 0,
             "failed": 0,
             "errors": [],
+            "warnings": [],
             "changed_paths": [],
             "started_at": int(time.time()),
             "finished_at": None,
@@ -463,6 +466,8 @@ class StrmSyncService:
         if error:
             summary["errors"].append(error)
         summary["failed"] = max(summary["failed"], len(summary["errors"]))
+        if isinstance(summary.get("warnings"), list):
+            summary["warnings"] = sorted(set(str(item) for item in summary["warnings"] if str(item)))
         summary["deleted"] = summary["cleaned"]
         summary["removed"] = summary["cleaned"]
         summary["status"] = "succeeded" if not summary["errors"] else "partial"
@@ -558,20 +563,34 @@ class StrmSyncService:
     ) -> list[tuple[CloudFile, list[str], str]]:
         """递归扫描映射的云端目录，返回媒体文件、相对路径分量与云端路径列表。"""
         remote_root = info["remote_path"]
+        remote_cid = str(info.get("remote_cid") or "").strip()
         dir_id = "0"
-        find_by_path = getattr(provider_obj, "find_by_path", None)
-        if remote_root not in ("/", ""):
+        if remote_cid:
+            dir_id = remote_cid
+        elif remote_root not in ("/", ""):
             root_file = None
+            find_error: Optional[str] = None
+            find_by_path = getattr(provider_obj, "find_by_path", None)
             if callable(find_by_path):
                 try:
                     root_file = find_by_path(session, remote_root)
                 except Exception as exc:
-                    errors.append(f"find_by_path({remote_root}) 失败: {type(exc).__name__}: {exc}")
+                    find_error = f"{type(exc).__name__}: {exc}"
+                    errors.append(f"映射 {info['id']} find_by_path({remote_root}) 失败: {find_error}")
             if root_file is not None:
+                if not bool(_get(root_file, "is_dir", False)):
+                    errors.append(
+                        f"映射 {info['id']} 远端路径不是目录: {remote_root}（find_by_path 返回文件）"
+                    )
+                    return []
                 dir_id = str(_get(root_file, "file_id", dir_id))
-            elif remote_root == "/":
-                dir_id = "0"
-            else:
+                if not dir_id or dir_id == "None":
+                    root_file = None
+            if root_file is None:
+                if not find_error:
+                    errors.append(
+                        f"映射 {info['id']} 远端路径解析失败: {remote_root}（find_by_path 未找到且未提供有效 remote_cid）"
+                    )
                 return []
         results: list[tuple[CloudFile, list[str], str]] = []
         stack: list[tuple[str, str, tuple[str, ...]]] = [(dir_id, remote_root, ())]
@@ -647,12 +666,14 @@ class StrmSyncService:
                     return str(url)
             except Exception:
                 pass
+        base_url = self._resolve_public_base_url()
         return self.gateway.build_strm_url(
             provider_id,
             account_id,
             file_id,
             pickcode=pickcode,
             user_agent=user_agent,
+            base_url=base_url or None,
         )
 
     def _is_same_gateway_target(self, existing: str, new_url: str) -> bool:
@@ -771,6 +792,45 @@ class StrmSyncService:
         except Exception:
             pass
 
+    def _resolve_public_base_url(self) -> str:
+        """解析 STRM 使用的绝对站点地址：配置优先，其次宿主 APP_DOMAIN。"""
+        base = str(getattr(self.gateway, "public_base_url", "") or "").strip().rstrip("/")
+        if not base:
+            base = str(_get(_get(self.config, "gateway", None), "public_base_url", "") or "").strip().rstrip("/")
+        if base.startswith(("http://", "https://")):
+            return base
+        try:
+            from app.core.config import settings as host_settings  # type: ignore
+
+            app_domain = str(getattr(host_settings, "APP_DOMAIN", "") or "").strip().rstrip("/")
+            if app_domain.startswith(("http://", "https://")):
+                return app_domain
+        except Exception:
+            pass
+        return ""
+
+    def _append_base_url_warnings(self, info_list: list[dict[str, Any]], summary: dict[str, Any]) -> None:
+        """public_base_url 缺失且无法推导时在同步摘要中给出明确警告。"""
+        gateway_used = any(str(info.get("url_mode") or "gateway_302") == "gateway_302" for info in info_list)
+        if not gateway_used:
+            return
+        base = self._resolve_public_base_url()
+        if base:
+            if not str(getattr(self.gateway, "public_base_url", "") or "").strip():
+                try:
+                    self.logger.info("PanHub STRM 生成使用推导出的站点地址: %s", base)
+                except Exception:
+                    pass
+            return
+        warning = "gateway.public_base_url 未配置，无法推导 MoviePilot 绝对访问地址，生成的 .strm 可能为相对链接而无法播放"
+        warnings = summary.setdefault("warnings", [])
+        if warning not in warnings:
+            warnings.append(warning)
+        try:
+            self.logger.warning("PanHub STRM 同步警告: %s", warning)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------
     # 全量同步
     # ------------------------------------------------------------------
@@ -798,6 +858,7 @@ class StrmSyncService:
             )
             version = self._next_sync_version()
             include_hidden = bool(_get(_get(self.config, "sync", None), "include_hidden", False))
+            self._append_base_url_warnings(info_list, summary)
             changed_paths: list[str] = summary["changed_paths"]
             for info in info_list:
                 provider_id = info["provider"]
@@ -1404,6 +1465,25 @@ class StrmSyncService:
         """``apply_event`` 的语义别名，供生活事件监听器调用。"""
         return self.apply_event(provider, account_id, event, **kwargs)
 
+    @staticmethod
+    def _cursor_watermark(cursor: Optional[str]) -> Optional[int]:
+        """从持久化游标中提取时间水位（兼容纯数字与 off:<offset>:<orig>:<latest>）。"""
+        text = str(cursor or "").strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return int(text)
+        if text.startswith(("off:", "offset:")):
+            parts = text.split(":")
+            for index in (2, 3):
+                if len(parts) > index and str(parts[index]).strip().isdigit():
+                    return int(str(parts[index]).strip())
+            return None
+        if text.lower().startswith("watermark:"):
+            _, _, value = text.partition(":")
+            return int(value) if value.strip().isdigit() else None
+        return None
+
     def sync_incremental(
         self,
         mappings: Optional[Iterable[Any]] = None,
@@ -1426,6 +1506,7 @@ class StrmSyncService:
                 len(info_list),
                 bool(dry_run),
             )
+            self._append_base_url_warnings(info_list, summary)
             groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for info in info_list:
                 groups.setdefault((info["provider"], info["account_id"]), []).append(info)
@@ -1441,12 +1522,9 @@ class StrmSyncService:
                     summary["skipped"] += 1
                     continue
                 cursor = self.store.get_sync_cursor(provider_id, account_id)
-                since: Optional[int] = None
-                if cursor:
-                    try:
-                        since = int(cursor)
-                    except (TypeError, ValueError):
-                        since = None
+                since: Optional[int] = self._cursor_watermark(cursor)
+                original_since: Optional[int] = since
+                persisted_cursor = str(cursor) if cursor is not None else None
                 pages = 0
                 while True:
                     pages += 1
@@ -1455,7 +1533,7 @@ class StrmSyncService:
                         break
                     try:
                         try:
-                            page = list_changes(session, since=since, cursor=cursor)
+                            page = list_changes(session, since=original_since, cursor=cursor)
                         except TypeError:
                             try:
                                 page = list_changes(session, cursor=cursor)
@@ -1488,15 +1566,30 @@ class StrmSyncService:
                     has_more = bool(_get(page, "has_more", False)) if not isinstance(page, list) else False
                     latest_time = _get(page, "latest_time", None) if not isinstance(page, list) else None
                     if latest_time is not None:
-                        since = int(latest_time)
+                        try:
+                            latest_int = int(latest_time)
+                        except (TypeError, ValueError):
+                            latest_int = None
+                        if latest_int is not None:
+                            since = latest_int if since is None else max(int(since), latest_int)
                     if next_cursor is not None and str(next_cursor) != str(cursor):
                         cursor = str(next_cursor)
-                        if not dry_run:
-                            try:
-                                self.store.set_sync_cursor(provider_id, account_id, cursor)
-                            except Exception:
-                                pass
+                        if not has_more:
+                            if not dry_run:
+                                try:
+                                    self.store.set_sync_cursor(provider_id, account_id, cursor)
+                                except Exception:
+                                    pass
+                            persisted_cursor = cursor
                     if not has_more:
+                        # 全部页完成后再推进持久化时间水位
+                        if next_cursor is None and since is not None and since != original_since:
+                            final_cursor = str(since)
+                            if not dry_run and final_cursor != persisted_cursor:
+                                try:
+                                    self.store.set_sync_cursor(provider_id, account_id, final_cursor)
+                                except Exception:
+                                    pass
                         break
                     if next_cursor is None:
                         break

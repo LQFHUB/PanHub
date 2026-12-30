@@ -1473,6 +1473,7 @@ class AssetStore:
         *,
         enabled: Optional[bool] = None,
         keyword: Optional[str] = None,
+        status: Optional[str] = None,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -1481,6 +1482,9 @@ class AssetStore:
         if enabled is not None:
             clauses.append("enabled=?")
             params.append(int(bool(enabled)))
+        if status:
+            clauses.append("status=?")
+            params.append(str(status).strip().lower())
         if keyword:
             like = f"%{keyword}%"
             clauses.append("(title LIKE ? OR original_title LIKE ? OR keywords_json LIKE ?)")

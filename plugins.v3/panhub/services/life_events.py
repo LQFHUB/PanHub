@@ -38,6 +38,48 @@ def _attr(obj: Any, name: str, default: Any = None) -> Any:
     return default if value is None else value
 
 
+_EVENT_ALIAS_GROUPS = {
+    "create": {
+        "create", "created", "add", "added", "upload", "uploaded", "copy", "copied",
+        "transfercomplete", "downloadfilecomplete", "receive_files", "new_folder",
+        "copy_folder", "copy_file", "file_created", "file_add",
+    },
+    "delete": {
+        "delete", "deleted", "remove", "removed", "trash", "trashed", "erase",
+        "mediadeleted", "file_deleted",
+    },
+    "move": {
+        "move", "moved", "rename", "renamed", "file_moved", "file_renamed",
+        "movecomplete", "folder_rename", "file_rename",
+    },
+    "update": {"update", "updated", "modify", "modified", "change", "changed", "file_changed"},
+}
+
+
+def _canonical_event_type(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    for canonical, aliases in _EVENT_ALIAS_GROUPS.items():
+        if text == canonical or text in aliases:
+            return canonical
+    return text
+
+
+def _clip_error_text(text: Any, limit: int = 280) -> str:
+    """去除 HTML 标签/换行并截断超长上游报错，避免刷爆日志。"""
+    raw = str(text or "")
+    raw = raw.replace("\r", " ").replace("\n", " ")
+    raw = __import__("re").sub(r"<[^>]{0,200}>", " ", raw)
+    raw = raw.replace("\t", " ")
+    raw = __import__("re").sub(r"\s+", " ", raw).strip()
+    if not raw:
+        return "unknown error"
+    if len(raw) > limit:
+        return raw[: max(1, limit - 3)] + "..."
+    return raw
+
+
 class LifeEventWatcher:
     """网盘生活事件后台监听器（仅更新本地 STRM 与资产表，绝不反删网盘）。"""
 
@@ -363,6 +405,28 @@ class LifeEventWatcher:
         with self._lock:
             self._dedup.clear()
 
+    def _event_matches_watch(self, event: Any) -> bool:
+        """按 watch_events 配置判断事件是否需要处理。"""
+        watched = [str(item).strip() for item in (self.watch_events or []) if str(item).strip()]
+        if not watched:
+            return True
+        raw_type = str(_attr(event, "event_type", _attr(event, "type", "")) or "").strip()
+        if not raw_type:
+            payload = _attr(event, "payload", {}) or {}
+            if isinstance(payload, dict):
+                raw_type = str(payload.get("type") or payload.get("event_type") or "").strip()
+        canonical = _canonical_event_type(raw_type)
+        raw_lower = raw_type.lower()
+        for token in watched:
+            token_lower = token.lower()
+            if token_lower in (raw_lower, canonical):
+                return True
+            if _canonical_event_type(token) == canonical and canonical:
+                return True
+            if token_lower in raw_lower:
+                return True
+        return False
+
     def _record_event(self, provider_id: str, account_id: str, event: Any) -> None:
         """尽力将生活事件写入资产库事件表，失败不影响主流程。"""
         if self.store is None or not hasattr(self.store, "record_life_event"):
@@ -394,6 +458,12 @@ class LifeEventWatcher:
         provider_id = str(provider_id or _attr(event, "provider", "") or "")
         account_id = str(account_id or _attr(event, "account_id", "") or "")
         event_id = _attr(event, "event_id", None)
+        if not self._event_matches_watch(event):
+            return {
+                "status": "filtered",
+                "event_type": str(_attr(event, "event_type", _attr(event, "type", "")) or ""),
+                "watch_events": list(self.watch_events),
+            }
         fingerprint = self._fingerprint(provider_id, account_id, event)
         if self._is_duplicate(fingerprint):
             with self._lock:
@@ -436,7 +506,7 @@ class LifeEventWatcher:
                     self._recent_events = self._recent_events[:50]
             return result
         except Exception as exc:
-            message = f"{type(exc).__name__}: {exc}"
+            message = _clip_error_text(f"{type(exc).__name__}: {exc}")
             with self._lock:
                 self._errors += 1
                 self._last_error = message
@@ -450,6 +520,7 @@ class LifeEventWatcher:
         fetched = 0
         processed = 0
         duplicates = 0
+        filtered = 0
         errors = 0
         for provider_id, account_id, fetcher in list(self._sources):
             if self._stop_event.is_set():
@@ -460,9 +531,14 @@ class LifeEventWatcher:
                 for event in events:
                     if self._stop_event.is_set():
                         break
+                    if not self._event_matches_watch(event):
+                        filtered += 1
+                        continue
                     result = self.handle_event(event, provider_id=provider_id, account_id=account_id)
                     if result.get("status") == "duplicate":
                         duplicates += 1
+                    elif result.get("status") == "filtered":
+                        filtered += 1
                     elif result.get("status") == "error":
                         errors += 1
                     else:
@@ -478,13 +554,16 @@ class LifeEventWatcher:
                 errors += 1
                 with self._lock:
                     self._errors += 1
-                    self._last_error = f"{provider_id}/{account_id}: {type(exc).__name__}: {exc}"
+                    self._last_error = _clip_error_text(
+                        f"{provider_id}/{account_id}: {type(exc).__name__}: {exc}"
+                    )
         with self._lock:
             self._fetched += fetched
             self._last_poll_at = int(time.time())
         return {
             "fetched": fetched,
             "processed": processed,
+            "filtered": filtered,
             "duplicates": duplicates,
             "errors": errors,
             "had_error": errors > 0,
@@ -513,7 +592,7 @@ class LifeEventWatcher:
             except Exception as exc:  # pragma: no cover - 防御性兜底
                 with self._lock:
                     self._errors += 1
-                    self._last_error = f"watcher loop: {type(exc).__name__}: {exc}"
+                    self._last_error = _clip_error_text(f"watcher loop: {type(exc).__name__}: {exc}")
                     self._retry_count += 1
                     self._current_backoff = backoff
                 if self._stop_event.wait(backoff):

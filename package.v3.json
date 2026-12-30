@@ -1,15 +1,16 @@
 {
   "PanHub": {
     "name": "PanHub 网盘影视中枢",
-    "description": "开源多网盘一体化插件：Phase 1 提供多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou/Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣/TMDB 榜单订阅（年份区间与最低评分过滤）；v0.4.0 修复 115 签到协议并新增网盘/本地可视化目录选择器、固定宽高零跳动紧凑 UI 与 TMDB 宿主配置自动复用；v0.4.1 修复 MoviePilot v3 日志连接并统一宿主日志桥接，重构配置/概览弹窗宽度与大气精致 UI 比例，MediaWarp 升级为内置托管模式并自动复用 MoviePilot 已配置 Emby 服务。",
+    "description": "开源多网盘一体化插件：Phase 1 提供多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou/Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣/TMDB 榜单订阅；v0.4.x 完善 115 签到、目录选择器、宿主日志桥接与 Emby 复用；v0.5.0 完成全量实机端到端协议根治（115 路径解析/加密直链流式代理/签到数字 UID/生活事件 behavior/detail、MediaWarp 真实 Schema 与 -config、PanSou 与宿主 Emby 私网放行、豆瓣/TMDB 榜单筛选与连续分页）及 MoviePilot「探索」风格紧凑海报墙与全站 UX 重构。",
     "labels": "网盘,115,STRM,302,媒体库,签到,搜索,转存,订阅,榜单,工具",
-    "version": "0.4.1",
+    "version": "0.5.0",
     "icon": "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png",
     "author": "LQFHUB",
     "level": 1,
     "release": false,
     "system_version": ">=3.1.0",
     "history": {
+      "v0.5.0": "v0.5.0 全量实机协议根治与体验重构：修复 115 路径解析（files/getid + 逐级兜底，消除 STRM 同步 0 文件假成功与转存目录不存在）、302 直链路由匿名放行与 115 RSA/XOR 加密直链流式代理（兼容 >200MB 大文件与 CDN UA/Cookie 绑定）、MediaWarp 0.1.12 真实 Schema 渲染与 -config 参数及秒退诊断、PanSou 与宿主 Emby 局域网地址放行、115 签到数字 UID 签名与账号 nav/VIP 读取、生活事件 behavior/detail 协议映射与过滤、115 分享标题解析与瞬态退避重试；彻底修通豆瓣 rexxar 与 TMDB 电影/剧集多维筛选及任意页长连续分页；前端重构为 MoviePilot「探索」风格 5–7 列紧凑海报墙与触底无限滚动，优化 MoviePilot 访问地址文案校验与实时 .strm 预览，补齐全局删除二次确认、局域网 HTTP 剪贴板、概览轮询与报错指引及订阅服务端状态过滤。",
       "v0.4.1": "v0.4.1 日志与界面精修：修复 MoviePilot v3 插件日志连接失败问题，统一桥接宿主 app.sdk.logging，补齐插件初始化及核心业务脱敏日志；修复插件配置/概览弹窗宽度并重构大气精致 UI 比例，统一弹窗固定尺寸与表单控件黄金比例；MediaWarp 升级为内置托管模式，移除外部服务器地址，默认自动复用 MoviePilot 已配置的 Emby 服务。",
       "v0.4.0": "v0.4.0 稳定性与交互精修：115 签到改用 android/2.0/user/points_sign 真实协议（状态查询 + token 签名 + 幂等防重 + 合理超时），账号信息改由 user/info 与 files/index_info 获取并热同步 LifeEventWatcher 监听账号；新增网盘与本地可视化目录选择器（CloudProvider.list_dirs、GET /browse/cloud 与 GET /browse/local，含空字节/路径穿越拦截与动态 quick_roots）；配置/概览统一固定宽高模态壳层（.panhub-modal-shell）与 .panhub-ui 紧凑精致表单规范，消除加载抖动与宿主样式污染；TMDB 凭据自动复用 MoviePilot 系统设置（TMDB_API_KEY/TMDB_API_DOMAIN/PROXY_HOST），无需在插件内重复填写。",
       "v0.3.0": "v0.3.0 体验重构与实机问题修复：彻底修复 115 扫码登录（纯 HTTP 直连 115 官方协议、支持 11 种登录终端选择、前端本地渲染高清白底二维码、轮询超时平滑等待）；新增侧边栏「豆瓣 & TMDB 影视榜单大厅」（电影/剧集严格分离，支持地区/年代/评分/类型多维实时筛选、安全海报代理、一键搜网盘转存与一键保存为自动榜单订阅）；全面重构插件配置页（5 分组 + 高级设置折叠）、概览页与侧边栏信息架构。",

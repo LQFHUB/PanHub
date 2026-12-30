@@ -2,9 +2,10 @@
 import { ref } from "vue";
 import { createPanHubClient, extractErrorMessage } from "../api/http.js";
 
-export function useSync(getApi) {
+export function useSync(getApi, getPluginId) {
   const loading = ref(false);
   const actionLoading = ref("");
+  const fetchError = ref("");
 
   const overview = ref({});
   const assetStats = ref({});
@@ -31,13 +32,18 @@ export function useSync(getApi) {
   });
   const mediaRefreshStatus = ref({ enabled: false, pending: 0, running: 0, recent: [] });
 
-  const client = () => createPanHubClient(typeof getApi === "function" ? getApi() : getApi);
+  const client = () => {
+    const api = typeof getApi === "function" ? getApi() : getApi;
+    const pluginId = typeof getPluginId === "function" ? getPluginId() : getPluginId;
+    return createPanHubClient(api, pluginId || "PanHub");
+  };
 
   async function fetchAll() {
     loading.value = true;
+    fetchError.value = "";
     try {
       const api = client();
-      const [ov, stats, sync, life, gw, mw, mr] = await Promise.allSettled([
+      const results = await Promise.allSettled([
         api.get("overview"),
         api.get("assets/stats"),
         api.get("sync/status"),
@@ -46,6 +52,7 @@ export function useSync(getApi) {
         api.get("mediawarp/status"),
         api.get("media-refresh/status"),
       ]);
+      const [ov, stats, sync, life, gw, mw, mr] = results;
 
       if (ov.status === "fulfilled" && ov.value) overview.value = ov.value;
       if (stats.status === "fulfilled" && stats.value) assetStats.value = stats.value;
@@ -72,6 +79,16 @@ export function useSync(getApi) {
       if (mr.status === "fulfilled" && mr.value) {
         mediaRefreshStatus.value = { ...mediaRefreshStatus.value, ...mr.value };
       }
+
+      const rejected = results.filter((r) => r.status === "rejected");
+      if (rejected.length === results.length) {
+        fetchError.value = extractErrorMessage(rejected[0].reason, "无法连接 PanHub 后端服务，请检查插件运行状态");
+      } else if (ov.status === "rejected" || sync.status === "rejected") {
+        const primaryErr = ov.status === "rejected" ? ov.reason : sync.reason;
+        fetchError.value = `部分状态接口加载失败：${extractErrorMessage(primaryErr, "请稍后重试")}`;
+      }
+    } catch (err) {
+      fetchError.value = extractErrorMessage(err, "加载 PanHub 状态数据失败");
     } finally {
       loading.value = false;
     }
@@ -174,6 +191,7 @@ export function useSync(getApi) {
   return {
     loading,
     actionLoading,
+    fetchError,
     overview,
     assetStats,
     syncStatus,

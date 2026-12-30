@@ -196,6 +196,36 @@ def is_safe_http_url(url: str, *, allow_private: bool = False) -> bool:
         return False
 
 
+def _is_cloud_metadata_host(host: str) -> bool:
+    """识别云元数据地址（即使 allow_private=True 也必须拒绝）。"""
+    normalized = _strip_host(host)
+    if not normalized:
+        return True
+    if normalized in {"metadata.google.internal", "metadata", "metadata.goog"}:
+        return True
+    ip, noncanonical = _parse_host_ip(normalized)
+    if ip is not None:
+        if noncanonical:
+            return True
+        mapped = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None else ip
+        if isinstance(mapped, ipaddress.IPv4Address):
+            if mapped in ipaddress.ip_network("169.254.0.0/16") or str(mapped) == "169.254.169.254":
+                return True
+        if isinstance(mapped, ipaddress.IPv6Address):
+            if mapped.is_link_local or str(mapped).lower() == "fd00:ec2::254":
+                return True
+        return bool(getattr(mapped, "is_link_local", False))
+    resolved = _resolved_ips(normalized)
+    if resolved:
+        for item in resolved:
+            mapped = item.ipv4_mapped if isinstance(item, ipaddress.IPv6Address) and item.ipv4_mapped is not None else item
+            if getattr(mapped, "is_link_local", False):
+                return True
+            if isinstance(mapped, ipaddress.IPv4Address) and str(mapped) == "169.254.169.254":
+                return True
+    return False
+
+
 def validate_http_url(
     url: str,
     *,
@@ -219,6 +249,8 @@ def validate_http_url(
     host = (parsed.hostname or "").lower()
     if not host:
         raise ValueError("URL 缺少主机名")
+    if _is_cloud_metadata_host(host):
+        raise ValueError(f"拒绝访问云元数据/链路本地地址: {host}")
     if not allow_private:
         if _is_private_host(host):
             raise ValueError(f"拒绝访问内网/本地地址: {host}")

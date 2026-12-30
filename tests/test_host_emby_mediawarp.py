@@ -266,8 +266,8 @@ def test_plugin_host_emby_api_and_config_never_leak_api_key(monkeypatch, tmp_pat
         preview = instance.api_mediawarp_config_render()["data"]["yaml"]
         assert "legacy-override-key-xyz" not in preview
         assert HOST_EMBY_A_KEY not in preview
-        assert 'emby_url: "http://emby-a.offline.test:8096"' in preview
-        assert 'emby_api_key: "***"' in preview
+        assert 'ADDR: "http://emby-a.offline.test:8096"' in preview
+        assert 'AUTH: "***"' in preview
 
         # 脱敏占位回传保存后，旧 overrides 密钥应被保留且仍不对外泄露
         saved = instance.api_save_config({"config": public_config})
@@ -365,26 +365,26 @@ def test_mediawarp_render_and_apply_use_host_emby_host_and_key(monkeypatch, tmp_
         "emby_server_name": "EmbyB",
     })
     rendered = manager.render_config()
-    assert 'emby_url: "http://emby-b.offline.test:8096"' in rendered
-    assert f'emby_api_key: "{HOST_EMBY_B_KEY}"' in rendered
+    assert 'ADDR: "http://emby-b.offline.test:8096"' in rendered
+    assert f'AUTH: "{HOST_EMBY_B_KEY}"' in rendered
     assert "emby-a.offline.test" not in rendered
 
     preview = manager.render_config(mask_sensitive=True)
     assert HOST_EMBY_B_KEY not in preview
-    assert 'emby_api_key: "***"' in preview
+    assert 'AUTH: "***"' in preview
 
     result = manager.apply_config(write_file=True)
     assert result["written"] is True
     text = (cfg_dir / "config.yaml").read_text(encoding="utf-8")
-    assert 'emby_url: "http://emby-b.offline.test:8096"' in text
-    assert f'emby_api_key: "{HOST_EMBY_B_KEY}"' in text
+    assert 'ADDR: "http://emby-b.offline.test:8096"' in text
+    assert f'AUTH: "{HOST_EMBY_B_KEY}"' in text
 
     # 默认选中首个已启用宿主 Emby（跳过禁用 EmbyOff）
     default_manager = MediaWarpManager({"enabled": True, "managed": False})
     default_yaml = default_manager.render_config()
-    assert 'emby_url: "http://emby-a.offline.test:8096"' in default_yaml
-    assert f'emby_api_key: "{HOST_EMBY_A_KEY}"' in default_yaml
-    assert default_yaml.count("emby-a.offline.test") >= 2
+    assert 'ADDR: "http://emby-a.offline.test:8096"' in default_yaml
+    assert f'AUTH: "{HOST_EMBY_A_KEY}"' in default_yaml
+    assert default_yaml.count("emby-a.offline.test") >= 1
 
 
 def test_resolve_effective_emby_selection_custom_override_and_none():
@@ -464,15 +464,15 @@ def test_renderer_custom_override_and_no_host_clear_state(monkeypatch):
         "emby_api_key": "custom-key-002",
     })
     yaml_text = custom_renderer.render()
-    assert 'emby_url: "http://custom.offline.test:8096"' in yaml_text
-    assert 'emby_api_key: "custom-key-002"' in yaml_text
+    assert 'ADDR: "http://custom.offline.test:8096"' in yaml_text
+    assert 'AUTH: "custom-key-002"' in yaml_text
     assert "emby-a.offline.test" not in yaml_text
 
     monkeypatch.setattr(host_emby, "list_host_emby_servers", lambda: [])
     no_host_renderer = MediaWarpConfigRenderer({"enabled": True, "listen_port": 9099})
     no_host_yaml = no_host_renderer.render()
-    assert 'emby_url: ""' in no_host_yaml
-    assert 'emby_api_key: ""' in no_host_yaml
+    assert 'ADDR: ""' in no_host_yaml
+    assert 'AUTH: ""' in no_host_yaml
 
 
 def test_media_refresh_default_reuses_host_emby_and_keeps_custom_channel(monkeypatch):
@@ -645,8 +645,8 @@ def test_mediawarp_config_apply_restores_masked_legacy_override_secret(monkeypat
         assert applied["code"] == 0
         assert applied["data"]["written"] is True
         rendered = (config_dir / "config.yaml").read_text(encoding="utf-8")
-        assert f'emby_api_key: "{legacy_key}"' in rendered
-        assert 'emby_api_key: "***"' not in rendered
+        assert f'AUTH: "{legacy_key}"' in rendered
+        assert 'AUTH: "***"' not in rendered
     finally:
         instance.stop_service()
 

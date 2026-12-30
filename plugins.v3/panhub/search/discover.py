@@ -156,7 +156,14 @@ DOUBAN_COUNTRIES = {
 TMDB_ORIGIN_COUNTRIES = {
     "CN": "CN", "HK": "HK", "TW": "TW", "US": "US", "JP": "JP",
     "KR": "KR", "GB": "GB", "FR": "FR", "DE": "DE",
-    "EU": "GB|FR|DE|IT|ES",
+    "EU": "GB,FR,DE,IT,ES",
+}
+TMDB_LANGUAGE_REGIONS = {
+    "ja": "JP", "ko": "KR", "zh": "CN", "cn": "CN", "en": "US",
+    "fr": "FR", "de": "DE", "es": "ES", "it": "IT", "ru": "RU",
+    "hi": "IN", "th": "TH", "pt": "PT", "sv": "SE", "da": "DK",
+    "no": "NO", "nl": "NL", "pl": "PL", "tr": "TR", "ar": "SA",
+    "he": "IL",
 }
 DOUBAN_SORT_MAP = {"hot": "U", "rating": "S", "latest": "R"}
 TMDB_SORT_MAP = {
@@ -435,6 +442,8 @@ class DiscoverService:
 
     DOUBAN_NEW_SEARCH_URL = "https://movie.douban.com/j/new_search_subjects"
     DOUBAN_REXXAR_BASE = "https://m.douban.com/rexxar/api/v2"
+    REXXAR_MAX_PAGES = 40
+    REXXAR_MAX_RAW_ITEMS = 2000
 
     def __init__(
         self,
@@ -541,7 +550,7 @@ class DiscoverService:
         genre: str = "all",
         sort: str = "hot",
         page: Any = 1,
-        page_size: Any = 20,
+        page_size: Any = 30,
         subscription_matcher: Optional[Callable[[dict[str, Any]], bool]] = None,
     ) -> dict[str, Any]:
         source_n = str(source or "douban").strip().lower()
@@ -561,9 +570,9 @@ class DiscoverService:
         except (TypeError, ValueError):
             page_i = 1
         try:
-            page_size_i = max(1, min(40, int(page_size or 20)))
+            page_size_i = max(1, min(48, int(page_size or 30)))
         except (TypeError, ValueError):
-            page_size_i = 20
+            page_size_i = 30
         try:
             min_rating_f = max(0.0, float(min_rating or 0.0))
         except (TypeError, ValueError):
@@ -692,6 +701,8 @@ class DiscoverService:
                 "total": total,
                 "configured": True,
                 "setup_hint": "",
+                "degraded": False,
+                "truncated": False,
                 "items": items,
             }
             self._cache_put(cache_key, result)
@@ -713,6 +724,8 @@ class DiscoverService:
                 raise DiscoverError(
                     f"豆瓣榜单查询失败: {primary_exc}; 降级推荐接口也失败: {fallback_exc}"
                 ) from fallback_exc
+            result["degraded"] = True
+            result["degraded_reason"] = str(primary_exc)[:200]
             self._cache_put(cache_key, result)
             return result
 
@@ -757,14 +770,40 @@ class DiscoverService:
         }
 
     @staticmethod
+    def _rexxar_tag_names(entry: dict[str, Any], key: str = "tags") -> list[str]:
+        """解析 rexxar 的 tags/genres 对象数组，统一提取 name 字符串。"""
+        raw = entry.get(key)
+        names: list[str] = []
+
+        def collect(value: Any) -> None:
+            if isinstance(value, dict):
+                name = value.get("name") or value.get("title") or value.get("tag_name")
+                if name not in (None, ""):
+                    text = str(name).strip()
+                    if text:
+                        names.append(text)
+            elif isinstance(value, (list, tuple, set)):
+                for item in value:
+                    collect(item)
+            elif value not in (None, ""):
+                text = str(value).strip()
+                if text and text.lower() not in {"none", "null"}:
+                    names.append(text)
+
+        collect(raw)
+        return names
+
+    @staticmethod
     def _rexxar_matches_genre(entry: dict[str, Any], tags: list[str], genre: str) -> bool:
         genre_cf = str(genre or "").strip().casefold()
         if not genre_cf or genre_cf == "all":
             return True
         candidates: list[str] = list(tags)
-        raw_genres = entry.get("genres")
-        if isinstance(raw_genres, list):
-            candidates.extend(str(item) for item in raw_genres)
+        candidates.extend(DiscoverService._rexxar_tag_names(entry, "genres"))
+        for key in ("card_subtitle", "intro"):
+            value = entry.get(key)
+            if value:
+                candidates.append(str(value))
         for tag in candidates:
             tag_cf = str(tag or "").strip().casefold()
             if not tag_cf:
@@ -817,6 +856,33 @@ class DiscoverService:
                 return True
         return False
 
+    @staticmethod
+    def _rexxar_tags_param(
+        genre: str,
+        region_code: str,
+        ymin: Optional[int],
+        ymax: Optional[int],
+    ) -> str:
+        parts: list[str] = []
+        genre_text = str(genre or "").strip()
+        if genre_text and genre_text.lower() != "all":
+            parts.append(genre_text)
+        region_text = str(region_code or "").strip()
+        if region_text and region_text.lower() != "all":
+            region_label = DOUBAN_COUNTRIES.get(region_text.upper()) or REGION_LABELS.get(region_text.upper()) or ""
+            if region_label and region_label != "全部地区":
+                parts.append(region_label)
+        year_tag = ""
+        if ymin is not None and ymax is not None and int(ymin) == int(ymax):
+            year_tag = str(int(ymin))
+        elif ymin is not None and ymax is not None and int(ymax) - int(ymin) == 9 and int(ymin) % 10 == 0:
+            year_tag = f"{int(ymin)}年代"
+        elif ymin is not None and ymax is None:
+            year_tag = f"{int(ymin)}年代" if int(ymin) % 10 == 0 else str(int(ymin))
+        if year_tag:
+            parts.append(year_tag)
+        return ",".join(part for part in parts if part) or "全部"
+
     def _query_douban_rexxar(
         self,
         media_type: str,
@@ -834,119 +900,181 @@ class DiscoverService:
         genre_norm = str(genre or "all").strip()
         if genre_norm.lower() == "all":
             genre_norm = ""
-        params: dict[str, Any] = {
-            "tags": genre_norm or "全部",
-            "sort": DOUBAN_SORT_MAP.get(sort, "U"),
-            "start": (page - 1) * page_size,
-            "count": page_size,
-        }
-        if min_rating > 0:
-            params["score_range"] = f"{_format_number(min_rating)},10"
-        payload = self._get_json(
-            url,
-            params=params,
-            headers=DOUBAN_HEADERS,
-            allowed_domains=["douban.com"],
-        )
-        entries = payload.get("items") if isinstance(payload, dict) else payload
-        if not isinstance(entries, list):
-            raise DiscoverError("豆瓣推荐接口未返回有效 items 列表")
         region_norm = "" if str(region_code or "").strip().lower() in {"", "all"} else str(region_code).strip().upper()
         year_filter_active = ymin is not None or ymax is not None
-        items: list[dict[str, Any]] = []
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            item_type = str(entry.get("item_type") or entry.get("type") or "").strip().lower()
-            if item_type and item_type not in {"movie", "tv", "subject"}:
-                continue
-            if str(entry.get("card") or "").lower() == "playlist":
-                continue
-            title = str(entry.get("title") or "").strip()
-            raw_id = entry.get("id")
-            if not title or raw_id in (None, ""):
-                continue
-            rating_obj = entry.get("rating")
-            if isinstance(rating_obj, dict):
-                rating = _safe_float(rating_obj.get("value"))
-            else:
-                rating = _safe_float(rating_obj)
-            year = _year_from_text(entry.get("year")) or _year_from_text(entry.get("card_subtitle"))
-            tags = [str(tag) for tag in (entry.get("tags") or []) if str(tag).strip()] \
-                if isinstance(entry.get("tags"), list) else []
-            # 降级路径后置过滤：年份闭区间 / 最低评分 / 类型与地区标签 / 媒体类型
-            if year_filter_active:
-                if year is None:
+        tags_param = self._rexxar_tags_param(genre_norm, region_norm, ymin, ymax)
+        target_start = max(0, (int(page) - 1) * int(page_size))
+        target_end = int(page) * int(page_size)
+        upstream_batch = max(1, min(50, int(page_size)))
+        max_pages = max(1, int(self.REXXAR_MAX_PAGES))
+        max_raw_items = max(1, int(self.REXXAR_MAX_RAW_ITEMS))
+        all_items: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        seen_raw: set[str] = set()
+        start = 0
+        exhausted = False
+        truncated = False
+        processed_raw = 0
+        total_raw: Optional[int] = None
+        for _ in range(max_pages):
+            params: dict[str, Any] = {
+                "tags": tags_param,
+                "sort": DOUBAN_SORT_MAP.get(sort, "U"),
+                "start": start,
+                "count": upstream_batch,
+            }
+            if min_rating > 0:
+                params["score_range"] = f"{_format_number(min_rating)},10"
+            payload = self._get_json(
+                url,
+                params=params,
+                headers=DOUBAN_HEADERS,
+                allowed_domains=["douban.com"],
+            )
+            entries = payload.get("items") if isinstance(payload, dict) else payload
+            if not isinstance(entries, list):
+                raise DiscoverError("豆瓣推荐接口未返回有效 items 列表")
+            if isinstance(payload, dict) and payload.get("total") is not None:
+                try:
+                    total_raw = int(payload.get("total"))
+                except (TypeError, ValueError):
+                    total_raw = None
+            if not entries:
+                exhausted = True
+                break
+            new_raw_count = 0
+            for entry in entries:
+                if not isinstance(entry, dict):
                     continue
-                if ymin is not None and year < int(ymin):
+                raw_key = str(entry.get("id") or entry.get("uri") or entry.get("title") or "").strip()
+                if raw_key:
+                    if raw_key in seen_raw:
+                        continue
+                    seen_raw.add(raw_key)
+                new_raw_count += 1
+                processed_raw += 1
+                card = str(entry.get("card") or "").strip().lower()
+                if card in {"playlist", "chart"}:
                     continue
-                if ymax is not None and year > int(ymax):
+                raw_type = str(entry.get("type") or "").strip().lower()
+                raw_item_type = str(entry.get("item_type") or "").strip().lower()
+                type_candidates = [value for value in (raw_type, raw_item_type) if value]
+                if type_candidates and not any(value in {"movie", "tv"} for value in type_candidates):
                     continue
-            if min_rating > 0 and rating < float(min_rating):
-                continue
-            if genre_norm and not self._rexxar_matches_genre(entry, tags, genre_norm):
-                continue
-            if region_norm and not self._rexxar_matches_region(entry, tags, region_norm):
-                continue
-            raw_type = str(entry.get("type") or "").strip().lower()
-            raw_item_type = str(entry.get("item_type") or "").strip().lower()
-            detected_media = ""
-            for candidate in (raw_type, raw_item_type):
-                if candidate in {"movie", "tv"}:
-                    detected_media = candidate
-                    break
-            if detected_media:
-                if media_type in {"movie", "tv"} and detected_media != media_type:
+                detected_media = ""
+                for candidate in type_candidates:
+                    if candidate in {"movie", "tv"}:
+                        detected_media = candidate
+                        break
+                if detected_media:
+                    if media_type in {"movie", "tv"} and detected_media != media_type:
+                        continue
+                    item_media_type = detected_media
+                else:
+                    item_media_type = media_type if media_type in {"movie", "tv"} else "movie"
+                title = str(entry.get("title") or "").strip()
+                raw_id = entry.get("id")
+                if not title or raw_id in (None, ""):
                     continue
-                item_media_type = detected_media
-            else:
-                item_media_type = media_type if media_type in {"movie", "tv"} else "movie"
-            douban_id = str(raw_id)
-            pic = entry.get("pic")
-            poster = ""
-            if isinstance(pic, dict):
-                poster = _normalize_poster_url(pic.get("large") or pic.get("normal") or "")
-            external = str(entry.get("uri") or "").strip()
-            if external.startswith("douban://douban.com/"):
-                external = "https://movie.douban.com/subject/" + douban_id + "/"
-            if not external:
-                external = f"https://movie.douban.com/subject/{douban_id}/"
-            items.append({
-                "id": douban_id,
-                "source": "douban",
-                "media_type": item_media_type,
-                "title": title,
-                "original_title": str(entry.get("original_title") or ""),
-                "year": year,
-                "rating": rating,
-                "poster_url": poster,
-                "poster_proxy_url": _poster_proxy_url(poster),
-                "region": region_norm,
-                "region_label": REGION_LABELS.get(region_norm, "") if region_norm else "",
-                "genres": tags,
-                "overview": str(entry.get("card_subtitle") or entry.get("intro") or ""),
-                "external_url": external,
-                "douban_id": douban_id,
-                "tmdb_id": "",
-                "episodes_info": str(entry.get("episodes_info") or ""),
-                "subscribed": False,
-            })
-        total_raw = payload.get("total") if isinstance(payload, dict) else None
-        try:
-            total = int(total_raw) if total_raw is not None else (page - 1) * page_size + len(items)
-        except (TypeError, ValueError):
-            total = (page - 1) * page_size + len(items)
-        has_more = (page * page_size) < total if total_raw is not None else len(items) >= page_size
+                douban_id = str(raw_id)
+                if douban_id in seen_ids:
+                    continue
+                rating_obj = entry.get("rating")
+                if isinstance(rating_obj, dict):
+                    rating = _safe_float(rating_obj.get("value"))
+                else:
+                    rating = _safe_float(rating_obj)
+                year = _year_from_text(entry.get("year")) or _year_from_text(entry.get("card_subtitle"))
+                tags = self._rexxar_tag_names(entry, "tags")
+                explicit_genres = self._rexxar_tag_names(entry, "genres")
+                if year_filter_active:
+                    if year is None:
+                        continue
+                    if ymin is not None and year < int(ymin):
+                        continue
+                    if ymax is not None and year > int(ymax):
+                        continue
+                if min_rating > 0 and rating < float(min_rating):
+                    continue
+                if genre_norm and not self._rexxar_matches_genre(entry, tags, genre_norm):
+                    continue
+                if region_norm and not self._rexxar_matches_region(entry, tags, region_norm):
+                    continue
+                pic = entry.get("pic")
+                poster = ""
+                if isinstance(pic, dict):
+                    poster = _normalize_poster_url(pic.get("large") or pic.get("normal") or "")
+                elif isinstance(pic, str):
+                    poster = _normalize_poster_url(pic)
+                external = str(entry.get("uri") or "").strip()
+                if external.startswith("douban://douban.com/"):
+                    external = "https://movie.douban.com/subject/" + douban_id + "/"
+                if not external:
+                    external = f"https://movie.douban.com/subject/{douban_id}/"
+                seen_ids.add(douban_id)
+                all_items.append({
+                    "id": douban_id,
+                    "source": "douban",
+                    "media_type": item_media_type,
+                    "title": title,
+                    "original_title": str(entry.get("original_title") or ""),
+                    "year": year,
+                    "rating": rating,
+                    "poster_url": poster,
+                    "poster_proxy_url": _poster_proxy_url(poster),
+                    "region": region_norm,
+                    "region_label": REGION_LABELS.get(region_norm, "") if region_norm else "",
+                    "genres": explicit_genres or tags,
+                    "overview": str(entry.get("card_subtitle") or entry.get("intro") or ""),
+                    "external_url": external,
+                    "douban_id": douban_id,
+                    "tmdb_id": "",
+                    "episodes_info": str(entry.get("episodes_info") or ""),
+                    "subscribed": False,
+                })
+            start += len(entries)
+            if len(entries) < upstream_batch:
+                exhausted = True
+                break
+            if total_raw is not None and start >= total_raw:
+                exhausted = True
+                break
+            if start >= max_raw_items:
+                truncated = True
+                break
+            if new_raw_count == 0:
+                exhausted = True
+                break
+            if len(all_items) >= target_end:
+                break
+        else:
+            # 达到页数上限但尚未确认耗尽/凑满目标页：明确标记截断，绝不伪装已到末尾
+            truncated = True
+        page_items = all_items[target_start:target_end]
+        if exhausted:
+            total = len(all_items)
+            has_more = target_end < len(all_items)
+        else:
+            has_more = len(all_items) >= target_end or truncated
+            estimate = len(all_items)
+            if total_raw is not None and processed_raw > 0:
+                estimate = max(
+                    estimate,
+                    (int(total_raw) * len(all_items) + processed_raw - 1) // processed_raw,
+                )
+            total = max(len(all_items), target_end + 1 if has_more else len(all_items), estimate)
         return {
             "source": "douban",
             "media_type": media_type,
             "page": page,
             "page_size": page_size,
-            "has_more": has_more,
-            "total": total,
+            "has_more": bool(has_more),
+            "total": int(total),
             "configured": True,
             "setup_hint": "",
-            "items": items,
+            "degraded": True,
+            "truncated": bool(truncated),
+            "items": page_items,
         }
 
     # ------------------------------------------------------------------
@@ -988,9 +1116,42 @@ class DiscoverService:
             params[date_lte] = f"{int(ymax):04d}-12-31"
         if min_rating > 0:
             params["vote_average.gte"] = float(min_rating)
-        if sort == "rating":
+        if min_rating > 0 or sort == "rating":
             params.setdefault("vote_count.gte", 50)
         return params
+
+    @staticmethod
+    def _tmdb_region_value(
+        entry: dict[str, Any],
+        media_type: str,
+        region_code: str,
+    ) -> str:
+        origin = entry.get("origin_country")
+        if isinstance(origin, list) and origin:
+            for item in origin:
+                text = str(item or "").strip().upper()
+                if text:
+                    return text
+        elif isinstance(origin, str) and origin.strip():
+            return origin.strip().upper()
+        production = entry.get("production_countries")
+        if isinstance(production, list):
+            for item in production:
+                if isinstance(item, dict):
+                    code = str(item.get("iso_3166_1") or item.get("code") or "").strip().upper()
+                else:
+                    code = str(item or "").strip().upper()
+                if code:
+                    return code
+        elif isinstance(production, str) and production.strip():
+            return production.strip().upper()
+        language = str(entry.get("original_language") or "").strip().lower()
+        if language and language in TMDB_LANGUAGE_REGIONS:
+            return TMDB_LANGUAGE_REGIONS[language]
+        code = str(region_code or "").strip().upper()
+        if code and code not in {"ALL", "EU", "OTHER"}:
+            return code
+        return ""
 
     def _query_tmdb(
         self,
@@ -1014,25 +1175,47 @@ class DiscoverService:
         if cached is not None:
             return cached
 
-        params = self._build_tmdb_params(
-            media_type, region_code, ymin, ymax, min_rating, genre, sort, page,
-            str(tmdb.get("language") or "zh-CN"),
-        )
+        page_i = max(1, int(page))
+        size_i = max(1, int(page_size))
+        global_start = (page_i - 1) * size_i
+        global_end = page_i * size_i
+        first_upstream_page = global_start // 20 + 1
+        last_upstream_page = max(first_upstream_page, (global_end - 1) // 20 + 1)
         headers = {"Accept": "application/json"}
         bearer = str(tmdb.get("bearer_token") or "").strip()
         api_key = str(tmdb.get("api_key") or "").strip()
-        if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
-        elif api_key:
-            params["api_key"] = api_key
+        if not bearer and api_key:
+            pass
         url = f"{str(tmdb['api_base']).rstrip('/')}/discover/{media_type}"
-        try:
-            payload = self._get_json(url, params=params, headers=headers)
-        except Exception as exc:
-            raise DiscoverError(f"TMDB 榜单查询失败: {exc}") from exc
-        if not isinstance(payload, dict):
-            raise DiscoverError("TMDB 响应格式非法")
-        results = payload.get("results") if isinstance(payload.get("results"), list) else []
+        combined_results: list[dict[str, Any]] = []
+        total_results_raw: Any = None
+        total_pages_raw: Any = None
+        for upstream_page in range(first_upstream_page, last_upstream_page + 1):
+            if str(total_pages_raw or "").isdigit() and upstream_page > int(total_pages_raw):
+                break
+            params = self._build_tmdb_params(
+                media_type, region_code, ymin, ymax, min_rating, genre, sort,
+                upstream_page, str(tmdb.get("language") or "zh-CN"),
+            )
+            if bearer:
+                headers["Authorization"] = f"Bearer {bearer}"
+            elif api_key:
+                params["api_key"] = api_key
+            try:
+                payload = self._get_json(url, params=params, headers=headers)
+            except Exception as exc:
+                raise DiscoverError(f"TMDB 榜单查询失败: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise DiscoverError("TMDB 响应格式非法")
+            if total_results_raw is None:
+                total_results_raw = payload.get("total_results")
+            if total_pages_raw is None:
+                total_pages_raw = payload.get("total_pages")
+            results = payload.get("results") if isinstance(payload.get("results"), list) else []
+            combined_results.extend(item for item in results if isinstance(item, dict))
+        offset = global_start - (first_upstream_page - 1) * 20
+        window = combined_results[offset:offset + size_i] if offset >= 0 else combined_results[:size_i]
+
         items: list[dict[str, Any]] = []
         reverse_genre = (
             {v: k for k, v in GENRE_MAP_MOVIE.items()}
@@ -1043,9 +1226,7 @@ class DiscoverService:
             for name, gid in GENRE_MAP_TV.items():
                 reverse_genre.setdefault(gid, name)
         image_base = str(tmdb.get("image_base") or TMDB_DEFAULT_IMAGE_BASE).rstrip("/")
-        for entry in results:
-            if not isinstance(entry, dict):
-                continue
+        for entry in window:
             tmdb_id = entry.get("id")
             title = str(entry.get("title") or entry.get("name") or "").strip()
             if tmdb_id in (None, "") or not title:
@@ -1058,12 +1239,7 @@ class DiscoverService:
                 poster = f"{image_base}/{poster_path.lstrip('/')}"
             else:
                 poster = ""
-            origin = entry.get("origin_country")
-            region_value = ""
-            if isinstance(origin, list) and origin:
-                region_value = str(origin[0] or "").upper()
-            elif isinstance(origin, str):
-                region_value = origin.upper()
+            region_value = self._tmdb_region_value(entry, media_type, region_code)
             genre_ids = entry.get("genre_ids") if isinstance(entry.get("genre_ids"), list) else []
             genres = [
                 reverse_genre.get(int(gid))
@@ -1092,27 +1268,32 @@ class DiscoverService:
                 "episodes_info": "",
                 "subscribed": False,
             })
-        # 确保 page_size 不超限（TMDB 每页固定 20 条）
-        items = items[:page_size]
-        total_raw = payload.get("total_results")
+
         try:
-            total = int(total_raw) if total_raw is not None else (page - 1) * page_size + len(items)
+            total = int(total_results_raw) if total_results_raw is not None else 0
         except (TypeError, ValueError):
-            total = (page - 1) * page_size + len(items)
-        total_pages = payload.get("total_pages")
-        if str(total_pages or "").isdigit():
-            has_more = page < int(total_pages)
+            total = 0
+        if total_results_raw is None:
+            if str(total_pages_raw or "").isdigit():
+                total = int(total_pages_raw) * 20
+            else:
+                total = max(0, global_start + len(items) + (size_i if len(items) >= size_i else 0))
+        if total_results_raw is not None:
+            has_more = global_end < total
+        elif str(total_pages_raw or "").isdigit():
+            has_more = global_end < int(total_pages_raw) * 20
         else:
-            has_more = len(items) >= page_size
+            has_more = len(items) >= size_i
         result = {
             "source": "tmdb",
             "media_type": media_type,
-            "page": page,
-            "page_size": page_size,
-            "has_more": has_more,
-            "total": total,
+            "page": page_i,
+            "page_size": size_i,
+            "has_more": bool(has_more),
+            "total": int(total),
             "configured": True,
             "setup_hint": "",
+            "degraded": False,
             "items": items,
         }
         self._cache_put(cache_key, result)

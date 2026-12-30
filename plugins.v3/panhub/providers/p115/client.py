@@ -200,10 +200,23 @@ class HttpxTransport:
             payload = response.json()
         except Exception:
             payload = {"text": response.text}
+        headers_out: dict[str, str] = {}
+        try:
+            for key, value in response.headers.items():
+                headers_out[str(key).lower()] = value
+            get_list = getattr(response.headers, "get_list", None)
+            if callable(get_list):
+                set_cookies = get_list("set-cookie")
+                if len(set_cookies) > 1:
+                    headers_out["set-cookie"] = ", ".join(set_cookies)
+                elif set_cookies:
+                    headers_out["set-cookie"] = set_cookies[0]
+        except Exception:
+            pass
         return TransportResponse(
             status_code=response.status_code,
             data=payload,
-            headers={k.lower(): v for k, v in response.headers.items()},
+            headers=headers_out,
             text=response.text,
         )
 
@@ -440,6 +453,35 @@ class P115RateLimitedClient:
         ``timeout`` / ``max_retries`` / ``backoff_max`` 可按调用覆盖，用于把
         特定请求（如签到）的最坏耗时严格约束在外层超时之内。
         """
+        payload, _headers = self.call_with_headers(
+            endpoint,
+            params=params,
+            data=data,
+            method=method,
+            headers=headers,
+            base_url=base_url,
+            raise_on_error=raise_on_error,
+            timeout=timeout,
+            max_retries=max_retries,
+            backoff_max=backoff_max,
+        )
+        return payload
+
+    def call_with_headers(
+        self,
+        endpoint: str,
+        *,
+        params: Optional[dict[str, Any]] = None,
+        data: Optional[dict[str, Any]] = None,
+        method: str = "GET",
+        headers: Optional[dict[str, str]] = None,
+        base_url: str = WEBAPI_BASE,
+        raise_on_error: bool = False,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+        backoff_max: Optional[float] = None,
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """与 ``call`` 相同，但同时返回上游响应头（用于提取 Set-Cookie）。"""
         if endpoint.startswith("http://") or endpoint.startswith("https://"):
             url = endpoint
         else:
@@ -489,7 +531,7 @@ class P115RateLimitedClient:
                     payload = {"state": True, "data": payload}
                 if raise_on_error and payload.get("state") is False:
                     raise ProviderError(str(payload.get("message") or payload.get("msg") or payload))
-                return payload
+                return payload, dict(response.headers or {})
             except ProviderRiskControlError:
                 raise
             except ProviderError as exc:

@@ -17,7 +17,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Optional, Union
+from typing import Any, Callable, Iterable, Iterator, Optional, Union
 
 try:  # pragma: no cover - 取决于导入方式
     from ..core.models import AuthCredential, AuthSession, CloudFile, DirectLink, GatewayConfig
@@ -97,6 +97,215 @@ def _cfg_value(config: Any, name: str, default: Any = None) -> Any:
     else:
         value = getattr(config, name, default)
     return default if value is None else value
+
+
+_PROXY_REQUEST_HEADER_ALLOWLIST = (
+    "accept",
+    "accept-language",
+    "if-range",
+    "if-none-match",
+    "if-modified-since",
+)
+
+
+def link_requires_stream_proxy(link: Any) -> bool:
+    """判断直链是否必须由服务端代理（携带上游 Cookie / 固定 UA 绑定）。"""
+    if link is None:
+        return False
+    if bool(getattr(link, "requires_proxy", False)):
+        return True
+    cookies = getattr(link, "cookies", None)
+    if isinstance(cookies, dict) and any(str(v) for v in cookies.values()):
+        return True
+    headers = getattr(link, "headers", None)
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if str(key).lower() == "cookie" and str(value or "").strip():
+                return True
+    return False
+
+
+def build_upstream_headers(
+    link: Any,
+    *,
+    range_header: Optional[str] = None,
+    request_headers: Optional[dict[str, str]] = None,
+) -> dict[str, str]:
+    """构造代理拉流请求头：透传 Range，携带直链签发时的精确 UA 与下载 Cookie。"""
+    headers: dict[str, str] = {}
+    source_headers = getattr(link, "headers", None)
+    if isinstance(source_headers, dict):
+        for key, value in source_headers.items():
+            if value is None or str(value).strip() == "":
+                continue
+            lowered = str(key).lower()
+            if lowered in {"host", "content-length", "connection", "transfer-encoding"}:
+                continue
+            headers[str(key)] = str(value)
+    if isinstance(request_headers, dict):
+        lower_lookup = {str(k).lower(): str(v) for k, v in request_headers.items()}
+        for name in _PROXY_REQUEST_HEADER_ALLOWLIST:
+            value = lower_lookup.get(name)
+            if value:
+                headers[name.title()] = value
+        if range_header is None:
+            range_header = lower_lookup.get("range")
+    ua = getattr(link, "user_agent", None)
+    if not ua and isinstance(source_headers, dict):
+        for key, value in source_headers.items():
+            if str(key).lower() == "user-agent" and value:
+                ua = str(value)
+                break
+    if ua:
+        headers["User-Agent"] = str(ua)
+    cookies = getattr(link, "cookies", None)
+    cookie_text = ""
+    if isinstance(cookies, dict):
+        cookie_text = "; ".join(
+            f"{str(k)}={str(v)}" for k, v in cookies.items() if str(v)
+        )
+    if not cookie_text and isinstance(source_headers, dict):
+        for key, value in source_headers.items():
+            if str(key).lower() == "cookie" and value:
+                cookie_text = str(value)
+                break
+    if cookie_text:
+        headers["Cookie"] = cookie_text
+    if range_header:
+        headers["Range"] = str(range_header)
+    headers.setdefault("Accept-Encoding", "identity")
+    return headers
+
+
+class UpstreamStream:
+    """服务端流式代理句柄：上游响应与关闭回调。"""
+
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        headers: dict[str, str],
+        iterator: Iterator[bytes],
+        close_callback: Callable[[], None],
+    ) -> None:
+        self.status_code = int(status_code)
+        self.headers = dict(headers)
+        self._iterator = iterator
+        self._close_callback = close_callback
+        self._closed = False
+
+    def iter_chunks(self, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
+        try:
+            for chunk in self._iterator:
+                if chunk:
+                    yield bytes(chunk)
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._close_callback()
+        except Exception:
+            pass
+
+
+_UPSTREAM_RESPONSE_HEADERS = (
+    "content-type",
+    "content-length",
+    "content-range",
+    "accept-ranges",
+    "content-disposition",
+    "content-encoding",
+    "etag",
+    "last-modified",
+)
+
+
+def open_upstream_stream(
+    link: Any,
+    *,
+    method: str = "GET",
+    range_header: Optional[str] = None,
+    request_headers: Optional[dict[str, str]] = None,
+    timeout: float = 60.0,
+    client: Any = None,
+) -> UpstreamStream:
+    """以服务端代理方式向上游 CDN 发起流式请求并返回句柄（不缓冲大文件）。"""
+    url = str(getattr(link, "url", "") or "")
+    if not url:
+        raise ProviderError("直链为空，无法代理播放")
+    try:
+        import httpx  # type: ignore
+    except Exception as exc:  # pragma: no cover
+        raise ProviderError(f"流式代理需要 httpx 依赖: {exc}") from exc
+    headers = build_upstream_headers(
+        link, range_header=range_header, request_headers=request_headers
+    )
+    owned_client = client is None
+    if client is None:
+        client = httpx.Client(
+            timeout=httpx.Timeout(connect=10.0, read=timeout, write=30.0, pool=10.0),
+            follow_redirects=True,
+        )
+    stream_cm = None
+    try:
+        request = client.build_request(method.upper(), url, headers=headers)
+        response = client.send(request, stream=True)
+        status = int(getattr(response, "status_code", 0) or 0)
+        response_headers: dict[str, str] = {}
+        raw_headers = getattr(response, "headers", None) or {}
+        try:
+            for key, value in raw_headers.items():
+                lowered = str(key).lower()
+                if lowered in _UPSTREAM_RESPONSE_HEADERS:
+                    response_headers[lowered] = str(value)
+        except Exception:
+            pass
+        response_headers.setdefault("cache-control", "no-store")
+
+        def _close() -> None:
+            try:
+                response.close()
+            except Exception:
+                pass
+            if owned_client:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        def _iterate() -> Iterator[bytes]:
+            try:
+                iter_bytes = getattr(response, "iter_bytes", None)
+                if callable(iter_bytes):
+                    for chunk in iter_bytes(chunk_size=64 * 1024):
+                        if chunk:
+                            yield bytes(chunk)
+                else:
+                    content = getattr(response, "content", b"") or b""
+                    if isinstance(content, str):
+                        content = content.encode("utf-8")
+                    if content:
+                        yield bytes(content)
+            finally:
+                _close()
+
+        return UpstreamStream(
+            status_code=status,
+            headers=response_headers,
+            iterator=_iterate(),
+            close_callback=_close,
+        )
+    except Exception:
+        if owned_client:
+            try:
+                client.close()
+            except Exception:
+                pass
+        raise
 
 
 class DirectLinkGateway:
@@ -541,6 +750,8 @@ class DirectLinkGateway:
                 expires_at=result.get("expires_at"),
                 user_agent=result.get("user_agent") or user_agent,
                 headers=dict(result.get("headers") or {}),
+                cookies=dict(result.get("cookies") or {}),
+                requires_proxy=bool(result.get("requires_proxy", False)),
             )
         raise ProviderError("驱动返回了无效的直链结果")
 
@@ -591,6 +802,30 @@ class DirectLinkGateway:
             raise ProviderError("驱动返回的直链为空")
         self._put_cached(key, link)
         return link
+
+    def link_requires_proxy(self, link: Any) -> bool:
+        """对外暴露是否必须服务端流式代理的判断。"""
+        return link_requires_stream_proxy(link)
+
+    def open_stream(
+        self,
+        link: Any,
+        *,
+        method: str = "GET",
+        range_header: Optional[str] = None,
+        request_headers: Optional[dict[str, str]] = None,
+        timeout: float = 60.0,
+        client: Any = None,
+    ) -> UpstreamStream:
+        """以服务端流式代理拉取上游直链内容。"""
+        return open_upstream_stream(
+            link,
+            method=method,
+            range_header=range_header,
+            request_headers=request_headers,
+            timeout=timeout,
+            client=client,
+        )
 
     # ------------------------------------------------------------------
     # 缓存管理 / 状态
@@ -653,4 +888,12 @@ class DirectLinkGateway:
     get_status = status
 
 
-__all__ = ["DirectLinkGateway", "DEFAULT_ROUTE_PREFIX", "is_client_ip_allowed"]
+__all__ = [
+    "DirectLinkGateway",
+    "DEFAULT_ROUTE_PREFIX",
+    "UpstreamStream",
+    "build_upstream_headers",
+    "is_client_ip_allowed",
+    "link_requires_stream_proxy",
+    "open_upstream_stream",
+]

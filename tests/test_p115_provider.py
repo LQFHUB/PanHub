@@ -631,10 +631,10 @@ def test_p115_provider_capabilities_and_auth():
 
 def test_p115_provider_account_info_and_directory():
     responses = {
-        "user/info": {
+        "?ct=ajax&ac=nav": {
             "state": True,
             "data": {
-                "user_id": "10001", "nickname": "离线用户", "vip": 1,
+                "user_id": "10001", "user_name": "离线用户", "vip": 1,
             },
         },
         "files/index_info": {
@@ -653,8 +653,12 @@ def test_p115_provider_account_info_and_directory():
                 {"fid": "f2", "fn": "ep01.mp4", "s": 50},
             ],
         },
-        "files/get_info": {"state": True, "data": {"fid": "f9", "fn": "info.mkv", "s": 9, "pc": "pc9"}},
-        "files/find_by_path": {"state": True, "data": {"cid": "dir-1", "fn": "影视", "is_dir": True}},
+        "files/get_info": lambda kwargs: (
+            {"state": True, "data": {"fid": "f9", "fn": "info.mkv", "s": 9, "pc": "pc9"}}
+            if str(kwargs.get("params", {}).get("file_id")) == "f9"
+            else {"state": True, "data": {"cid": "dir-1", "fn": "电影", "is_dir": True}}
+        ),
+        "files/getid": {"state": True, "id": "dir-1"},
     }
     provider, client = _make_provider(responses)
     session = _session()
@@ -685,6 +689,8 @@ def test_p115_provider_account_info_and_directory():
     found = provider.find_by_path(session, "影视/电影")
     assert found is not None and found.file_id == "dir-1" and found.is_dir is True
     assert found.path == "/影视/电影"
+    assert any(call[0] == "files/getid" for call in client.calls)
+    assert not any(call[0] == "files/find_by_path" for call in client.calls)
     # 失败响应返回 None
     provider2, _ = _make_provider({"files/get_info": {"state": False, "message": "not found"}})
     assert provider2.stat(session, "missing") is None
@@ -699,16 +705,17 @@ def test_p115_provider_direct_link_and_list_changes():
             "data": {"url": "https://offline.invalid/d/1", "expires_at": 1999999999,
                      "user_agent": "UA-Link", "headers": {"Referer": "https://115.invalid"}},
         },
-        "life/list": {
+        "behavior/detail": {
             "state": True,
             "data": {
-                "items": [
-                    {"event_type": "create", "file_id": "f1", "name": "new.mkv", "remote_path": "/media/new.mkv",
-                     "size": 123, "time": 2000, "event_id": "e1"},
-                    {"type": "delete", "id": "f2", "path": "/media/old.mkv", "event_time": 1500},
+                "count": 2,
+                "next_page": False,
+                "list": [
+                    {"id": "e1", "type": 14, "file_id": "f1", "file_name": "new.mkv",
+                     "file_size": 123, "update_time": 2000},
+                    {"id": "e2", "type": 22, "file_id": "f2", "file_name": "old.mkv",
+                     "create_time": 1500},
                 ],
-                "next_cursor": "cur-2",
-                "has_more": True,
             },
         },
     }
@@ -728,17 +735,17 @@ def test_p115_provider_direct_link_and_list_changes():
     with pytest.raises(ProviderError, match="未返回下载地址"):
         bad_provider.get_direct_link(session, cloud_file)
 
-    changes = provider.list_changes(session, since=1000, cursor="cur-1")
+    changes = provider.list_changes(session, since=1000, cursor=None)
     assert len(changes.items) == 2
     assert changes.items[0].event_type == "create"
     assert changes.items[0].file_id == "f1"
-    assert changes.items[0].remote_path == "/media/new.mkv"
+    assert changes.items[0].name == "new.mkv"
     assert changes.items[0].occurred_at == 2000
     assert changes.items[0].event_id == "e1"
     assert changes.items[1].event_type == "delete"
     assert changes.items[1].file_id == "f2"
-    assert changes.next_cursor == "cur-2"
-    assert changes.has_more is True
+    assert changes.next_cursor == "2000"
+    assert changes.has_more is False
     assert changes.latest_time == 2000
 
     # 未认证会话必须拒绝

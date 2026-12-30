@@ -297,10 +297,8 @@ def test_provider_preview_and_transfer_end_to_end():
         handler=_router(
             {
                 "/share/snap": snap_handler,
-                "/files/find_by_path": {
-                    "state": True,
-                    "data": {"cid": "dir-1", "fn": "电影", "is_dir": True},
-                },
+                "/files/getid": {"state": True, "id": "dir-1"},
+                "/files/get_info": {"state": True, "data": {"cid": "dir-1", "fn": "电影", "is_dir": True}},
                 "/share/receive": {"state": True, "data": {}},
             }
         )
@@ -335,7 +333,7 @@ def test_provider_preview_and_transfer_end_to_end():
     assert result.transferred[0].name == "流浪地球2.mkv"
     assert result.transferred[0].parent_id == "dir-1"
     assert "2" in result.message
-    find_call = next(c for c in transport.calls if c["url"].endswith("/files/find_by_path"))
+    find_call = next(c for c in transport.calls if c["url"].endswith("/files/getid"))
     assert find_call["params"] == {"path": "/影视/电影"}
     receive_calls = [c for c in transport.calls if c["url"].endswith("/share/receive")]
     assert [c["data"]["file_id"] for c in receive_calls] == ["f1", "f2"]
@@ -372,7 +370,7 @@ def test_provider_transfer_target_dir_priority_root_and_not_found():
     )
     result = provider.transfer(session, request)
     assert result.success is True
-    assert not any(c["url"].endswith("/files/find_by_path") for c in transport.calls)
+    assert not any(c["url"].endswith("/files/getid") for c in transport.calls)
     assert transport.calls[-1]["data"]["cid"] == "dir-direct"
 
     # 根路径 "/" 对应 "0"
@@ -398,7 +396,7 @@ def test_provider_transfer_target_dir_priority_root_and_not_found():
                     "state": True,
                     "data": {"share_title": "t", "list": [{"fid": "f1", "fn": "a.mkv", "s": 1}]},
                 },
-                "/files/find_by_path": {"state": False, "message": "not found"},
+                "/files/getid": {"state": False, "message": "not found"},
             }
         )
     )

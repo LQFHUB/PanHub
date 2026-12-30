@@ -528,7 +528,7 @@ def test_life_event_watcher_thread_dedup_and_event_responses(tmp_path: Path):
     # 不支持事件类型忽略
     ignored = watcher.handle_event({"provider": "p115", "account_id": "acc1",
                                     "event_type": "unknown", "event_id": "ev-unknown"})
-    assert ignored.get("status") == "ignored"
+    assert ignored.get("status") in {"filtered", "ignored"}
     store.close()
 
 

@@ -259,6 +259,8 @@ class DirectLink:
     expires_at: Optional[int] = None
     user_agent: Optional[str] = None
     headers: dict[str, str] = field(default_factory=dict)
+    cookies: dict[str, str] = field(default_factory=dict)
+    requires_proxy: bool = False
 
 
 @dataclass(slots=True)
@@ -458,6 +460,7 @@ class StrmMappingConfig(_PanHubModel):
     provider: str = "p115"
     remote_path: str = Field(default="/", pattern=r"^/")
     local_path: str = Field(default="/", pattern=r"^/")
+    remote_cid: str = ""
     media_type: Literal["movie", "tv", "mixed"] = "mixed"
     recursive: bool = True
     extensions: list[str] = Field(default_factory=lambda: [".mkv", ".mp4", ".ts", ".iso"])
@@ -466,6 +469,17 @@ class StrmMappingConfig(_PanHubModel):
     conflict: Literal["overwrite", "skip", "newer"] = "overwrite"
     cleanup_orphan: bool = False
     enabled: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compat_cloud_cid(cls, data: Any) -> Any:
+        """兼容前端目录选择器写入的 cloud_cid 别名。"""
+        if not isinstance(data, dict):
+            return data
+        result = dict(data)
+        if not result.get("remote_cid") and result.get("cloud_cid"):
+            result["remote_cid"] = str(result.get("cloud_cid") or "")
+        return result
 
 
 class RetryConfig(_PanHubModel):
@@ -520,6 +534,8 @@ _MEDIAWARP_PUBLIC_SECRET_TOKENS = (
     "password",
     "api_key",
     "key",
+    "auth",
+    "credential",
 )
 
 
@@ -687,6 +703,9 @@ class TransferConfig(_PanHubModel):
     default_target_path: str = "/"
     movie_target_path: str = ""
     tv_target_path: str = ""
+    default_target_cid: str = ""
+    movie_target_cid: str = ""
+    tv_target_cid: str = ""
     create_subdir: bool = False
     conflict_policy: Literal["skip", "overwrite", "allow"] = "skip"
     skip_existing: bool = True

@@ -127,7 +127,7 @@
         <div class="d-flex flex-wrap align-center ga-3">
           <!-- 排序 -->
           <div class="d-flex align-center ga-1">
-            <span class="text-caption text-medium-emphasis mr-1">排序</span>
+            <span class="text-caption text-medium-emphasis mr-1">当前页排序</span>
             <button
               v-for="opt in sortOptions"
               :key="opt.value"
@@ -150,6 +150,17 @@
           />
         </div>
       </div>
+
+      <!-- 未绑定账号轻量提示 -->
+      <v-alert
+        v-if="optionsLoaded && !transferOptions.accounts.length"
+        type="info"
+        variant="tonal"
+        density="compact"
+        class="mt-3 text-caption"
+      >
+        尚未绑定 115 网盘账号，搜索与复制链接可正常使用；如需「预览」和「一键转存」，请先前往「插件配置 → 网盘账号」完成扫码登录。
+      </v-alert>
 
       <!-- 仅在存在源错误时显示告警 -->
       <v-alert
@@ -179,7 +190,11 @@
       </v-avatar>
       <div class="text-subtitle-1 font-weight-bold mb-1">搜索 PanSou 与 Telegram 网盘资源</div>
       <div class="text-caption text-medium-emphasis">
-        输入片名即可检索、预览分享目录并一键转存到 115 网盘
+        {{
+          hasAvailableSearchSource
+            ? "输入片名即可检索、预览分享目录并一键转存到 115 网盘"
+            : "当前尚未启用可用的搜索源，请先前往「插件配置 → 搜索与转存」配置 PanSou 地址或 Telegram 公开频道。"
+        }}
       </div>
     </div>
 
@@ -257,23 +272,39 @@
               title="复制分享链接"
               @click="copyText(item.share_url || item.url, '分享链接')"
             />
-            <v-btn
-              size="small"
-              variant="outlined"
-              prepend-icon="mdi-file-eye-outline"
-              @click="openPreviewDialog(item)"
-            >
-              预览
-            </v-btn>
-            <v-btn
-              size="small"
-              variant="flat"
-              color="primary"
-              prepend-icon="mdi-cloud-download-outline"
-              @click="openTransferDialog(item)"
-            >
-              一键转存
-            </v-btn>
+            <template v-if="isP115Resource(item)">
+              <v-btn
+                size="small"
+                variant="outlined"
+                prepend-icon="mdi-file-eye-outline"
+                :disabled="!transferOptions.accounts.length"
+                :title="transferOptions.accounts.length ? '预览分享目录' : '请先绑定 115 网盘账号'"
+                @click="openPreviewDialog(item)"
+              >
+                预览
+              </v-btn>
+              <v-btn
+                size="small"
+                variant="flat"
+                color="primary"
+                prepend-icon="mdi-cloud-download-outline"
+                @click="openTransferDialog(item)"
+              >
+                一键转存
+              </v-btn>
+            </template>
+            <template v-else>
+              <v-btn
+                size="small"
+                variant="tonal"
+                color="secondary"
+                prepend-icon="mdi-content-copy"
+                title="当前仅支持 115 网盘一键转存与预览，非 115 资源请复制链接手动转存"
+                @click="copyText(item.share_url || item.url, '分享链接')"
+              >
+                复制链接
+              </v-btn>
+            </template>
           </div>
         </div>
       </div>
@@ -418,7 +449,7 @@
                       color="error"
                       title="删除记录"
                       :loading="deletingHistoryId === rec.id"
-                      @click="handleDeleteHistory(rec)"
+                      @click="requestDeleteHistory(rec)"
                     />
                   </div>
                 </template>
@@ -528,6 +559,16 @@
         <v-divider />
         <v-card-text class="pa-4">
           <v-alert
+            v-if="!transferOptions.accounts.length"
+            type="warning"
+            variant="tonal"
+            density="compact"
+            class="mb-3 text-caption"
+          >
+            尚未绑定网盘账号，请先在「插件配置 → 网盘账号」完成 115 扫码登录后再执行转存。
+          </v-alert>
+
+          <v-alert
             v-if="transferDialog.result"
             :type="transferDialog.result.type"
             variant="tonal"
@@ -577,7 +618,7 @@
                 variant="outlined"
                 clearable
                 hide-details="auto"
-                @update:model-value="transferDialog.form.target_cid = '0'"
+                @update:model-value="onTransferAccountChange"
               />
             </v-col>
             <v-col cols="12" sm="6">
@@ -603,6 +644,7 @@
                   variant="outlined"
                   hide-details="auto"
                   class="flex-grow-1"
+                  @update:model-value="transferDialog.form.target_cid = '0'"
                 />
                 <v-btn
                   size="small"
@@ -610,6 +652,7 @@
                   color="primary"
                   prepend-icon="mdi-folder-open-outline"
                   class="flex-shrink-0"
+                  :disabled="!transferOptions.accounts.length"
                   @click="transferDirPickerOpen = true"
                 >
                   浏览网盘目录
@@ -665,7 +708,7 @@
             size="small"
             prepend-icon="mdi-check"
             :loading="transferDialog.submitting"
-            :disabled="!transferDialog.form.url?.trim()"
+            :disabled="!transferDialog.form.url?.trim() || !transferOptions.accounts.length"
             @click="submitTransfer"
           >
             确认转存
@@ -688,6 +731,18 @@
       @select="onTransferDirSelected"
     />
 
+    <ConfirmDialog
+      v-model="confirmDeleteHistory.open"
+      title="确认删除转存记录"
+      :message="`确定要删除转存记录「${confirmDeleteHistory.record?.title || confirmDeleteHistory.record?.share_code || '未命名转存'}」吗？`"
+      warning-text="仅删除历史记录，不会影响网盘中已转存的文件。"
+      confirm-text="确认删除"
+      color="error"
+      icon="mdi-delete-alert-outline"
+      :loading="Boolean(deletingHistoryId)"
+      @confirm="confirmDeleteHistoryItem"
+    />
+
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
@@ -704,7 +759,9 @@ import {
   formatTimestamp,
 } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
+import { copyToClipboard } from "../../utils/clipboard.js";
 import DirectoryPickerDialog from "../dialogs/DirectoryPickerDialog.vue";
+import ConfirmDialog from "../dialogs/ConfirmDialog.vue";
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -716,9 +773,14 @@ const { snackbar, success, info, warning, error: showError } = useSnackbar();
 const searching = ref(false);
 const clearingCache = ref(false);
 const hasSearched = ref(false);
+const optionsLoaded = ref(false);
 const searchPage = ref(1);
 const searchPageSize = 20;
 const resultSort = ref("default");
+const confirmDeleteHistory = reactive({
+  open: false,
+  record: null,
+});
 
 const sortOptions = [
   { value: "default", label: "综合" },
@@ -854,6 +916,22 @@ const selectedTransferAccount = computed(() => {
   );
 });
 
+const hasAvailableSearchSource = computed(() =>
+  sourceOptions.value.some((s) => s.enabled !== false && s.configured !== false),
+);
+
+function isP115Resource(item) {
+  const key = String(item?.cloud_type || item?.resource_type || "").toLowerCase();
+  if (key === "115" || key === "p115") return true;
+  const url = String(item?.share_url || item?.url || "").toLowerCase();
+  return url.includes("115.com") || url.includes("115cdn.com") || url.includes("anxia.com");
+}
+
+function onTransferAccountChange() {
+  transferDialog.form.target_path = resolveDefaultPathByMediaType(transferDialog.form.media_type);
+  transferDialog.form.target_cid = "0";
+}
+
 function onTransferDirSelected(sel) {
   if (!sel) return;
   transferDialog.form.target_path = sel.path || "/";
@@ -922,12 +1000,9 @@ function transferStatusLabel(status, duplicate) {
 
 async function copyText(text, label = "内容") {
   if (!text) return;
-  try {
-    await navigator.clipboard.writeText(String(text));
-    success(`已复制${label}`);
-  } catch {
-    showError("复制失败，请手动复制");
-  }
+  const ok = await copyToClipboard(String(text));
+  if (ok) success(`已复制${label}`);
+  else showError("复制失败，请手动复制");
 }
 
 async function loadOptions() {
@@ -962,6 +1037,7 @@ async function loadOptions() {
     transferOptions.movie_target_path = data.movie_target_path || "";
     transferOptions.tv_target_path = data.tv_target_path || "";
   }
+  optionsLoaded.value = true;
 }
 
 async function handleSearch(page = 1) {
@@ -1163,10 +1239,19 @@ async function handleRetryTransfer(rec) {
   }
 }
 
-async function handleDeleteHistory(rec) {
+function requestDeleteHistory(rec) {
+  confirmDeleteHistory.record = rec;
+  confirmDeleteHistory.open = true;
+}
+
+async function confirmDeleteHistoryItem() {
+  const rec = confirmDeleteHistory.record;
+  if (!rec) return;
   deletingHistoryId.value = rec.id;
   try {
     await getClient().del(`transfer/history/${rec.id}`);
+    confirmDeleteHistory.open = false;
+    confirmDeleteHistory.record = null;
     success("已删除转存记录");
     await fetchHistory();
   } catch (err) {

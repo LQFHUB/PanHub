@@ -212,9 +212,13 @@ def test_mediawarp_renderer_render_features_and_masking():
     }
     renderer = MediaWarpConfigRenderer(cfg)
     defaults = renderer.default_config()
-    assert defaults["server"]["port"] == 9099
-    assert defaults["strm"]["direct_link"] is True
-    assert defaults["strm"]["url_mode"] == "302"
+    assert defaults["Port"] == 9099
+    assert set(defaults) >= {
+        "Port", "MediaServer", "Logger", "Web", "ClientFilter",
+        "HTTPStrm", "AlistStrm", "Subtitle",
+    }
+    assert defaults["HTTPStrm"]["Enable"] is True
+    assert defaults["MediaServer"] == {"Type": "Emby", "ADDR": "", "AUTH": ""}
 
     yaml_text = renderer.render(overrides={
         "emby_url": "http://emby.offline.test:8096",
@@ -222,39 +226,30 @@ def test_mediawarp_renderer_render_features_and_masking():
         "listen_port": 9100,
         "external_player_enable": True,
         "video_together_enable": True,
-        "proxy": {"enable": True, "password": "super-secret-password", "emby_api_key": "emby-api-key-value"},
+        "MediaServer": {"Type": "Emby", "AUTH": "emby-api-key-value"},
     })
-    assert "port: 9100" in yaml_text
-    assert 'emby_url: "http://emby.offline.test:8096"' in yaml_text
-    assert 'emby_proxy_url: "http://media.offline.test:8096"' in yaml_text
-    assert "enable: true" in yaml_text
-    assert "direct_link: true" in yaml_text
-    assert 'url_mode: "302"' in yaml_text
-    assert "external_player_enable: true" in yaml_text
-    assert "video_together_enable: true" in yaml_text
-    # 完整渲染包含敏感值（供写入本地配置）
-    assert "super-secret-password" in yaml_text
+    assert "Port: 9100" in yaml_text
+    assert 'ADDR: "http://emby.offline.test:8096"' in yaml_text
+    assert 'AUTH: "emby-api-key-value"' in yaml_text
+    assert "ExternalPlayerUrl: true" in yaml_text
+    assert "VideoTogether: true" in yaml_text
+    assert "HTTPStrm:" in yaml_text
+    assert "AlistStrm:" in yaml_text
     assert "emby-api-key-value" in yaml_text
 
     preview = renderer.render_preview(overrides={
-        "proxy": {"emby_api_key": "emby-api-key-value", "password": "super-secret-password", "token": "tok-123"},
-        "custom": {"video_together": {"enable": False}},
+        "MediaServer": {"ADDR": "http://emby.offline.test:8096", "AUTH": "emby-api-key-value"},
+        "AlistStrm": {"Enable": True, "List": [{"ADDR": "http://alist.offline.test:5244", "Password": "super-secret-password"}]},
     })
     assert "emby-api-key-value" not in preview
     assert "super-secret-password" not in preview
-    assert "tok-123" not in preview
-    assert 'emby_api_key: "***"' in preview
-    assert 'password: "***"' in preview
-    assert 'token: "***"' in preview
-    assert "video_together" in preview
-    assert "enable: false" in preview
+    assert 'AUTH: "***"' in preview
+    assert 'Password: "***"' in preview
 
-    # 扁平开关为 false 也应映射
+    # 旧版扁平开关兼容映射
     flat = renderer.build_config({"external_player_enable": False, "video_together_enable": False})
-    assert flat["custom"]["external_player"]["enable"] is False
-    assert flat["custom"]["external_player_enable"] is False
-    assert flat["custom"]["video_together"]["enable"] is False
-    assert flat["custom"]["video_together_enable"] is False
+    assert flat["Web"]["ExternalPlayerUrl"] is False
+    assert flat["Web"]["VideoTogether"] is False
 
     # 渲染结果确定性哈希
     text = renderer.render()
@@ -345,8 +340,8 @@ def test_mediawarp_manager_binary_detection_and_platform(tmp_path: Path):
     assert apply_result["error"] is None
     assert apply_result["path"] == str((cfg_dir / "config.yaml").resolve())
     text = (cfg_dir / "config.yaml").read_text(encoding="utf-8")
-    assert "port: 9200" in text
-    assert 'emby_url: "http://emby.offline.test"' in text
+    assert "Port: 9200" in text
+    assert 'ADDR: "http://emby.offline.test"' in text
     assert writer.status()["config_hash"].startswith("sha256:")
 
     dry = writer.apply_config(write_file=False)

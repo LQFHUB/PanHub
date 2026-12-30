@@ -77,7 +77,10 @@
             </div>
           </div>
 
-          <div class="ph-dash-sync d-flex align-center justify-space-between ga-2">
+          <div
+            class="ph-dash-sync d-flex align-center justify-space-between ga-2"
+            :title="lastSync?.error ? `失败原因：${lastSync.error}` : undefined"
+          >
             <div class="d-flex align-center ga-2 ph-min-w-0">
               <v-icon :icon="syncBadge.icon" :color="syncBadge.color" size="16" />
               <div class="ph-min-w-0">
@@ -123,6 +126,7 @@ import { formatTimestamp } from "../config/fields.js";
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
+  pluginId: { type: String, default: "PanHub" },
   config: { type: Object, default: () => ({ key: "overview", attrs: {} }) },
   allowRefresh: { type: Boolean, default: true },
   refreshInterval: { type: Number, default: 0 },
@@ -199,27 +203,43 @@ async function loadDashboard() {
   loading.value = true;
   errorText.value = "";
   try {
-    const client = createPanHubClient(props.api);
-    const [ovRes, mwRes, stRes, gwRes, subRes, chartRes] = await Promise.allSettled([
+    const client = createPanHubClient(props.api, props.pluginId);
+    const [ovRes, mwRes, stRes, gwRes] = await Promise.allSettled([
       client.get("overview"),
       client.get("mediawarp/status"),
       client.get("assets/stats"),
       client.get("gateway/status"),
-      client.get("subscriptions"),
-      client.get("charts/subscriptions"),
     ]);
 
     if (ovRes.status === "fulfilled" && ovRes.value) overview.value = ovRes.value;
     if (mwRes.status === "fulfilled" && mwRes.value) mediawarp.value = mwRes.value;
     if (stRes.status === "fulfilled" && stRes.value) stats.value = stRes.value;
     if (gwRes.status === "fulfilled" && gwRes.value) gateway.value = gwRes.value;
-    if (subRes.status === "fulfilled") {
-      const list = subRes.value?.items || subRes.value?.subscriptions || subRes.value;
-      subCount.value = Array.isArray(list) ? list.length : 0;
+
+    // 优先从 overview 读取订阅汇总计数，仅缺失时降级请求
+    const ov = overview.value || {};
+    const hasOvSubCount = ov.subscriptions_total != null || ov.subscription_count != null;
+    const hasOvChartCount = ov.charts_total != null || ov.chart_subscriptions_total != null;
+    if (hasOvSubCount) {
+      subCount.value = Number(ov.subscriptions_total ?? ov.subscription_count ?? 0);
     }
-    if (chartRes.status === "fulfilled") {
-      const list = chartRes.value?.items || chartRes.value?.subscriptions || chartRes.value;
-      chartCount.value = Array.isArray(list) ? list.length : 0;
+    if (hasOvChartCount) {
+      chartCount.value = Number(ov.charts_total ?? ov.chart_subscriptions_total ?? 0);
+    }
+    if (!hasOvSubCount || !hasOvChartCount) {
+      const [subRes, chartRes] = await Promise.allSettled([
+        !hasOvSubCount ? client.get("subscriptions", { page: 1, page_size: 1 }) : Promise.resolve(null),
+        !hasOvChartCount ? client.get("charts/subscriptions") : Promise.resolve(null),
+      ]);
+      if (!hasOvSubCount && subRes.status === "fulfilled" && subRes.value) {
+        const val = subRes.value;
+        subCount.value = val.total ?? (Array.isArray(val.items) ? val.items.length : 0);
+      }
+      if (!hasOvChartCount && chartRes.status === "fulfilled" && chartRes.value) {
+        const val = chartRes.value;
+        const list = val.items || val.subscriptions || val;
+        chartCount.value = val.total ?? (Array.isArray(list) ? list.length : 0);
+      }
     }
 
     if (ovRes.status === "rejected" && stRes.status === "rejected") {
@@ -242,7 +262,10 @@ function setupPolling() {
   }
   const sec = Number(props.refreshInterval || 0);
   if (sec > 0) {
-    timer = setInterval(loadDashboard, Math.max(sec, 10) * 1000);
+    timer = setInterval(() => {
+      if (loading.value) return;
+      loadDashboard();
+    }, Math.max(sec, 10) * 1000);
   }
 }
 

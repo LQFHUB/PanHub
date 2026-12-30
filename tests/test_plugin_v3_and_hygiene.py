@@ -107,7 +107,7 @@ def test_plugin_instantiation_metadata_and_no_legacy_v2_attrs(monkeypatch, tmp_p
     monkeypatch.setenv("PANHUB_DATA_DIR", str(tmp_path / "data"))
     instance = PanHub()
     assert instance.plugin_name == "PanHub 网盘影视中枢"
-    assert instance.plugin_version == "0.4.1"
+    assert instance.plugin_version == "0.5.0"
     assert instance.plugin_author == "LQFHUB"
     assert instance.plugin_icon == "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
     assert instance.get_state() is False
@@ -183,11 +183,12 @@ def test_plugin_init_services_extensions_and_stop(plugin):
         "/overview", "/accounts", "/auth/p115/qrcode", "/auth/p115/qrcode/{session_id}",
         "/checkin/p115", "/sync/strm", "/sync/status", "/assets/stats",
         "/direct-link/{token}", "/direct-link/issue", "/gateway/status",
-        "/mediawarp/status", "/mediawarp/config/render", "/config",
+        "/mediawarp/status", "/mediawarp/config/render", "/mediawarp/config/preview", "/config",
     ):
         assert required in paths
     direct = [r for r in routes if r["path"] == "/direct-link/{token}"][0]
     assert direct["auth"] == "none"
+    assert direct.get("allow_anonymous") is True
     assert all(
         r["auth"] == "bear"
         for r in routes
@@ -220,8 +221,8 @@ def test_package_v3_json_and_dist_remote_entry(repo_root: Path):
     data = json.loads(package_path.read_text(encoding="utf-8"))
     assert set(data.keys()) == {"PanHub"}
     info = data["PanHub"]
-    assert PanHub.plugin_version == "0.4.1"
-    assert info["version"] == "0.4.1"
+    assert PanHub.plugin_version == "0.5.0"
+    assert info["version"] == "0.5.0"
     assert info["system_version"] == ">=3.1.0"
     assert info["release"] is False
     assert info["name"]
@@ -343,7 +344,7 @@ def test_api_accounts_masking_config_and_overview(plugin):
     overview = instance.api_overview()
     assert overview["code"] == 0
     data = overview["data"]
-    assert data["version"] == "0.4.1"
+    assert data["version"] == "0.5.0"
     assert data["accounts_total"] == 1
     assert data["accounts_valid"] == 1
     assert "assets" in data and "gateway" in data and "mediawarp" in data
@@ -631,11 +632,13 @@ def test_api_mediawarp_status_and_masked_config_preview(plugin):
     assert pdata["masked"] is True
     assert pdata["config_hash"].startswith("sha256:")
     yaml_text = pdata["yaml"]
-    assert 'emby_url: "http://emby.offline.test:8096"' in yaml_text
-    assert "direct_link: true" in yaml_text
+    assert 'ADDR: "http://emby.offline.test:8096"' in yaml_text
+    assert "HTTPStrm:" in yaml_text
     assert "sensitive-mediawarp-token" not in yaml_text
-    assert 'emby_api_key: "***"' in yaml_text
+    assert 'AUTH: "***"' in yaml_text
     assert yaml_text == pdata["content"]
+    preview_alias = instance.api_mediawarp_config_render()
+    assert preview_alias["code"] == 0 and preview_alias["data"]["yaml"] == yaml_text
 
     # 停止/启动托管（未配置二进制时 managed 启动失败返回错误，不抛异常）
     started = instance.api_mediawarp_start({"managed": True, "enabled": True})
