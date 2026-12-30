@@ -55,8 +55,8 @@
 | `description` | string | 功能描述 |
 | `labels` | string | 逗号分隔标签 |
 | `version` | string | 与 `plugin_version` 一致 |
-| `icon` | string | 图标文件名/URL（本仓库使用通用占位 `panhub.png`，不写任何个人仓库地址） |
-| `author` | string | 通用署名（`PanHub Contributors`） |
+| `icon` | string | 图标 URL（本仓库指向 `https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png`） |
+| `author` | string | 作者署名（`LQFHUB`） |
 | `level` | int | 站点认证等级，普通插件填 `1` |
 | `release` | bool | 是否走 GitHub Release 分发；Vue 联邦前端 `dist/assets` 直接提交入库，故为 `false` |
 | `system_version` | string | PEP 440 区间：`>=3.1.0` |
@@ -73,9 +73,9 @@ from app.sdk.plugin import _PluginBase
 class PanHub(_PluginBase):
     plugin_name = "PanHub"
     plugin_desc = "..."
-    plugin_icon = "panhub.png"
-    plugin_version = "0.1.0"
-    plugin_author = "PanHub Contributors"
+    plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
+    plugin_version = "0.2.0"
+    plugin_author = "LQFHUB"
     plugin_order = 30
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None: ...
@@ -141,7 +141,7 @@ PanHub/
 ├── docs/
 │   └── PHASE1_DESIGN.md                 # 本文档
 ├── icons/
-│   └── panhub.png                       # 通用占位图标（后续仓库维护者补充）
+│   └── panhub.png                       # 插件图标（通过 LQFHUB/PanHub 仓库 raw 链接引用）
 ├── plugins.v3/
 │   └── panhub/
 │       ├── __init__.py                  # 插件入口：元数据、生命周期、API/服务/事件注册

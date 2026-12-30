@@ -6,6 +6,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 1 架构与接口契约：[`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md)
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - 插件版本：`0.2.0`
+- 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
 
@@ -35,7 +36,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 ```text
 .
 ├── package.v3.json                  # 插件索引（键 = 插件类名 PanHub）
-├── icons/panhub.png                 # 通用几何占位图标（128x128）
+├── icons/panhub.png                 # 插件图标（128x128）
 ├── docs/PHASE1_DESIGN.md            # Phase 1 架构与接口契约
 ├── docs/PHASE2_DESIGN.md            # Phase 2 架构与契约设计
 ├── frontend/                        # Vue 3 模块联邦前端源码（仅本地构建）
@@ -85,7 +86,7 @@ PanHub (__init__.py)
 
 ### 通过 MoviePilot 插件市场安装
 
-1. 在 MoviePilot v3 的插件市场源中配置本仓库地址（以 `/` 结尾），刷新市场后安装 `PanHub`。
+1. 在 MoviePilot v3 的插件市场源中配置本仓库地址 `https://github.com/LQFHUB/PanHub/`（以 `/` 结尾），刷新市场后安装 `PanHub`。
 2. 或在本地开发环境将仓库挂载为本地插件源，同步到宿主运行目录 `app/plugins/panhub/`（请勿直接修改宿主运行目录中的副本）。
 3. 安装后在插件配置页完成：
    - `enabled`：插件总开关；

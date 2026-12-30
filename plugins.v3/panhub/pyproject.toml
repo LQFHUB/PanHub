@@ -4,15 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "panhub"
-version = "0.1.0"
+version = "0.2.0"
 description = "PanHub 多网盘聚合与 STRM/302 网关插件（MoviePilot v3）"
 license = { text = "GPL-3.0-or-later" }
+authors = [
+    { name = "LQFHUB" },
+]
 requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2.0",
     "httpx>=0.25",
     "PyYAML>=6.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/LQFHUB/PanHub"
+Repository = "https://github.com/LQFHUB/PanHub"
 
 [project.optional-dependencies]
 p115 = ["p115client>=0.0.1"]

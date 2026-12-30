@@ -108,8 +108,8 @@ def test_plugin_instantiation_metadata_and_no_legacy_v2_attrs(monkeypatch, tmp_p
     instance = PanHub()
     assert instance.plugin_name == "PanHub 网盘影视中枢"
     assert instance.plugin_version == "0.2.0"
-    assert instance.plugin_author == "PanHub Contributors"
-    assert instance.plugin_icon == "panhub.png"
+    assert instance.plugin_author == "LQFHUB"
+    assert instance.plugin_icon == "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
     assert instance.get_state() is False
     assert not instance._initialized
     assert instance.get_service() == []

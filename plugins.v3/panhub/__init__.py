@@ -347,9 +347,9 @@ class PanHub(_PluginBase):
         "自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；"
         "Phase 2 新增跨源（PanSou/Telegram）资源搜索、115 转存、独立洗版订阅与豆瓣/TMDB 榜单订阅。"
     )
-    plugin_icon = "panhub.png"
+    plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
     plugin_version = "0.2.0"
-    plugin_author = "PanHub Contributors"
+    plugin_author = "LQFHUB"
     plugin_order = 30
 
     def __init__(self) -> None:
