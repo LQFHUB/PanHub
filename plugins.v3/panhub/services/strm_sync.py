@@ -1,0 +1,1483 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""STRM 全量/增量同步引擎。
+
+职责红线：
+- 只生成/清理本地 ``.strm`` 文件并维护资产表，绝不做硬链接整理、重命名与刮削；
+- 绝不调用任何网盘删除接口；
+- 所有文件写入与清理均通过 ``Path.resolve()`` + ``is_relative_to()`` 校验，
+  拦截 ``..``、绝对路径注入、恶意文件名与符号链接逃逸。
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Iterable, Optional, Union
+
+try:  # pragma: no cover - 取决于导入方式
+    from ..core.asset_store import AssetStore
+    from ..core.models import (
+        AssetRecord,
+        AuthCredential,
+        AuthSession,
+        ChangeEvent,
+        ChangePage,
+        CloudFile,
+        PanHubConfig,
+    )
+    from ..gateway.direct_link import DirectLinkGateway
+except ImportError:  # pragma: no cover
+    from core.asset_store import AssetStore
+    from core.models import (
+        AssetRecord,
+        AuthCredential,
+        AuthSession,
+        ChangeEvent,
+        ChangePage,
+        CloudFile,
+        PanHubConfig,
+    )
+    from gateway.direct_link import DirectLinkGateway
+
+_CREATE_EVENTS = {
+    "create",
+    "created",
+    "add",
+    "added",
+    "upload",
+    "uploaded",
+    "file_created",
+    "file_add",
+    "copy",
+    "copied",
+    "transfercomplete",
+    "downloadfilecomplete",
+    "movecomplete",
+}
+_DELETE_EVENTS = {
+    "delete",
+    "deleted",
+    "remove",
+    "removed",
+    "trash",
+    "trashed",
+    "erase",
+    "erased",
+    "media_deleted",
+    "file_deleted",
+}
+_MOVE_EVENTS = {"move", "moved", "rename", "renamed", "file_moved", "file_renamed"}
+_UPDATE_EVENTS = {"update", "updated", "modify", "modified", "change", "changed", "file_changed"}
+
+
+def _get(obj: Any, name: str, default: Any = None) -> Any:
+    """兼容字典/对象读取字段。"""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        value = obj.get(name, default)
+    else:
+        value = getattr(obj, name, default)
+    return default if value is None else value
+
+
+def _has(obj: Any, name: str) -> bool:
+    """判断字典或对象是否显式包含指定字段。"""
+    if obj is None:
+        return False
+    if isinstance(obj, dict):
+        return name in obj
+    return hasattr(obj, name)
+
+
+def _pick(obj: Any, names: Iterable[str], default: Any = None) -> Any:
+    """按候选字段名顺序读取首个非空字段值。"""
+    for name in names:
+        if _has(obj, name):
+            value = _get(obj, name, None)
+            if value is not None and value != "":
+                return value
+    return default
+
+
+def _normalize_remote_path(path: str) -> str:
+    """规范化云端路径为以 ``/`` 开头的规范形式。"""
+    raw = str(path or "/").replace("\\", "/").strip()
+    parts = [p for p in raw.split("/") if p and p != "."]
+    return "/" + "/".join(parts) if parts else "/"
+
+
+def _validate_component(name: str) -> str:
+    """校验单个路径分量，拒绝穿越、分隔符注入与空字符。"""
+    text = str(name or "")
+    if not text or text in (".", "..") or "\x00" in text:
+        raise ValueError(f"非法文件名: {name!r}")
+    if "/" in text or "\\" in text:
+        raise ValueError(f"文件名包含路径分隔符: {name!r}")
+    pure = Path(text)
+    if pure.is_absolute() or len(pure.parts) != 1 or pure.name != text:
+        raise ValueError(f"非法路径分量: {name!r}")
+    return text
+
+
+class StrmSyncService:
+    """STRM 全量/增量同步与生活事件实时落盘服务。"""
+
+    def __init__(
+        self,
+        config: Optional[Union[PanHubConfig, dict[str, Any]]] = None,
+        store: Optional[AssetStore] = None,
+        registry: Any = None,
+        gateway: Optional[DirectLinkGateway] = None,
+        media_refresh: Any = None,
+        *,
+        provider_registry: Any = None,
+        providers: Optional[dict[Any, Any]] = None,
+        sessions: Optional[dict[Any, Any]] = None,
+        session_resolver: Any = None,
+        provider_factory: Any = None,
+        logger: Any = None,
+    ) -> None:
+        """初始化资产库、驱动注册表、302 网关与媒体刷新服务引用。"""
+        self.config = config
+        self.store = store if store is not None else AssetStore(":memory:")
+        try:
+            self.store.ensure_initialized()
+        except Exception:
+            pass
+        self.registry = registry if registry is not None else provider_registry
+        self.gateway = gateway or DirectLinkGateway(_get(config, "gateway", None))
+        self.media_refresh = media_refresh
+        self.providers = providers if providers is not None else {}
+        self.sessions = sessions if sessions is not None else {}
+        self.session_resolver = session_resolver
+        self.provider_factory = provider_factory
+        self.logger = logger
+        self._session_cache: dict[tuple[str, str], AuthSession] = {}
+        self._last_result: Optional[dict[str, Any]] = None
+        self._sync_lock = __import__("threading").RLock()
+
+    # ------------------------------------------------------------------
+    # 配置与驱动解析
+    # ------------------------------------------------------------------
+    def _mappings(self) -> list[Any]:
+        """读取当前配置中的 STRM 映射列表。"""
+        raw = _get(self.config, "strm_mappings", []) or []
+        return list(raw)
+
+    def _mapping_info(self, mapping: Any) -> dict[str, Any]:
+        """将映射配置（对象或字典）归一化为内部字段字典。"""
+        local_raw = _pick(mapping, ("local_strm_dir", "local_path", "local_dir"), "/")
+        remote_raw = _pick(mapping, ("remote_dir", "cloud_dir", "remote_path", "remote_dir_path"), "/")
+        extensions_raw = _pick(mapping, ("extensions",), None)
+        if extensions_raw is None:
+            extensions_raw = [".mkv", ".mp4", ".ts", ".iso"]
+        extensions = []
+        for ext in extensions_raw:
+            text = str(ext or "").strip().lower()
+            if not text:
+                continue
+            if not text.startswith("."):
+                text = "." + text
+            extensions.append(text)
+        excludes = _pick(mapping, ("exclude_patterns", "exclude"), []) or []
+        cleanup = _pick(mapping, ("cleanup_orphan", "clean_orphan_strm", "clean_orphan"), False)
+        return {
+            "id": str(_pick(mapping, ("id", "mapping_id"), "") or ""),
+            "provider": str(_pick(mapping, ("provider",), "p115")),
+            "account_id": str(_pick(mapping, ("account_id",), "")),
+            "remote_path": _normalize_remote_path(str(remote_raw)),
+            "local_path": str(local_raw or "/"),
+            "media_type": str(_pick(mapping, ("media_type",), "mixed")),
+            "recursive": bool(_pick(mapping, ("recursive",), True)),
+            "extensions": extensions,
+            "exclude_patterns": [str(p) for p in excludes],
+            "url_mode": str(_pick(mapping, ("url_mode",), "gateway_302")),
+            "conflict": str(_pick(mapping, ("conflict",), "overwrite")),
+            "cleanup_orphan": bool(cleanup),
+            "enabled": bool(_pick(mapping, ("enabled",), True)),
+            "_raw": mapping,
+        }
+
+    def _select_mappings(
+        self,
+        mapping_ids: Optional[Iterable[str]] = None,
+        account_ids: Optional[Iterable[str]] = None,
+        explicit: Optional[Iterable[Any]] = None,
+    ) -> list[dict[str, Any]]:
+        """按启用状态、映射 ID 与账号过滤映射列表。"""
+        source = list(explicit) if explicit is not None else self._mappings()
+        mapping_id_set = {str(x) for x in (mapping_ids or []) if x}
+        account_set = {str(x) for x in (account_ids or []) if x}
+        result: list[dict[str, Any]] = []
+        for raw in source:
+            info = self._mapping_info(raw)
+            if not info["enabled"]:
+                continue
+            if mapping_id_set and info["id"] not in mapping_id_set:
+                continue
+            if account_set and info["account_id"] not in account_set:
+                continue
+            result.append(info)
+        return result
+
+    def _config_account(self, account_id: str) -> Any:
+        """按账号 ID 查找账号配置对象。"""
+        accounts = _get(self.config, "accounts", []) or []
+        for account in accounts:
+            if str(_get(account, "id", "")) == str(account_id):
+                return account
+        return None
+
+    def _get_provider(self, provider_id: str, account_id: str) -> Any:
+        """解析账号级驱动运行时实例。"""
+        keys: list[Any] = [
+            (provider_id, str(account_id)),
+            f"{provider_id}:{account_id}",
+            str(account_id),
+            provider_id,
+        ]
+        for key in keys:
+            if key in self.providers:
+                candidate = self.providers[key]
+                if isinstance(candidate, type):
+                    try:
+                        return candidate(account_id=account_id)
+                    except TypeError:
+                        return candidate()
+                return candidate
+        if callable(self.provider_factory):
+            try:
+                instance = self.provider_factory(provider_id, str(account_id))
+            except TypeError:
+                try:
+                    instance = self.provider_factory(provider_id)
+                except Exception:
+                    instance = None
+            if instance is not None:
+                return instance
+        registry = self.registry
+        if registry is not None:
+            for method in ("get_instance", "get_runtime"):
+                fn = getattr(registry, method, None)
+                if callable(fn):
+                    try:
+                        instance = fn(provider_id, str(account_id))
+                    except Exception:
+                        instance = None
+                    if instance is not None:
+                        return instance
+            fn = getattr(registry, "get_cached_instance", None)
+            if callable(fn):
+                try:
+                    instance = fn(provider_id, str(account_id))
+                except Exception:
+                    instance = None
+                if instance is not None:
+                    return instance
+        return None
+
+    def _get_session(self, provider_obj: Any, provider_id: str, account_id: str) -> AuthSession:
+        """解析或构建账号认证会话。"""
+        key = (str(provider_id), str(account_id))
+        if key in self.sessions:
+            return self.sessions[key]
+        if callable(self.session_resolver):
+            try:
+                session = self.session_resolver(provider_id, str(account_id))
+            except TypeError:
+                session = self.session_resolver(provider_obj, str(account_id))
+            if session is not None:
+                return session
+        if key in self._session_cache:
+            return self._session_cache[key]
+        account = self._config_account(account_id)
+        cookie = ""
+        user_agent = ""
+        if account is not None:
+            auth = _get(account, "auth", None)
+            cookie = str(_get(auth, "cookie", "") or "")
+            user_agent = str(_get(auth, "user_agent", "") or "")
+        credential = AuthCredential(
+            provider=str(provider_id),
+            account_id=str(account_id),
+            cookie=cookie or None,
+            extra={"user_agent": user_agent} if user_agent else {},
+        )
+        validator = getattr(provider_obj, "validate_auth", None)
+        if callable(validator):
+            try:
+                session = validator(credential)
+                if session is not None:
+                    self._session_cache[key] = session
+                    return session
+            except Exception:
+                pass
+        session = AuthSession(
+            provider=str(provider_id),
+            account_id=str(account_id),
+            authenticated=True,
+            credential=credential,
+        )
+        self._session_cache[key] = session
+        return session
+
+    def _get_provider_and_session(self, provider_id: str, account_id: str) -> tuple[Any, AuthSession]:
+        """同时解析驱动实例与会话，缺失时抛出明确异常。"""
+        provider_obj = self._get_provider(provider_id, account_id)
+        if provider_obj is None:
+            raise RuntimeError(f"未找到网盘驱动实例: {provider_id}/{account_id}")
+        session = self._get_session(provider_obj, provider_id, account_id)
+        return provider_obj, session
+
+    # ------------------------------------------------------------------
+    # 路径安全
+    # ------------------------------------------------------------------
+    def _safe_root(self, local_path: str) -> Path:
+        """解析并返回映射根目录的绝对规范路径。"""
+        if not local_path:
+            raise ValueError("STRM 本地根目录未配置")
+        return Path(str(local_path)).expanduser().resolve(strict=False)
+
+    @staticmethod
+    def _strm_component(name: str) -> str:
+        """校验原始媒体文件名并转换为对应的 ``.strm`` 文件名。"""
+        safe_name = _validate_component(name)
+        return Path(safe_name).with_suffix(".strm").name
+
+    def _safe_target_path(self, root: Path, rel_parts: Iterable[str]) -> Path:
+        """在根目录内安全构造目标路径，拦截穿越与符号链接逃逸。"""
+        parts = [_validate_component(str(p)) for p in rel_parts]
+        if not parts:
+            raise ValueError("目标路径为空")
+        candidate = root.joinpath(*parts)
+        parent_resolved = candidate.parent.resolve(strict=False)
+        if not parent_resolved.is_relative_to(root):
+            raise ValueError("目标路径逃逸出 STRM 根目录")
+        resolved = candidate.resolve(strict=False)
+        if not resolved.is_relative_to(root) or resolved == root:
+            raise ValueError("目标路径逃逸出 STRM 根目录")
+        if candidate.is_symlink():
+            raise ValueError("拒绝写入符号链接路径")
+        return candidate
+
+    def _safe_remove_file(self, root: Path, path_or_text: Union[str, Path]) -> bool:
+        """仅在目标位于根目录内且为普通文件时安全删除本地文件。"""
+        if not path_or_text:
+            return False
+        try:
+            path = Path(str(path_or_text))
+            if not path.is_absolute():
+                return False
+            if path.is_symlink():
+                return False
+            resolved = path.resolve(strict=False)
+            if resolved == root or not resolved.is_relative_to(root):
+                return False
+            if not resolved.exists() or not resolved.is_file():
+                return False
+            resolved.unlink()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def _prune_empty_dirs(self, root: Path, directories: Iterable[Path]) -> int:
+        """自底向上清理空目录，绝不删除映射根目录。"""
+        removed = 0
+        candidates: set[Path] = set()
+        for directory in directories:
+            current = Path(directory)
+            try:
+                current = current.resolve(strict=False)
+            except OSError:
+                continue
+            while current != root and current.is_relative_to(root):
+                candidates.add(current)
+                current = current.parent
+        for directory in sorted(candidates, key=lambda p: len(p.parts), reverse=True):
+            try:
+                if directory == root or directory.is_symlink():
+                    continue
+                if directory.is_dir() and not any(directory.iterdir()):
+                    directory.rmdir()
+                    removed += 1
+            except OSError:
+                continue
+        return removed
+
+    # ------------------------------------------------------------------
+    # 同步版本与摘要
+    # ------------------------------------------------------------------
+    def _next_sync_version(self) -> int:
+        """原子递增并持久化同步版本号。"""
+        with self._sync_lock:
+            current = self.store.get_kv("panhub", "strm_sync_version")
+            try:
+                version = int(current or 0) + 1
+            except (TypeError, ValueError):
+                version = 1
+            try:
+                self.store.set_kv("panhub", "strm_sync_version", version)
+            except Exception:
+                pass
+            return version
+
+    @staticmethod
+    def _new_summary(mode: str, run_id: Optional[str] = None) -> dict[str, Any]:
+        """创建统一同步摘要结构。"""
+        return {
+            "run_id": run_id or f"sync_{uuid.uuid4().hex[:20]}",
+            "mode": mode,
+            "status": "running",
+            "total": 0,
+            "created": 0,
+            "updated": 0,
+            "cleaned": 0,
+            "deleted": 0,
+            "skipped": 0,
+            "failed": 0,
+            "errors": [],
+            "changed_paths": [],
+            "started_at": int(time.time()),
+            "finished_at": None,
+            "duration_ms": 0,
+            "duration": 0.0,
+        }
+
+    def _finalize_summary(
+        self,
+        summary: dict[str, Any],
+        started_mono: float,
+        *,
+        error: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """补全耗时、状态并记录同步运行摘要。"""
+        elapsed = max(0.0, time.monotonic() - started_mono)
+        summary["finished_at"] = int(time.time())
+        summary["duration"] = round(elapsed, 4)
+        summary["duration_ms"] = int(elapsed * 1000)
+        if error:
+            summary["errors"].append(error)
+        summary["failed"] = max(summary["failed"], len(summary["errors"]))
+        summary["deleted"] = summary["cleaned"]
+        summary["removed"] = summary["cleaned"]
+        summary["status"] = "succeeded" if not summary["errors"] else "partial"
+        summary["changed_paths"] = sorted(set(summary.get("changed_paths", [])))
+        self._last_result = dict(summary)
+        try:
+            self.store.record_sync_run(
+                {
+                    "id": summary["run_id"],
+                    "mode": summary["mode"],
+                    "status": summary["status"],
+                    "total": summary["total"],
+                    "skipped": summary["skipped"],
+                    "failed": summary["failed"],
+                    "created": summary["created"],
+                    "updated": summary["updated"],
+                    "started_at": summary["started_at"],
+                    "finished_at": summary["finished_at"],
+                    "error": "; ".join(summary["errors"]) if summary["errors"] else None,
+                    "summary": summary,
+                }
+            )
+        except Exception:
+            pass
+        return summary
+
+    def last_result(self) -> Optional[dict[str, Any]]:
+        """返回最近一次同步结果摘要。"""
+        return dict(self._last_result) if self._last_result else None
+
+    def _notify_refresh(self, paths: Iterable[str], mode: Optional[str] = None) -> None:
+        """安全投递媒体库刷新请求，绝不向上抛出异常。"""
+        items = [str(p) for p in paths if p]
+        if not items or self.media_refresh is None:
+            return
+        try:
+            enqueue = getattr(self.media_refresh, "enqueue", None)
+            if callable(enqueue):
+                try:
+                    enqueue(items, mode=mode) if mode else enqueue(items)
+                except TypeError:
+                    enqueue(items)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # 媒体文件过滤与扫描
+    # ------------------------------------------------------------------
+    def _is_excluded(self, info: dict[str, Any], name: str, remote_path: str) -> bool:
+        """根据 exclude_patterns 判断文件是否排除。"""
+        for pattern in info["exclude_patterns"]:
+            if not pattern:
+                continue
+            if fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(remote_path, pattern):
+                return True
+        return False
+
+    def _matches_media(self, info: dict[str, Any], name: str, remote_path: str) -> bool:
+        """判断文件名后缀是否符合映射媒体扩展名过滤。"""
+        lowered = name.lower()
+        if not any(lowered.endswith(ext) for ext in info["extensions"]):
+            return False
+        return not self._is_excluded(info, name, remote_path)
+
+    def _scan_mapping(
+        self,
+        info: dict[str, Any],
+        provider_obj: Any,
+        session: AuthSession,
+        errors: list[str],
+        include_hidden: bool = False,
+    ) -> list[tuple[CloudFile, list[str], str]]:
+        """递归扫描映射的云端目录，返回媒体文件、相对路径分量与云端路径列表。"""
+        remote_root = info["remote_path"]
+        dir_id = "0"
+        find_by_path = getattr(provider_obj, "find_by_path", None)
+        if remote_root not in ("/", ""):
+            root_file = None
+            if callable(find_by_path):
+                try:
+                    root_file = find_by_path(session, remote_root)
+                except Exception as exc:
+                    errors.append(f"find_by_path({remote_root}) 失败: {type(exc).__name__}: {exc}")
+            if root_file is not None:
+                dir_id = str(_get(root_file, "file_id", dir_id))
+            elif remote_root == "/":
+                dir_id = "0"
+            else:
+                return []
+        results: list[tuple[CloudFile, list[str], str]] = []
+        stack: list[tuple[str, str, tuple[str, ...]]] = [(dir_id, remote_root, ())]
+        visited_dirs: set[str] = set()
+        while stack:
+            current_id, current_remote, rel_prefix = stack.pop()
+            if current_id in visited_dirs:
+                continue
+            visited_dirs.add(current_id)
+            cursor: Optional[str] = None
+            while True:
+                try:
+                    page = provider_obj.list_dir(session, current_id, cursor=cursor, limit=200)
+                except Exception as exc:
+                    errors.append(f"list_dir({current_id}) 失败: {type(exc).__name__}: {exc}")
+                    break
+                items = list(_get(page, "items", page if isinstance(page, list) else []) or [])
+                for item in items:
+                    name = str(_get(item, "name", "") or "")
+                    if not name:
+                        continue
+                    if (
+                        not include_hidden
+                        and name.startswith(".")
+                        and name not in (".", "..")
+                        and "/" not in name
+                        and "\\" not in name
+                    ):
+                        continue
+                    child_remote = (
+                        f"{current_remote.rstrip('/')}/{name}" if current_remote not in ("/", "") else f"/{name}"
+                    )
+                    is_dir = bool(_get(item, "is_dir", False))
+                    if is_dir:
+                        if info["recursive"]:
+                            stack.append((str(_get(item, "file_id", "")), child_remote, rel_prefix + (name,)))
+                        continue
+                    if not self._matches_media(info, name, child_remote):
+                        continue
+                    results.append((item, list(rel_prefix) + [name], child_remote))
+                next_cursor = _get(page, "next_cursor", None) if not isinstance(page, list) else None
+                if not next_cursor or next_cursor == cursor:
+                    break
+                cursor = str(next_cursor)
+        return results
+
+    # ------------------------------------------------------------------
+    # 单个文件写入与资产 upsert
+    # ------------------------------------------------------------------
+    def _build_url(
+        self,
+        info: dict[str, Any],
+        provider_id: str,
+        account_id: str,
+        cloud_file: Any,
+        *,
+        user_agent: Optional[str] = None,
+    ) -> str:
+        """按映射 url_mode 生成写入 STRM 的 302 网关地址。"""
+        file_id = str(_get(cloud_file, "file_id", ""))
+        pickcode = _get(cloud_file, "pickcode", None)
+        if info["url_mode"] == "direct_302":
+            try:
+                link = self.gateway.resolve_direct_link(
+                    provider_id,
+                    account_id,
+                    file_id,
+                    pickcode=pickcode,
+                    user_agent=user_agent,
+                )
+                url = getattr(link, "url", None) or (link.get("url") if isinstance(link, dict) else None)
+                if url:
+                    return str(url)
+            except Exception:
+                pass
+        return self.gateway.build_strm_url(
+            provider_id,
+            account_id,
+            file_id,
+            pickcode=pickcode,
+            user_agent=user_agent,
+        )
+
+    def _is_same_gateway_target(self, existing: str, new_url: str) -> bool:
+        """判断两条 STRM URL 是否指向同一网盘文件（忽略 token 的 exp/nonce 差异）。"""
+        parse = getattr(self.gateway, "parse_token", None)
+        if not callable(parse):
+            return False
+        try:
+            old_payload = parse(existing, verify=False)
+            new_payload = parse(new_url, verify=False)
+        except Exception:
+            return False
+        if not isinstance(old_payload, dict) or not isinstance(new_payload, dict):
+            return False
+        return all(
+            old_payload.get(key) == new_payload.get(key)
+            for key in ("p", "a", "f", "pc")
+        )
+
+    def _write_strm(
+        self,
+        root: Path,
+        target: Path,
+        url: str,
+        *,
+        conflict: str = "overwrite",
+        cloud_mtime: Optional[int] = None,
+        dry_run: bool = False,
+    ) -> str:
+        """在安全校验后写入 STRM 文件，返回 ``created``/``updated``/``skipped``。"""
+        if not target.resolve(strict=False).is_relative_to(root):
+            raise ValueError("目标路径逃逸出 STRM 根目录")
+        exists = target.exists()
+        if exists:
+            try:
+                existing = target.read_text(encoding="utf-8").strip()
+            except Exception:
+                existing = ""
+            if conflict == "skip":
+                return "skipped"
+            if conflict == "newer" and cloud_mtime is not None:
+                try:
+                    if target.stat().st_mtime > float(cloud_mtime):
+                        return "skipped"
+                except OSError:
+                    pass
+            if existing == url.strip():
+                return "skipped"
+            # gateway_302 每次签发 token 的 exp/nonce 不同，但指向同一资产时视为未变化，跳过重写
+            if existing and self._is_same_gateway_target(existing, url.strip()):
+                return "skipped"
+            if not dry_run:
+                target.write_text(url.rstrip("\n") + "\n", encoding="utf-8")
+            return "updated"
+        if not dry_run:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            parent_resolved = target.parent.resolve(strict=False)
+            if not parent_resolved.is_relative_to(root):
+                raise ValueError("目标目录逃逸出 STRM 根目录")
+            if target.is_symlink():
+                raise ValueError("拒绝写入符号链接路径")
+            target.write_text(url.rstrip("\n") + "\n", encoding="utf-8")
+        return "created"
+
+    def _upsert_asset(
+        self,
+        provider_id: str,
+        account_id: str,
+        info: dict[str, Any],
+        cloud_file: Any,
+        strm_path: str,
+        cloud_path: str,
+        sync_version: int,
+        *,
+        status: str = "active",
+        dry_run: bool = False,
+    ) -> None:
+        """写入或更新单条资产记录，保留既有硬链接与扩展字段。"""
+        if dry_run:
+            return
+        file_id = str(_get(cloud_file, "file_id", ""))
+        existing = None
+        try:
+            existing = self.store.get_by_cloud_key(provider_id, account_id, file_id)
+        except Exception:
+            existing = None
+        extra = dict(existing.extra) if existing is not None else {}
+        extra.setdefault("url_mode", info["url_mode"])
+        record: dict[str, Any] = {
+            "provider": provider_id,
+            "account_id": account_id,
+            "file_id": file_id,
+            "parent_id": _get(cloud_file, "parent_id", None),
+            "sha1": _get(cloud_file, "sha1", None) or (existing.sha1 if existing else None),
+            "cloud_path": cloud_path,
+            "file_name": str(_get(cloud_file, "name", "") or Path(cloud_path).name),
+            "file_size": _get(cloud_file, "size", None),
+            "is_dir": False,
+            "strm_path": str(strm_path),
+            "hardlink_paths": list(existing.hardlink_paths) if existing else [],
+            "media_type": info["media_type"],
+            "mapping_id": info["id"] or None,
+            "pickcode": _get(cloud_file, "pickcode", None) or (existing.pickcode if existing else None),
+            "etag": _get(cloud_file, "etag", None) or (existing.etag if existing else None),
+            "mtime": _get(cloud_file, "mtime", None),
+            "extra": extra,
+            "status": status,
+            "sync_version": sync_version,
+            "deleted_at": existing.deleted_at if existing else None,
+            "delete_source": existing.delete_source if existing else None,
+            "delete_cooldown_until": existing.delete_cooldown_until if existing else None,
+            "cascade_state": existing.cascade_state if existing else "none",
+        }
+        try:
+            self.store.upsert_assets([record])
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # 全量同步
+    # ------------------------------------------------------------------
+    def sync_full(
+        self,
+        mappings: Optional[Iterable[Any]] = None,
+        *,
+        mapping_ids: Optional[Iterable[str]] = None,
+        account_ids: Optional[Iterable[str]] = None,
+        dry_run: bool = False,
+        force: bool = False,
+        run_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """执行全量 STRM 同步、孤立清理、资产 upsert 与媒体刷新投递。"""
+        started = time.monotonic()
+        summary = self._new_summary("full", run_id)
+        errors: list[str] = summary["errors"]
+        try:
+            info_list = self._select_mappings(mapping_ids, account_ids, mappings)
+            version = self._next_sync_version()
+            include_hidden = bool(_get(_get(self.config, "sync", None), "include_hidden", False))
+            changed_paths: list[str] = summary["changed_paths"]
+            for info in info_list:
+                provider_id = info["provider"]
+                account_id = info["account_id"]
+                try:
+                    root = self._safe_root(info["local_path"])
+                except Exception as exc:
+                    errors.append(f"映射 {info['id']} 本地路径非法: {exc}")
+                    continue
+                try:
+                    provider_obj, session = self._get_provider_and_session(provider_id, account_id)
+                except Exception as exc:
+                    errors.append(f"映射 {info['id']} 驱动不可用: {exc}")
+                    continue
+                if not dry_run:
+                    try:
+                        root.mkdir(parents=True, exist_ok=True)
+                    except OSError as exc:
+                        errors.append(f"映射 {info['id']} 无法创建本地目录: {exc}")
+                        continue
+                scanned = self._scan_mapping(info, provider_obj, session, errors, include_hidden)
+                summary["total"] += len(scanned)
+                expected_paths: set[str] = set()
+                seen_file_ids: set[str] = set()
+                account_cfg = self._config_account(account_id)
+                user_agent = str(_get(_get(account_cfg, "auth", None), "user_agent", "") or "") or None
+                for cloud_file, rel_parts, cloud_path in scanned:
+                    file_id = str(_get(cloud_file, "file_id", "") or "")
+                    if not file_id:
+                        errors.append(f"映射 {info['id']} 文件缺少 file_id: {cloud_path}")
+                        continue
+                    seen_file_ids.add(file_id)
+                    try:
+                        strm_rel = list(rel_parts[:-1]) + [self._strm_component(rel_parts[-1])]
+                        target = self._safe_target_path(root, strm_rel)
+                        expected_paths.add(str(target.resolve(strict=False)))
+                        if target.exists() and info["conflict"] == "skip" and not force:
+                            summary["skipped"] += 1
+                            self._upsert_asset(
+                                provider_id, account_id, info, cloud_file, str(target), cloud_path, version,
+                                dry_run=dry_run,
+                            )
+                            continue
+                        url = self._build_url(info, provider_id, account_id, cloud_file, user_agent=user_agent)
+                        action = self._write_strm(
+                            root,
+                            target,
+                            url,
+                            conflict="overwrite" if force else info["conflict"],
+                            cloud_mtime=_get(cloud_file, "mtime", None),
+                            dry_run=dry_run,
+                        )
+                        if action == "created":
+                            summary["created"] += 1
+                            changed_paths.append(str(target))
+                        elif action == "updated":
+                            summary["updated"] += 1
+                            changed_paths.append(str(target))
+                        else:
+                            summary["skipped"] += 1
+                        self._upsert_asset(
+                            provider_id, account_id, info, cloud_file, str(target), cloud_path, version,
+                            dry_run=dry_run,
+                        )
+                    except Exception as exc:
+                        summary["failed"] += 1
+                        errors.append(f"映射 {info['id']} 写入 {cloud_path} 失败: {type(exc).__name__}: {exc}")
+                if info["cleanup_orphan"] and not dry_run:
+                    self._cleanup_orphans(
+                        info,
+                        root,
+                        seen_file_ids,
+                        expected_paths,
+                        version,
+                        summary,
+                        changed_paths,
+                    )
+                elif info["cleanup_orphan"] and dry_run:
+                    pass
+            self._finalize_summary(summary, started)
+            if not dry_run and changed_paths:
+                self._notify_refresh(changed_paths)
+            return summary
+        except Exception as exc:  # pragma: no cover - 最终安全兜底
+            return self._finalize_summary(summary, started, error=f"同步异常: {type(exc).__name__}: {exc}")
+
+    def _cleanup_orphans(
+        self,
+        info: dict[str, Any],
+        root: Path,
+        seen_file_ids: set[str],
+        expected_paths: set[str],
+        sync_version: int,
+        summary: dict[str, Any],
+        changed_paths: list[str],
+    ) -> None:
+        """仅清理本映射根目录内受资产表管理的孤立 STRM 并标记 missing。"""
+        removed_paths: set[str] = set()
+        dirs_to_prune: list[Path] = []
+        existing_assets: list[AssetRecord] = []
+        try:
+            if info["id"]:
+                existing_assets = self.store.list_assets(mapping_id=info["id"], status="active")
+            else:
+                existing_assets = [
+                    a
+                    for a in self.store.list_assets(
+                        provider=info["provider"], account_id=info["account_id"], status="active"
+                    )
+                    if a.strm_path
+                ]
+        except Exception:
+            existing_assets = []
+        known_paths: set[str] = set()
+        for asset in existing_assets:
+            if asset.strm_path:
+                try:
+                    known_paths.add(str(Path(asset.strm_path).resolve(strict=False)))
+                except OSError:
+                    known_paths.add(str(asset.strm_path))
+        for asset in existing_assets:
+            if asset.strm_path:
+                resolved_text = str(Path(asset.strm_path).resolve(strict=False))
+                if asset.file_id in seen_file_ids and resolved_text in expected_paths:
+                    continue
+            if asset.strm_path and self._safe_remove_file(root, asset.strm_path):
+                removed_paths.add(str(Path(asset.strm_path).resolve(strict=False)))
+                changed_paths.append(str(asset.strm_path))
+                dirs_to_prune.append(Path(asset.strm_path).parent)
+                summary["cleaned"] += 1
+            self._mark_asset_missing(asset, sync_version)
+        # 文件系统扫描：仅处理位于根目录内且受资产表/PanHub 内容托管的孤立 .strm
+        try:
+            for strm_file in root.rglob("*.strm"):
+                try:
+                    resolved_text = str(strm_file.resolve(strict=False))
+                except OSError:
+                    continue
+                if resolved_text in expected_paths or resolved_text in removed_paths:
+                    continue
+                managed = resolved_text in known_paths
+                if not managed:
+                    try:
+                        content = strm_file.read_text(encoding="utf-8", errors="ignore")
+                        managed = "PanHub/direct-link" in content or "/direct-link/" in content
+                    except OSError:
+                        managed = False
+                if not managed:
+                    continue
+                if self._safe_remove_file(root, strm_file):
+                    removed_paths.add(resolved_text)
+                    changed_paths.append(str(strm_file))
+                    dirs_to_prune.append(strm_file.parent)
+                    summary["cleaned"] += 1
+                    try:
+                        asset = self.store.get_by_strm_path(str(strm_file))
+                        if asset is not None and asset.status == "active":
+                            self._mark_asset_missing(asset, sync_version)
+                    except Exception:
+                        pass
+        except OSError:
+            pass
+        if dirs_to_prune:
+            self._prune_empty_dirs(root, dirs_to_prune)
+
+    def _mark_asset_missing(self, asset: AssetRecord, sync_version: Optional[int] = None) -> None:
+        """将资产记录状态标记为 missing（仅改本地资产表，不动网盘）。"""
+        try:
+            record = {
+                "provider": asset.provider,
+                "account_id": asset.account_id,
+                "file_id": asset.file_id,
+                "parent_id": asset.parent_id,
+                "sha1": asset.sha1,
+                "cloud_path": asset.cloud_path,
+                "file_name": asset.file_name,
+                "file_size": asset.file_size,
+                "is_dir": asset.is_dir,
+                "strm_path": asset.strm_path,
+                "hardlink_paths": list(asset.hardlink_paths or []),
+                "media_type": asset.media_type,
+                "mapping_id": asset.mapping_id,
+                "pickcode": asset.pickcode,
+                "etag": asset.etag,
+                "mtime": asset.mtime,
+                "extra": dict(asset.extra or {}),
+                "status": "missing",
+                "sync_version": sync_version if sync_version is not None else asset.sync_version,
+                "deleted_at": asset.deleted_at,
+                "delete_source": asset.delete_source,
+                "delete_cooldown_until": asset.delete_cooldown_until,
+                "cascade_state": asset.cascade_state or "none",
+            }
+            self.store.upsert_assets([record])
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # 增量同步与事件处理
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _event_get(event: Any, *names: str, default: Any = None) -> Any:
+        """按候选字段读取事件属性或 payload 字段。"""
+        payload = _get(event, "payload", {}) if not isinstance(event, dict) else event.get("payload", {})
+        for name in names:
+            if isinstance(event, dict) and event.get(name) is not None:
+                return event.get(name)
+            if not isinstance(event, dict) and hasattr(event, name):
+                value = getattr(event, name)
+                if value is not None:
+                    return value
+            if isinstance(payload, dict) and payload.get(name) is not None:
+                return payload.get(name)
+        return default
+
+    def _relative_parts(self, mapping_remote: str, remote_path: str) -> Optional[list[str]]:
+        """计算云端文件相对映射根目录的路径分量，不在根目录下返回 None。"""
+        remote = _normalize_remote_path(remote_path)
+        root = _normalize_remote_path(mapping_remote)
+        if root == "/":
+            rel = remote.lstrip("/")
+        elif remote == root:
+            return None
+        elif remote.startswith(root.rstrip("/") + "/"):
+            rel = remote[len(root.rstrip("/")) + 1 :]
+        else:
+            return None
+        parts = [p for p in rel.split("/") if p]
+        return parts or None
+
+    def _find_matching_mappings(
+        self,
+        provider_id: str,
+        account_id: str,
+        remote_path: Optional[str],
+        explicit: Optional[Iterable[dict[str, Any]]] = None,
+    ) -> list[tuple[dict[str, Any], Optional[list[str]]]]:
+        """查找该账号下与事件路径匹配的映射及相对路径分量。"""
+        candidates = (
+            [self._mapping_info(m) if "_raw" not in m else m for m in explicit]
+            if explicit is not None
+            else self._select_mappings(account_ids=[account_id])
+        )
+        result: list[tuple[dict[str, Any], Optional[list[str]]]] = []
+        for info in candidates:
+            if info["provider"] != str(provider_id):
+                continue
+            if remote_path is None:
+                result.append((info, None))
+                continue
+            rel = self._relative_parts(info["remote_path"], remote_path)
+            if rel is not None:
+                result.append((info, rel))
+        return result
+
+    def _resolve_event_file(
+        self,
+        event: Any,
+        provider_id: str,
+        account_id: str,
+        remote_path: Optional[str],
+        provider_obj: Any = None,
+        session: AuthSession = None,
+        existing: Optional[AssetRecord] = None,
+    ) -> dict[str, Any]:
+        """从事件、既有资产或驱动 stat 提取文件元数据。"""
+        file_id = self._event_get(event, "file_id", "fid", "id")
+        if not file_id and existing is not None:
+            file_id = existing.file_id
+        name = self._event_get(event, "name", "file_name")
+        if not name and remote_path:
+            name = Path(remote_path).name
+        if not name and existing is not None:
+            name = existing.file_name
+        is_dir = self._event_get(event, "is_dir", default=False)
+        size = self._event_get(event, "size", "file_size")
+        pickcode = self._event_get(event, "pickcode", "pc")
+        sha1 = self._event_get(event, "sha1")
+        mtime = self._event_get(event, "mtime")
+        parent_id = self._event_get(event, "parent_id", "pid")
+        if existing is not None:
+            pickcode = pickcode or existing.pickcode
+            sha1 = sha1 or existing.sha1
+            if size is None:
+                size = existing.file_size
+            if mtime is None:
+                mtime = existing.mtime
+            parent_id = parent_id or existing.parent_id
+            remote_path = remote_path or existing.cloud_path
+        if (not name or size is None or not pickcode or not remote_path) and provider_obj is not None and file_id:
+            stat_fn = getattr(provider_obj, "stat", None)
+            if callable(stat_fn):
+                try:
+                    stat_result = stat_fn(session, str(file_id))
+                except Exception:
+                    stat_result = None
+                if stat_result is not None:
+                    name = name or _get(stat_result, "name", None)
+                    size = size if size is not None else _get(stat_result, "size", None)
+                    pickcode = pickcode or _get(stat_result, "pickcode", None)
+                    sha1 = sha1 or _get(stat_result, "sha1", None)
+                    mtime = mtime if mtime is not None else _get(stat_result, "mtime", None)
+                    parent_id = parent_id or _get(stat_result, "parent_id", None)
+                    if not remote_path:
+                        candidate_path = _get(stat_result, "path", None) or _get(stat_result, "cloud_path", None)
+                        if candidate_path:
+                            remote_path = str(candidate_path)
+            if not remote_path and name:
+                find_fn = getattr(provider_obj, "find_by_path", None)
+                # 仅当现有路径不足以定位时尝试通过根目录拼接
+                if callable(find_fn) and str(name) not in ("", "."):
+                    pass
+        return {
+            "file_id": str(file_id) if file_id else "",
+            "name": str(name or ""),
+            "is_dir": bool(is_dir),
+            "size": size,
+            "pickcode": pickcode,
+            "sha1": sha1,
+            "mtime": mtime,
+            "parent_id": parent_id,
+            "remote_path": remote_path,
+        }
+
+    def apply_event(
+        self,
+        provider: Any,
+        account_id: Optional[str] = None,
+        event: Any = None,
+        *,
+        session: Optional[AuthSession] = None,
+        provider_obj: Any = None,
+        mappings: Optional[Iterable[Any]] = None,
+        dry_run: bool = False,
+        summary: Optional[dict[str, Any]] = None,
+        notify: bool = True,
+    ) -> dict[str, Any]:
+        """处理单条变更事件：仅更新本地 STRM 与资产表并触发局部刷新。"""
+        if event is None and account_id is not None and (
+            hasattr(account_id, "event_type") or (isinstance(account_id, dict) and "event_type" in account_id)
+        ):
+            event = account_id
+            account_id = self._event_get(event, "account_id")
+        elif event is None and account_id is None and (
+            hasattr(provider, "event_type") or (isinstance(provider, dict) and "event_type" in provider)
+        ):
+            event = provider
+            provider = self._event_get(event, "provider", default="")
+            account_id = self._event_get(event, "account_id")
+        if event is None:
+            return {"status": "ignored", "reason": "event is None"}
+        provider_id = str(provider or self._event_get(event, "provider", default=""))
+        account_id = str(account_id or self._event_get(event, "account_id", default=""))
+        raw_type = str(self._event_get(event, "event_type", "type", default="")).strip()
+        event_type = raw_type.lower()
+        if event_type in _DELETE_EVENTS or "delete" in event_type or "remove" in event_type:
+            action = "delete"
+        elif event_type in _MOVE_EVENTS or "move" in event_type or "rename" in event_type:
+            action = "move"
+        elif event_type in _CREATE_EVENTS or event_type.startswith("add") or event_type.startswith("create"):
+            action = "create"
+        elif event_type in _UPDATE_EVENTS or "update" in event_type or "modify" in event_type:
+            action = "update"
+        else:
+            return {"status": "ignored", "reason": f"unsupported event_type: {raw_type}"}
+
+        own_summary = summary is None
+        result = summary if summary is not None else self._new_summary("event")
+        changed_paths: list[str] = result.setdefault("changed_paths", [])
+        errors: list[str] = result.setdefault("errors", [])
+        file_id_raw = self._event_get(event, "file_id", "fid", "id")
+        file_id = str(file_id_raw) if file_id_raw else ""
+        remote_path = self._event_get(event, "remote_path", "path", "cloud_path")
+        if remote_path:
+            remote_path = _normalize_remote_path(str(remote_path))
+        name_hint = self._event_get(event, "name", "file_name")
+        if not remote_path and name_hint:
+            # 事件只带文件名时，回退到匹配映射的根目录拼接
+            pass
+        existing = None
+        if file_id:
+            try:
+                existing = self.store.get_by_cloud_key(provider_id, account_id, file_id)
+            except Exception:
+                existing = None
+        if not remote_path and existing is not None:
+            remote_path = existing.cloud_path
+        if not remote_path and name_hint:
+            matched_any = False
+            for info in self._select_mappings(account_ids=[account_id]):
+                if info["provider"] == provider_id:
+                    matched_any = True
+                    root = info["remote_path"].rstrip("/") or ""
+                    remote_path = f"{root}/{name_hint}" if root else f"/{name_hint}"
+                    break
+            if not matched_any:
+                remote_path = f"/{name_hint}"
+
+        mapping_matches = self._find_matching_mappings(provider_id, account_id, remote_path, mappings)
+        if existing is not None and existing.mapping_id and not mapping_matches:
+            info = self._mapping_info({"id": existing.mapping_id, "account_id": account_id, "provider": provider_id, "local_path": "", "remote_path": "/"})
+            mapping_matches = []
+        # 本地删除（云端删除事件只删本地 STRM，绝不调用网盘删除）
+        if action == "delete":
+            removed = False
+            candidate_paths: list[str] = []
+            if existing is not None and existing.strm_path:
+                candidate_paths.append(existing.strm_path)
+            roots: list[tuple[Path, dict[str, Any], Optional[list[str]]]] = []
+            for info, rel in mapping_matches:
+                try:
+                    root = self._safe_root(info["local_path"])
+                except Exception as exc:
+                    errors.append(str(exc))
+                    continue
+                roots.append((root, info, rel))
+                if remote_path and rel:
+                    try:
+                        target_rel = list(rel[:-1]) + [self._strm_component(rel[-1])]
+                        candidate_paths.append(str(self._safe_target_path(root, target_rel)))
+                    except Exception as exc:
+                        errors.append(f"清理路径非法: {exc}")
+            for candidate in dict.fromkeys(candidate_paths):
+                for root, _info, _rel in roots:
+                    if self._safe_remove_file(root, candidate):
+                        resolved_text = str(Path(candidate).resolve(strict=False))
+                        changed_paths.append(candidate)
+                        self._prune_empty_dirs(root, [Path(candidate).parent])
+                        removed = True
+                        result["cleaned"] = int(result.get("cleaned", 0) or 0) + 1
+                        break
+                else:
+                    # 若没有匹配映射，仅当存在可确认的配置根目录时清理
+                    if not roots:
+                        for info in self._select_mappings(account_ids=[account_id]):
+                            if info["provider"] != provider_id:
+                                continue
+                            try:
+                                root = self._safe_root(info["local_path"])
+                            except Exception:
+                                continue
+                            if self._safe_remove_file(root, candidate):
+                                changed_paths.append(candidate)
+                                self._prune_empty_dirs(root, [Path(candidate).parent])
+                                removed = True
+                                result["cleaned"] = int(result.get("cleaned", 0) or 0) + 1
+                                break
+            if existing is not None:
+                self._mark_asset_missing(existing, existing.sync_version)
+                result["updated"] = int(result.get("updated", 0) or 0) + (0 if removed else 1)
+            if not removed and existing is None:
+                result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+            result["total"] = int(result.get("total", 0) or 0) + 1
+            if own_summary:
+                result["status"] = "succeeded" if not errors else "partial"
+                self._last_result = dict(result)
+            if notify:
+                self._notify_refresh(changed_paths, mode="delete")
+            return result
+
+        # create / update / move
+        if session is None or provider_obj is None:
+            try:
+                resolved_provider, resolved_session = self._get_provider_and_session(provider_id, account_id)
+                provider_obj = provider_obj or resolved_provider
+                session = session or resolved_session
+            except Exception:
+                pass
+        meta = self._resolve_event_file(
+            event, provider_id, account_id, remote_path, provider_obj, session, existing
+        )
+        if meta["is_dir"]:
+            result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+            return result
+        remote_path = meta["remote_path"]
+        if not remote_path:
+            result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+            return result
+        if not meta["file_id"]:
+            result["failed"] = int(result.get("failed", 0) or 0) + 1
+            errors.append(f"事件缺少 file_id: {remote_path}")
+            return result
+        mapping_matches = self._find_matching_mappings(provider_id, account_id, remote_path, mappings)
+        if not mapping_matches:
+            result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+            return result
+        # move/rename：若事件携带旧路径或资产已有旧 strm_path，先清理旧本地文件
+        old_paths: list[str] = []
+        if action == "move":
+            old_remote = self._event_get(
+                event, "old_remote_path", "old_path", "old_remote", "previous_path"
+            )
+            old_name = self._event_get(event, "old_name", "previous_name")
+            payload = _get(event, "payload", {}) if not isinstance(event, dict) else event.get("payload", {})
+            if isinstance(payload, dict):
+                old_remote = old_remote or payload.get("old_remote_path") or payload.get("old_path")
+                old_name = old_name or payload.get("old_name")
+            if old_remote:
+                old_remote = _normalize_remote_path(str(old_remote))
+                for info in self._select_mappings(account_ids=[account_id]):
+                    if info["provider"] != provider_id:
+                        continue
+                    old_rel = self._relative_parts(info["remote_path"], old_remote)
+                    if old_rel:
+                        try:
+                            root = self._safe_root(info["local_path"])
+                            old_target_rel = list(old_rel[:-1]) + [self._strm_component(old_rel[-1])]
+                            old_paths.append(str(self._safe_target_path(root, old_target_rel)))
+                        except Exception:
+                            pass
+            elif old_name and mapping_matches:
+                for info, rel in mapping_matches:
+                    if rel:
+                        try:
+                            root = self._safe_root(info["local_path"])
+                            old_rel = list(rel[:-1]) + [str(old_name)]
+                            old_target_rel = old_rel[:-1] + [self._strm_component(old_rel[-1])]
+                            old_paths.append(str(self._safe_target_path(root, old_target_rel)))
+                        except Exception:
+                            pass
+            if existing is not None and existing.strm_path:
+                old_paths.append(existing.strm_path)
+        version = self._next_sync_version() if not dry_run else int(
+            self.store.get_kv("panhub", "strm_sync_version") or 1
+        )
+        new_targets: set[str] = set()
+        cloud_file = CloudFile(
+            provider=provider_id,
+            file_id=meta["file_id"],
+            parent_id=meta["parent_id"],
+            name=meta["name"] or Path(remote_path).name,
+            is_dir=False,
+            size=meta["size"],
+            sha1=meta["sha1"],
+            pickcode=meta["pickcode"],
+            path=remote_path,
+            mtime=meta["mtime"],
+        )
+        for info, rel in mapping_matches:
+            if not rel:
+                continue
+            if not self._matches_media(info, cloud_file.name, remote_path):
+                continue
+            try:
+                if info["extensions"] and not any(cloud_file.name.lower().endswith(ext) for ext in info["extensions"]):
+                    continue
+                root = self._safe_root(info["local_path"])
+                strm_rel = list(rel[:-1]) + [self._strm_component(rel[-1])]
+                target = self._safe_target_path(root, strm_rel)
+                new_targets.add(str(target.resolve(strict=False)))
+                url = self._build_url(info, provider_id, account_id, cloud_file)
+                write_action = self._write_strm(
+                    root,
+                    target,
+                    url,
+                    conflict="overwrite" if action == "move" else info["conflict"],
+                    cloud_mtime=cloud_file.mtime,
+                    dry_run=dry_run,
+                )
+                if write_action == "created":
+                    result["created"] = int(result.get("created", 0) or 0) + 1
+                    changed_paths.append(str(target))
+                elif write_action == "updated":
+                    result["updated"] = int(result.get("updated", 0) or 0) + 1
+                    changed_paths.append(str(target))
+                else:
+                    result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+                if not dry_run:
+                    self._upsert_asset(
+                        provider_id, account_id, info, cloud_file, str(target), remote_path, version
+                    )
+            except Exception as exc:
+                result["failed"] = int(result.get("failed", 0) or 0) + 1
+                errors.append(f"事件落盘失败 {remote_path}: {type(exc).__name__}: {exc}")
+        # 清理 move/rename 的旧 STRM（新路径相同则跳过）
+        for old_target in dict.fromkeys(old_paths):
+            try:
+                resolved_old = str(Path(old_target).resolve(strict=False))
+            except OSError:
+                continue
+            if resolved_old in new_targets:
+                continue
+            for info in self._select_mappings(account_ids=[account_id]):
+                if info["provider"] != provider_id:
+                    continue
+                try:
+                    root = self._safe_root(info["local_path"])
+                except Exception:
+                    continue
+                if self._safe_remove_file(root, old_target):
+                    changed_paths.append(old_target)
+                    self._prune_empty_dirs(root, [Path(old_target).parent])
+                    result["cleaned"] = int(result.get("cleaned", 0) or 0) + 1
+                    break
+        result["total"] = int(result.get("total", 0) or 0) + 1
+        if own_summary:
+            result["status"] = "succeeded" if not errors else "partial"
+            self._last_result = dict(result)
+        if notify:
+            self._notify_refresh(changed_paths)
+        return result
+
+    def handle_change_event(self, provider: Any, account_id: Optional[str] = None, event: Any = None, **kwargs: Any) -> dict[str, Any]:
+        """``apply_event`` 的语义别名，供生活事件监听器调用。"""
+        return self.apply_event(provider, account_id, event, **kwargs)
+
+    def sync_incremental(
+        self,
+        mappings: Optional[Iterable[Any]] = None,
+        *,
+        mapping_ids: Optional[Iterable[str]] = None,
+        account_ids: Optional[Iterable[str]] = None,
+        dry_run: bool = False,
+        force: bool = False,
+        run_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """基于持久化游标执行增量同步并推进游标、触发局部刷新。"""
+        started = time.monotonic()
+        summary = self._new_summary("incremental", run_id)
+        errors: list[str] = summary["errors"]
+        try:
+            info_list = self._select_mappings(mapping_ids, account_ids, mappings)
+            groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for info in info_list:
+                groups.setdefault((info["provider"], info["account_id"]), []).append(info)
+            for (provider_id, account_id), group_infos in groups.items():
+                try:
+                    provider_obj, session = self._get_provider_and_session(provider_id, account_id)
+                except Exception as exc:
+                    errors.append(f"驱动不可用 {provider_id}/{account_id}: {exc}")
+                    continue
+                list_changes = getattr(provider_obj, "list_changes", None)
+                if not callable(list_changes):
+                    errors.append(f"驱动不支持增量变更: {provider_id}/{account_id}")
+                    summary["skipped"] += 1
+                    continue
+                cursor = self.store.get_sync_cursor(provider_id, account_id)
+                since: Optional[int] = None
+                if cursor:
+                    try:
+                        since = int(cursor)
+                    except (TypeError, ValueError):
+                        since = None
+                pages = 0
+                while True:
+                    pages += 1
+                    if pages > 100:
+                        errors.append(f"增量分页过多，已中止 {provider_id}/{account_id}")
+                        break
+                    try:
+                        try:
+                            page = list_changes(session, since=since, cursor=cursor)
+                        except TypeError:
+                            try:
+                                page = list_changes(session, cursor=cursor)
+                            except TypeError:
+                                page = list_changes(session)
+                    except NotImplementedError:
+                        errors.append(f"驱动未实现增量变更: {provider_id}/{account_id}")
+                        break
+                    except Exception as exc:
+                        errors.append(f"list_changes 失败 {provider_id}/{account_id}: {type(exc).__name__}: {exc}")
+                        break
+                    events = list(_get(page, "items", page if isinstance(page, list) else []) or [])
+                    for ev in events:
+                        try:
+                            self.apply_event(
+                                provider_id,
+                                account_id,
+                                ev,
+                                session=session,
+                                provider_obj=provider_obj,
+                                mappings=group_infos,
+                                dry_run=dry_run,
+                                summary=summary,
+                                notify=False,
+                            )
+                        except Exception as exc:
+                            summary["failed"] += 1
+                            errors.append(f"处理事件失败: {type(exc).__name__}: {exc}")
+                    next_cursor = _get(page, "next_cursor", None) if not isinstance(page, list) else None
+                    has_more = bool(_get(page, "has_more", False)) if not isinstance(page, list) else False
+                    latest_time = _get(page, "latest_time", None) if not isinstance(page, list) else None
+                    if latest_time is not None:
+                        since = int(latest_time)
+                    if next_cursor is not None and str(next_cursor) != str(cursor):
+                        cursor = str(next_cursor)
+                        if not dry_run:
+                            try:
+                                self.store.set_sync_cursor(provider_id, account_id, cursor)
+                            except Exception:
+                                pass
+                    if not has_more:
+                        break
+                    if next_cursor is None:
+                        break
+            self._finalize_summary(summary, started)
+            if not dry_run and summary["changed_paths"]:
+                self._notify_refresh(summary["changed_paths"])
+            return summary
+        except Exception as exc:  # pragma: no cover - 最终安全兜底
+            return self._finalize_summary(summary, started, error=f"增量同步异常: {type(exc).__name__}: {exc}")
+
+    def status(self) -> dict[str, Any]:
+        """返回最近一次同步摘要状态。"""
+        return {
+            "last_result": dict(self._last_result) if self._last_result else None,
+            "last_sync_at": self._last_result.get("finished_at") if self._last_result else None,
+        }
+
+
+__all__ = ["StrmSyncService"]

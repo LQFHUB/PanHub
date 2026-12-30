@@ -1,0 +1,16 @@
+{
+  "PanHub": {
+    "name": "PanHub 网盘影视中枢",
+    "description": "开源多网盘一体化插件：内置 115 网盘驱动，支持多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管。",
+    "labels": "网盘,115,STRM,302,媒体库,签到,工具",
+    "version": "0.1.0",
+    "icon": "panhub.png",
+    "author": "PanHub Contributors",
+    "level": 1,
+    "release": false,
+    "system_version": ">=3.1.0",
+    "history": {
+      "v0.1.0": "首个 MVP 版本：CloudProvider 抽象与 115 驱动、SQLite 资产库、STRM 全量/增量同步、生活事件监听、媒体库局部刷新、302 直链网关、MediaWarp 托管、Vue3 模块联邦前端"
+    }
+  }
+}

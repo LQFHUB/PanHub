@@ -1,0 +1,11 @@
+# PanHub 运行时依赖（Python >= 3.10）
+# 核心配置校验
+pydantic>=2.0
+# HTTP 客户端（直链探测、通知、MediaWarp 管理等）
+httpx>=0.25
+# 配置渲染（MediaWarp YAML）
+PyYAML>=6.0
+
+# 可选依赖：115 网盘官方/社区客户端封装
+# 未安装时 P115Provider 自动降级为内置轻量 HTTP 传输层，核心功能仍可运行与离线测试。
+p115client>=0.0.1

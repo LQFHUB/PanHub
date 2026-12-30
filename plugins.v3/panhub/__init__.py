@@ -1,0 +1,2650 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""PanHub 网盘影视中枢——MoviePilot v3 原生插件主入口。
+
+本模块提供 MoviePilot v3.1.x 原生插件类 :class:`PanHub`，负责：
+- 解析与持久化插件配置（:class:`PanHubConfig`）；
+- 初始化 SQLite 资产库、网盘驱动注册表、302 直链网关、MediaWarp 托管、
+  媒体库局部刷新、STRM 同步与生活事件监听服务；
+- 暴露全部前后端一致的 HTTP API 路由（管理接口 ``auth: bear``，
+  302 直链跳转 ``auth: none`` 并使用 HMAC 签名保护）；
+- 实现定时同步/签到服务、侧边栏导航、仪表板卡片与 ``/panhub`` 命令入口。
+"""
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+import logging
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+try:  # MoviePilot v3 稳定公开入口
+    from app.sdk.plugin import _PluginBase
+except Exception:  # pragma: no cover - 离线 / 单测环境的优雅降级
+    class _PluginBase:  # type: ignore[no-redef]
+        """离线与单元测试环境下的最小 ``_PluginBase`` 兼容基类。"""
+
+        plugin_name = ""
+        plugin_desc = ""
+        plugin_icon = ""
+        plugin_version = ""
+        plugin_author = ""
+        plugin_order = 0
+
+        def __init__(self) -> None:
+            """初始化内存态数据与配置容器。"""
+            self._offline_data: Dict[str, Any] = {}
+            self._offline_config: Dict[str, Any] = {}
+
+        def get_data_path(self, plugin_id: Optional[str] = None) -> Path:
+            """返回通用插件数据目录（基于当前工作目录，不含任何个人路径）。"""
+            name = plugin_id or self.__class__.__name__
+            return Path.cwd() / "data" / "plugins" / name
+
+        def get_data(self, key: Optional[str] = None, plugin_id: Optional[str] = None) -> Any:
+            """读取离线内存态插件数据。"""
+            if key is None:
+                return dict(self._offline_data)
+            return self._offline_data.get(key)
+
+        def save_data(self, key: str, value: Any, plugin_id: Optional[str] = None) -> None:
+            """写入离线内存态插件数据。"""
+            self._offline_data[str(key)] = value
+
+        def del_data(self, key: Optional[str] = None, plugin_id: Optional[str] = None) -> None:
+            """删除离线内存态插件数据。"""
+            if key is None:
+                self._offline_data.clear()
+            else:
+                self._offline_data.pop(str(key), None)
+
+        def update_config(self, config: Dict[str, Any]) -> bool:
+            """保存离线内存态插件配置。"""
+            self._offline_config = dict(config or {})
+            return True
+
+try:  # 相对导入（作为插件包加载）
+    from .core import (
+        AccountConfig,
+        AccountInfo,
+        AssetStore,
+        AuthConfig,
+        AuthCredential,
+        AuthSession,
+        CheckinResult,
+        CheckinScheduleConfig,
+        CloudProvider,
+        DirectLink,
+        GatewayConfig,
+        LifeEventConfig,
+        MediaRefreshConfig,
+        MediaWarpConfig,
+        PanHubConfig,
+        ProviderRegistry,
+        RetryConfig,
+        StrmMappingConfig,
+        SyncConfig,
+        mask_credential,
+        now_ts,
+    )
+    from .gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed
+    from .providers.p115 import (
+        P115Provider,
+        P115QRLoginManager,
+        mask_cookie,
+        validate_cookie,
+    )
+    from .services import LifeEventWatcher, MediaRefreshService, StrmSyncService
+except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.path
+    from core import (
+        AccountConfig,
+        AccountInfo,
+        AssetStore,
+        AuthConfig,
+        AuthCredential,
+        AuthSession,
+        CheckinResult,
+        CheckinScheduleConfig,
+        CloudProvider,
+        DirectLink,
+        GatewayConfig,
+        LifeEventConfig,
+        MediaRefreshConfig,
+        MediaWarpConfig,
+        PanHubConfig,
+        ProviderRegistry,
+        RetryConfig,
+        StrmMappingConfig,
+        SyncConfig,
+        mask_credential,
+        now_ts,
+    )
+    from gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed
+    from providers.p115 import (
+        P115Provider,
+        P115QRLoginManager,
+        mask_cookie,
+        validate_cookie,
+    )
+    from services import LifeEventWatcher, MediaRefreshService, StrmSyncService
+
+try:  # MoviePilot 宿主 FastAPI 响应类型（离线环境可为空）
+    from fastapi.responses import JSONResponse, RedirectResponse
+except Exception:  # pragma: no cover - 离线 / 无 FastAPI 依赖
+    JSONResponse = None  # type: ignore[assignment]
+    RedirectResponse = None  # type: ignore[assignment]
+
+try:  # 可选 APScheduler 依赖
+    from apscheduler.triggers.cron import CronTrigger as _CronTrigger
+except Exception:  # pragma: no cover - 无 APScheduler 时优雅降级
+    _CronTrigger = None  # type: ignore[assignment]
+
+_LOGGER = logging.getLogger("panhub")
+_DEFAULT_FULL_CRON = "0 4 * * *"
+_DEFAULT_INCREMENTAL_CRON = "*/30 * * * *"
+_DEFAULT_CHECKIN_CRON = "10 8 * * *"
+def _is_masked_secret(value: Any) -> bool:
+    """判断前端回传的敏感字段是否为脱敏占位符。
+
+    空值、``"***"``、``"******"`` 以及任何包含 ``"***"`` 的字符串（包括
+    历史部分脱敏格式如 ``abcd***wxyz``、``UID=***xxxx``）均视为“未修改”，
+    合并配置时必须保留原有真实凭据。
+    """
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return True
+    if text in {"***", "******"}:
+        return True
+    return "***" in text
+
+
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    """兼容字典与对象读取字段值。"""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        value = obj.get(name, default)
+    else:
+        value = getattr(obj, name, default)
+    return default if value is None else value
+
+
+def _set_field(obj: Any, name: str, value: Any) -> None:
+    """兼容字典与对象写入字段值。"""
+    if isinstance(obj, dict):
+        obj[name] = value
+    else:
+        setattr(obj, name, value)
+
+
+def _coerce_model(value: Any, model_cls: Any) -> Any:
+    """将字典或已有对象归一化为指定配置模型实例。"""
+    if value is None:
+        try:
+            return model_cls()
+        except Exception:
+            return value
+    if isinstance(value, model_cls):
+        return value
+    if isinstance(value, dict):
+        try:
+            return model_cls(**value)
+        except Exception:
+            try:
+                return model_cls.model_validate(value)
+            except Exception:
+                return value
+    return value
+
+
+def _serialize_dataclass(obj: Any) -> Dict[str, Any]:
+    """将 dataclass / 普通对象安全序列化为可 JSON 化的字典。"""
+    if obj is None:
+        return {}
+    if isinstance(obj, dict):
+        return dict(obj)
+    if dataclasses.is_dataclass(obj):
+        try:
+            return dataclasses.asdict(obj)
+        except Exception:
+            return {}
+    result: Dict[str, Any] = {}
+    for name in ("account_id", "provider", "name", "nickname", "vip", "space_used", "space_total", "uid"):
+        if hasattr(obj, name):
+            result[name] = getattr(obj, name)
+    return result
+
+
+class PanHub(_PluginBase):
+    """PanHub 网盘影视中枢插件（MoviePilot v3 原生实现）。"""
+
+    plugin_name = "PanHub 网盘影视中枢"
+    plugin_desc = (
+        "开源多网盘一体化插件：内置 115 网盘驱动，支持多账号管理、扫码/Cookie 登录、"
+        "自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管。"
+    )
+    plugin_icon = "panhub.png"
+    plugin_version = "0.1.0"
+    plugin_author = "PanHub Contributors"
+    plugin_order = 30
+
+    def __init__(self) -> None:
+        """初始化插件运行态容器（不启动任何后台服务）。"""
+        try:
+            super().__init__()
+        except Exception:
+            pass
+        self._config: PanHubConfig = PanHubConfig()
+        self._raw_config: Dict[str, Any] = {}
+        self._enabled: bool = False
+        self._initialized: bool = False
+        self._data_dir: Optional[str] = None
+        self._store: Optional[AssetStore] = None
+        self._registry: Optional[ProviderRegistry] = None
+        self.provider_registry: Optional[ProviderRegistry] = None
+        self._providers: Dict[Any, Any] = {}
+        self._sessions: Dict[Tuple[str, str], AuthSession] = {}
+        self._gateway: Optional[DirectLinkGateway] = None
+        self._mediawarp: Optional[MediaWarpManager] = None
+        self._media_refresh: Optional[MediaRefreshService] = None
+        self._strm_sync: Optional[StrmSyncService] = None
+        self._life_watcher: Optional[LifeEventWatcher] = None
+        self._qr_manager: Optional[P115QRLoginManager] = None
+        self._qr_context: Dict[str, Dict[str, Any]] = {}
+        self._account_meta: Dict[str, Dict[str, Any]] = {}
+        self._state_lock = threading.RLock()
+        self._sync_state_lock = threading.RLock()
+        self._persist_lock = threading.RLock()
+        self._sync_current: Optional[Dict[str, Any]] = None
+        self._sync_recent: List[Dict[str, Any]] = []
+        self._sync_cancel_event = threading.Event()
+        self._sync_worker: Optional[threading.Thread] = None
+        self._media_refresh_recent: List[Dict[str, Any]] = []
+        self._once_job_ids: List[str] = []
+        self._scheduler_job_ids = ["PanHub_FullSync", "PanHub_IncrementalSync", "PanHub_DailyCheckin"]
+
+    # ------------------------------------------------------------------
+    # 生命周期与配置
+    # ------------------------------------------------------------------
+    def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
+        """按宿主传入配置初始化插件全部服务与运行态资源。"""
+        try:
+            self.stop_service()
+        except Exception:
+            pass
+        with self._state_lock:
+            raw = dict(config) if isinstance(config, dict) else {}
+            self._raw_config = copy.deepcopy(raw)
+            self._config = self._parse_config(raw)
+            self._enabled = bool(_field(self._config, "enabled", True))
+
+            data_dir = self._resolve_data_dir()
+            self._data_dir = str(data_dir)
+            db_path = str(data_dir / "panhub.db")
+            try:
+                self._store = AssetStore(db_path)
+                self._store.ensure_initialized()
+            except Exception as exc:
+                _LOGGER.warning("PanHub 资产库初始化失败，降级为内存模式: %s", exc)
+                try:
+                    self._store = AssetStore(":memory:")
+                    self._store.ensure_initialized()
+                except Exception:
+                    self._store = None
+
+            self._registry = ProviderRegistry()
+            self.provider_registry = self._registry
+            try:
+                self._registry.register("p115", P115Provider, overwrite=True)
+            except Exception as exc:
+                _LOGGER.warning("PanHub 注册 115 驱动失败: %s", exc)
+            self._providers = {}
+            self._sessions = {}
+            self._account_meta = {}
+
+            gateway_cfg = _field(self._config, "gateway", None)
+            secret = str(_field(gateway_cfg, "sign_secret", "") or "")
+            if not secret and self._store is not None:
+                try:
+                    secret = str(self._store.get_kv("panhub", "gateway_sign_secret") or "")
+                except Exception:
+                    secret = ""
+            self._gateway = DirectLinkGateway(
+                gateway_cfg,
+                registry=self._registry,
+                providers=self._providers,
+                session_resolver=self._resolve_session,
+                account_validator=self._gateway_account_allowed,
+                sign_secret=secret or None,
+            )
+            try:
+                if not str(_field(gateway_cfg, "sign_secret", "") or ""):
+                    _set_field(gateway_cfg, "sign_secret", self._gateway.sign_secret)
+                if self._store is not None:
+                    self._store.set_kv("panhub", "gateway_sign_secret", self._gateway.sign_secret)
+            except Exception:
+                pass
+
+            self._media_refresh = MediaRefreshService(_field(self._config, "media_refresh", None))
+            self._mediawarp = MediaWarpManager(_field(self._config, "mediawarp", None))
+            self._strm_sync = StrmSyncService(
+                self._config,
+                store=self._store,
+                registry=self._registry,
+                gateway=self._gateway,
+                media_refresh=self._media_refresh,
+                providers=self._providers,
+                session_resolver=self._resolve_session,
+            )
+            self._qr_manager = P115QRLoginManager(client=None)
+            self._qr_context = {}
+
+            for account in list(_field(self._config, "accounts", []) or []):
+                try:
+                    self._ensure_session(account)
+                except Exception:
+                    continue
+
+            self._life_watcher = LifeEventWatcher(
+                _field(self._config, "life_events", None),
+                strm_sync=self._strm_sync,
+                accounts=list(_field(self._config, "accounts", []) or []),
+                registry=self._registry,
+                store=self._store,
+                providers=self._providers,
+                session_resolver=self._resolve_session,
+            )
+            self._initialized = True
+
+            if self._enabled and bool(_field(_field(self._config, "life_events", None), "enabled", True)):
+                try:
+                    self._life_watcher.start()
+                except Exception as exc:
+                    _LOGGER.warning("PanHub 生活事件监听启动失败: %s", exc)
+            if self._enabled and bool(_field(_field(self._config, "mediawarp", None), "enabled", False)):
+                try:
+                    self._mediawarp.start()
+                except Exception as exc:
+                    _LOGGER.warning("PanHub MediaWarp 托管启动失败: %s", exc)
+
+    def get_state(self) -> bool:
+        """返回插件当前启用状态。"""
+        return bool(self._enabled)
+
+    def stop_service(self) -> None:
+        """优雅停止全部后台任务、释放驱动与数据库连接并移除定时任务。"""
+        try:
+            self._sync_cancel_event.set()
+        except Exception:
+            pass
+        watcher = getattr(self, "_life_watcher", None)
+        if watcher is not None:
+            try:
+                watcher.stop()
+            except Exception:
+                pass
+        refresh = getattr(self, "_media_refresh", None)
+        if refresh is not None:
+            try:
+                refresh.stop(timeout=1.0)
+            except Exception:
+                pass
+        mediawarp = getattr(self, "_mediawarp", None)
+        if mediawarp is not None:
+            try:
+                mediawarp.stop()
+            except Exception:
+                pass
+        qr_manager = getattr(self, "_qr_manager", None)
+        if qr_manager is not None:
+            try:
+                qr_manager.clear()
+            except Exception:
+                pass
+        registry = getattr(self, "_registry", None)
+        if registry is not None:
+            try:
+                registry.close_all()
+            except Exception:
+                pass
+        store = getattr(self, "_store", None)
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+        self._cleanup_scheduler_jobs()
+        self._life_watcher = None
+        self._media_refresh = None
+        self._mediawarp = None
+        self._gateway = None
+        self._strm_sync = None
+        self._registry = None
+        self.provider_registry = None
+        self._store = None
+        self._sessions = {}
+        self._providers = {}
+        self._initialized = False
+
+    def _cleanup_scheduler_jobs(self) -> None:
+        """尽力移除宿主调度器中的 PanHub 定时与一次性任务（失败不影响卸载）。"""
+        for job_id in list(self._once_job_ids):
+            try:
+                from app.sdk import scheduler as sdk_scheduler  # type: ignore
+
+                remover = getattr(sdk_scheduler, "remove_plugin_once_job", None)
+                if callable(remover):
+                    remover(job_id)
+            except Exception:
+                pass
+        self._once_job_ids = []
+        try:
+            from app.core.scheduler import scheduler as host_scheduler  # type: ignore
+
+            for job_id in list(self._scheduler_job_ids):
+                try:
+                    if hasattr(host_scheduler, "get_job") and host_scheduler.get_job(job_id) is None:
+                        continue
+                    if hasattr(host_scheduler, "remove_job"):
+                        host_scheduler.remove_job(job_id)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    def _parse_config(self, raw: Dict[str, Any]) -> PanHubConfig:
+        """解析配置字典并确保所有嵌套模型均被正确构造。"""
+        try:
+            if hasattr(PanHubConfig, "model_validate"):
+                cfg = PanHubConfig.model_validate(raw or {})
+            else:
+                cfg = PanHubConfig(**(raw or {}))
+        except Exception as exc:
+            _LOGGER.warning("PanHub 配置解析失败，已回退默认配置: %s", exc)
+            try:
+                cfg = PanHubConfig()
+            except Exception:
+                cfg = PanHubConfig()  # type: ignore[call-arg]
+
+        accounts: List[Any] = []
+        for item in list(_field(cfg, "accounts", []) or []):
+            account = _coerce_model(item, AccountConfig)
+            if isinstance(account, dict) or hasattr(account, "auth"):
+                _set_field(account, "auth", _coerce_model(_field(account, "auth", None), AuthConfig))
+                _set_field(account, "checkin", _coerce_model(_field(account, "checkin", None), CheckinScheduleConfig))
+            accounts.append(account)
+        _set_field(cfg, "accounts", accounts)
+
+        mappings: List[Any] = []
+        for item in list(_field(cfg, "strm_mappings", []) or []):
+            mappings.append(_coerce_model(item, StrmMappingConfig))
+        _set_field(cfg, "strm_mappings", mappings)
+
+        sync_cfg = _coerce_model(_field(cfg, "sync", None), SyncConfig)
+        if isinstance(sync_cfg, dict) or hasattr(sync_cfg, "retry"):
+            _set_field(sync_cfg, "retry", _coerce_model(_field(sync_cfg, "retry", None), RetryConfig))
+        _set_field(cfg, "sync", sync_cfg)
+        _set_field(cfg, "life_events", _coerce_model(_field(cfg, "life_events", None), LifeEventConfig))
+        _set_field(cfg, "gateway", _coerce_model(_field(cfg, "gateway", None), GatewayConfig))
+        _set_field(cfg, "mediawarp", _coerce_model(_field(cfg, "mediawarp", None), MediaWarpConfig))
+        _set_field(cfg, "media_refresh", _coerce_model(_field(cfg, "media_refresh", None), MediaRefreshConfig))
+        return cfg
+
+    def _resolve_data_dir(self) -> Path:
+        """确定插件数据目录：环境变量 > 宿主 get_data_path() > 本地通用回退目录。"""
+        override = str(os.environ.get("PANHUB_DATA_DIR", "") or "").strip()
+        if override:
+            return Path(override).expanduser()
+        raw: Any = None
+        getter = getattr(self, "get_data_path", None)
+        if callable(getter):
+            try:
+                raw = getter()
+            except Exception:
+                raw = None
+        if raw:
+            return Path(str(raw)).expanduser()
+        return Path.cwd() / "data" / "plugins" / self.__class__.__name__
+
+    def _default_config_dict(self) -> Dict[str, Any]:
+        """返回 Vue 联邦配置页使用的默认配置字典（不含任何敏感值）。"""
+        try:
+            data = PanHubConfig().model_dump()
+        except Exception:
+            data = {}
+        data = copy.deepcopy(data or {})
+        data.setdefault("enabled", True)
+        data.setdefault("accounts", [])
+        data.setdefault("strm_mappings", [])
+        data.setdefault("sync", {})
+        data["sync"].setdefault("cron", _DEFAULT_FULL_CRON)
+        if not str(data["sync"].get("incremental_cron") or "").strip():
+            data["sync"]["incremental_cron"] = _DEFAULT_INCREMENTAL_CRON
+        data.setdefault("gateway", {})
+        data["gateway"].setdefault("sign_enabled", True)
+        data.setdefault("media_refresh", {})
+        data["media_refresh"].setdefault("path_prefix_map", "")
+        return data
+
+    def _dump_config(self) -> Dict[str, Any]:
+        """导出包含敏感值的完整配置（合并前端扩展字段以便持久化）。"""
+        try:
+            data = self._config.model_dump()
+        except Exception:
+            data = self._default_config_dict()
+        data = copy.deepcopy(data or {})
+
+        def merge_extra(target: Dict[str, Any], source: Dict[str, Any]) -> None:
+            """递归补齐模型未声明但前端使用的扩展字段。"""
+            for key, value in (source or {}).items():
+                if key not in target:
+                    target[key] = copy.deepcopy(value)
+                elif isinstance(target.get(key), dict) and isinstance(value, dict):
+                    merge_extra(target[key], value)
+
+        merge_extra(data, self._raw_config or {})
+        return data
+
+    def _public_config(self) -> Dict[str, Any]:
+        """返回严格脱敏后的配置字典，供配置读取 API 使用。"""
+        try:
+            return self._config.public_dict()
+        except Exception:
+            data = self._dump_config()
+            data["accounts"] = [self._account_to_public(a) for a in list(_field(self._config, "accounts", []) or [])]
+            return data
+
+    def _merge_incoming_config(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """合并前端保存配置，保留未重新填写的已有敏感凭据。"""
+        data = copy.deepcopy(payload or {})
+        existing_accounts = {
+            str(_field(acc, "id", "")): acc
+            for acc in list(_field(self._config, "accounts", []) or [])
+            if str(_field(acc, "id", ""))
+        }
+        for account in list(data.get("accounts") or []):
+            if not isinstance(account, dict):
+                continue
+            account_id = str(account.get("id") or "")
+            old = existing_accounts.get(account_id)
+            if old is None:
+                continue
+            old_auth = _field(old, "auth", None)
+            old_cookie = str(_field(old_auth, "cookie", "") or "")
+            old_ua = str(_field(old_auth, "user_agent", "") or "")
+            auth = account.get("auth")
+            if not isinstance(auth, dict):
+                auth = {}
+                account["auth"] = auth
+            cookie_value = str(auth.get("cookie") or "")
+            if _is_masked_secret(cookie_value) and old_cookie:
+                auth["cookie"] = old_cookie
+            if not str(auth.get("user_agent") or "") and old_ua:
+                auth["user_agent"] = old_ua
+
+        old_gateway = _field(self._config, "gateway", None)
+        old_secret = str(_field(old_gateway, "sign_secret", "") or "")
+        gateway = data.get("gateway")
+        if isinstance(gateway, dict):
+            if _is_masked_secret(gateway.get("sign_secret")) and old_secret:
+                gateway["sign_secret"] = old_secret
+        elif old_secret:
+            data["gateway"] = {"sign_secret": old_secret}
+
+        old_refresh = _field(self._config, "media_refresh", None)
+        old_api_key = str(_field(old_refresh, "api_key", "") or "")
+        refresh = data.get("media_refresh")
+        if isinstance(refresh, dict):
+            if _is_masked_secret(refresh.get("api_key")) and old_api_key:
+                refresh["api_key"] = old_api_key
+        elif old_api_key:
+            data["media_refresh"] = {"api_key": old_api_key}
+        return data
+
+    def _persist_config(self) -> None:
+        """将当前完整配置写回宿主配置存储（无宿主能力时写入兼容基类内存态）。"""
+        with self._persist_lock:
+            data = self._dump_config()
+            updater = getattr(self, "update_config", None)
+            if callable(updater):
+                try:
+                    result = updater(data)
+                    if result is not False:
+                        return
+                except TypeError:
+                    try:
+                        updater(config=data)
+                        return
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            try:
+                self.save_data("config", data)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # 账号、驱动与会话运行时
+    # ------------------------------------------------------------------
+    def _find_account(self, account_id: str) -> Any:
+        """按账号 ID 查找账号配置对象。"""
+        target = str(account_id or "")
+        if not target:
+            return None
+        for account in list(_field(self._config, "accounts", []) or []):
+            if str(_field(account, "id", "")) == target:
+                return account
+        return None
+
+    def _get_provider(self, provider_id: str, account_id: str, account: Any = None) -> Any:
+        """解析或创建账号级网盘驱动运行时实例。"""
+        registry = getattr(self, "_registry", None)
+        if registry is None:
+            return None
+        kwargs: Dict[str, Any] = {}
+        if account is not None:
+            auth = _field(account, "auth", None)
+            cookie = str(_field(auth, "cookie", "") or "")
+            user_agent = str(_field(auth, "user_agent", "") or "")
+            if cookie:
+                kwargs["cookie"] = cookie
+            if user_agent:
+                kwargs["user_agent"] = user_agent
+            if self._store is not None:
+                kwargs["store"] = self._store
+        try:
+            return registry.get_instance(str(provider_id or "p115"), str(account_id), **kwargs)
+        except Exception as exc:
+            _LOGGER.debug("PanHub 获取驱动实例失败: %s", exc)
+            return None
+
+    def _rebuild_provider(self, account: Any) -> Any:
+        """重建指定账号的驱动运行时实例与会话缓存。"""
+        account_id = str(_field(account, "id", "") or "")
+        provider_id = str(_field(account, "provider", "p115") or "p115")
+        registry = getattr(self, "_registry", None)
+        if registry is not None and account_id:
+            try:
+                registry.pop_instance(provider_id, account_id)
+            except Exception:
+                pass
+        self._sessions.pop((provider_id, account_id), None)
+        return self._ensure_session(account)
+
+    def _ensure_session(self, account: Any) -> Optional[AuthSession]:
+        """为账号构建并缓存认证会话，同时登记到 302 直链网关。"""
+        account_id = str(_field(account, "id", "") or "")
+        provider_id = str(_field(account, "provider", "p115") or "p115")
+        if not account_id:
+            return None
+        auth = _field(account, "auth", None)
+        cookie = str(_field(auth, "cookie", "") or "")
+        user_agent = str(_field(auth, "user_agent", "") or "")
+        provider = self._get_provider(provider_id, account_id, account)
+        credential = AuthCredential(
+            provider=provider_id,
+            account_id=account_id,
+            cookie=cookie or None,
+            extra={"user_agent": user_agent} if user_agent else {},
+        )
+        session: Optional[AuthSession] = None
+        validator = getattr(provider, "validate_auth", None)
+        if callable(validator):
+            try:
+                session = validator(credential)
+            except Exception:
+                session = None
+        if session is None:
+            session = AuthSession(
+                provider=provider_id,
+                account_id=account_id,
+                authenticated=bool(cookie),
+                credential=credential if cookie else None,
+            )
+        self._sessions[(provider_id, account_id)] = session
+        gateway = getattr(self, "_gateway", None)
+        if gateway is not None:
+            try:
+                gateway.register_session(provider_id, account_id, session)
+            except Exception:
+                pass
+        return session
+
+    def _gateway_account_allowed(self, provider_id: str, account_id: str) -> bool:
+        """校验账号存在于当前配置且已启用，供 302 网关拒绝未知/已删除账号。"""
+        account = self._find_account(str(account_id or ""))
+        if account is None:
+            return False
+        if not bool(_field(account, "enabled", True)):
+            return False
+        account_provider = str(_field(account, "provider", "p115") or "p115")
+        return account_provider == str(provider_id or "p115")
+
+    def _resolve_session(self, provider_id: str, account_id: str) -> Optional[AuthSession]:
+        """供网关与后台服务解析账号会话的回调函数（未知/禁用账号返回 None）。"""
+        key = (str(provider_id or "p115"), str(account_id or ""))
+        account = self._find_account(key[1])
+        if account is None or not bool(_field(account, "enabled", True)):
+            self._sessions.pop(key, None)
+            return None
+        account_provider = str(_field(account, "provider", "p115") or "p115")
+        if account_provider != key[0]:
+            return None
+        if key in self._sessions:
+            return self._sessions[key]
+        return self._ensure_session(account)
+
+    def _provider_supports(self, provider_id: str, capability: str) -> bool:
+        """通过 ProviderRegistry 能力声明检查驱动是否支持指定能力。"""
+        target = str(provider_id or "").strip()
+        if not target:
+            return False
+        registry = getattr(self, "_registry", None)
+        if registry is not None:
+            getter = getattr(registry, "get_capabilities", None)
+            if callable(getter):
+                try:
+                    caps = getter(target)
+                except Exception:
+                    caps = None
+                if isinstance(caps, dict) and capability in caps:
+                    return bool(caps.get(capability))
+            getter = getattr(registry, "get", None)
+            if callable(getter):
+                try:
+                    cls = getter(target)
+                except Exception:
+                    cls = None
+                caps_attr = getattr(cls, "capabilities", None) if cls is not None else None
+                if callable(caps_attr):
+                    try:
+                        caps_obj = caps_attr()
+                        value = getattr(caps_obj, capability, None)
+                        if value is not None:
+                            return bool(value)
+                    except Exception:
+                        pass
+                if cls is not None and capability in ("checkin", "list_dir"):
+                    # 已注册但无法读取能力声明时按已注册驱动处理
+                    return True
+        return target == "p115" and capability in ("checkin", "list_dir")
+
+    def _get_provider_status(self, account: Any) -> Tuple[Any, Optional[AuthSession]]:
+        """同时返回账号驱动实例与认证会话。"""
+        account_id = str(_field(account, "id", "") or "")
+        provider_id = str(_field(account, "provider", "p115") or "p115")
+        provider = self._get_provider(provider_id, account_id, account)
+        session = self._sessions.get((provider_id, account_id)) or self._ensure_session(account)
+        return provider, session
+
+    def _account_meta_load(self, account_id: str) -> Dict[str, Any]:
+        """读取账号运行态元信息（认证状态、空间信息、最近签到等）。"""
+        target = str(account_id or "")
+        cached = self._account_meta.get(target)
+        if isinstance(cached, dict):
+            return dict(cached)
+        data: Dict[str, Any] = {}
+        if self._store is not None:
+            try:
+                stored = self._store.get_kv("panhub_account", target)
+                if isinstance(stored, dict):
+                    data = dict(stored)
+            except Exception:
+                data = {}
+        if data:
+            self._account_meta[target] = dict(data)
+        return data
+
+    def _account_meta_save(self, account_id: str, **fields: Any) -> Dict[str, Any]:
+        """合并并持久化账号运行态元信息。"""
+        target = str(account_id or "")
+        data = self._account_meta_load(target)
+        data.update(fields)
+        data["updated_at"] = int(time.time())
+        self._account_meta[target] = dict(data)
+        if self._store is not None:
+            try:
+                self._store.set_kv("panhub_account", target, data)
+            except Exception:
+                pass
+        return data
+
+    def _account_to_public(self, account: Any) -> Dict[str, Any]:
+        """将账号配置与运行态信息转换为严格脱敏的公开字典。"""
+        account_id = str(_field(account, "id", "") or "")
+        provider_id = str(_field(account, "provider", "p115") or "p115")
+        auth = _field(account, "auth", None)
+        cookie = str(_field(auth, "cookie", "") or "")
+        user_agent = str(_field(auth, "user_agent", "") or "")
+        meta = self._account_meta_load(account_id)
+        auth_status = str(meta.get("auth_status") or "")
+        auth_error = str(meta.get("auth_error") or "") or None
+        if not auth_status:
+            if not cookie:
+                auth_status = "unknown"
+            else:
+                ok, _fields_map, _error = validate_cookie(cookie)
+                auth_status = "valid" if ok else "error"
+                if not ok:
+                    auth_error = _error or None
+        info_raw = meta.get("info") if isinstance(meta.get("info"), dict) else {}
+        info = {
+            "nickname": str(info_raw.get("nickname") or ""),
+            "vip": bool(info_raw.get("vip", False)),
+            "space_used": info_raw.get("space_used"),
+            "space_total": info_raw.get("space_total"),
+            "uid": info_raw.get("uid"),
+        }
+        checkin = _field(account, "checkin", None)
+        return {
+            "id": account_id,
+            "provider": provider_id,
+            "name": str(_field(account, "name", "") or ""),
+            "enabled": bool(_field(account, "enabled", True)),
+            "auth": {
+                "type": "cookie",
+                "configured": bool(cookie),
+                "cookie_masked": mask_cookie(cookie) if cookie else "",
+                "has_user_agent": bool(user_agent),
+            },
+            "auth_status": auth_status,
+            "auth_error": auth_error,
+            "last_check_at": meta.get("last_check_at"),
+            "info": info,
+            "checkin": {
+                "enabled": bool(_field(checkin, "enabled", True)),
+                "cron": str(_field(checkin, "cron", _DEFAULT_CHECKIN_CRON) or _DEFAULT_CHECKIN_CRON),
+            },
+            "last_checkin": meta.get("last_checkin"),
+        }
+
+    @staticmethod
+    def _run_with_timeout(func: Any, *args: Any, timeout: float = 3.0, **kwargs: Any) -> Tuple[bool, Any]:
+        """在线程中执行可能阻塞的外部调用，超时或异常时返回失败结果。"""
+        holder: Dict[str, Any] = {}
+
+        def runner() -> None:
+            """后台线程执行体：捕获返回值与异常。"""
+            try:
+                holder["result"] = func(*args, **kwargs)
+            except Exception as exc:
+                holder["error"] = exc
+
+        thread = threading.Thread(target=runner, name="panhub-ext-call", daemon=True)
+        thread.start()
+        thread.join(timeout=max(0.1, float(timeout)))
+        if thread.is_alive():
+            return False, "外部请求超时"
+        if "error" in holder:
+            error = holder["error"]
+            return False, f"{type(error).__name__}: {error}"
+        return True, holder.get("result")
+
+    @staticmethod
+    def _ok(data: Any = None, msg: str = "ok") -> Dict[str, Any]:
+        """构造统一成功响应（``code=0``）。"""
+        return {"code": 0, "msg": str(msg), "data": {} if data is None else data}
+
+    @staticmethod
+    def _err(msg: str, code: int = 1, data: Any = None) -> Dict[str, Any]:
+        """构造统一失败响应（``code != 0``）。"""
+        return {"code": int(code), "msg": str(msg), "data": data}
+
+    @staticmethod
+    def _json_response(payload: Dict[str, Any], status_code: int = 200) -> Any:
+        """在 FastAPI 可用时返回 JSONResponse，否则直接返回字典。"""
+        if JSONResponse is not None:
+            try:
+                return JSONResponse(status_code=int(status_code), content=payload)
+            except Exception:
+                return payload
+        return payload
+
+    # ------------------------------------------------------------------
+    # 概览与账号管理 API
+    # ------------------------------------------------------------------
+    def api_overview(self) -> Dict[str, Any]:
+        """获取仪表板与详情页聚合状态。"""
+        accounts = list(_field(self._config, "accounts", []) or [])
+        public_accounts = [self._account_to_public(acc) for acc in accounts]
+        valid_count = sum(1 for item in public_accounts if item.get("auth_status") == "valid")
+        stats = self._asset_stats_data()
+        mediawarp_status = self._mediawarp_status_data()
+        gateway_status = self._gateway_status_data()
+        life_status = self._life_events_status_data()
+        refresh_status = self._media_refresh_status_data()
+        sync_status = self._sync_status_data()
+        return self._ok(
+            {
+                "enabled": bool(self._enabled),
+                "initialized": bool(self._initialized),
+                "version": self.plugin_version,
+                "accounts_total": len(accounts),
+                "account_count": len(accounts),
+                "accounts_valid": valid_count,
+                "assets": {
+                    "total_files": stats.get("total_files", 0),
+                    "strm_generated": stats.get("strm_generated", 0),
+                    "missing": (stats.get("by_status") or {}).get("missing", 0),
+                    "total_size": stats.get("total_size", 0),
+                },
+                "last_sync": sync_status.get("current"),
+                "sync": sync_status,
+                "life_events": life_status,
+                "gateway": gateway_status,
+                "mediawarp": mediawarp_status,
+                "media_refresh": refresh_status,
+            }
+        )
+
+    def api_list_accounts(self) -> Dict[str, Any]:
+        """获取多网盘账号列表（Cookie 等凭据严格脱敏）。"""
+        accounts = [
+            self._account_to_public(acc)
+            for acc in list(_field(self._config, "accounts", []) or [])
+        ]
+        return self._ok({"accounts": accounts, "total": len(accounts)})
+
+    def api_import_cookie(self, account_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """导入或更新指定账号的 Cookie 并完成本地校验。"""
+        request = payload if isinstance(payload, dict) else {}
+        account = self._find_account(account_id)
+        if account is None:
+            return self._err("未找到指定账号", 4404, {"account_id": str(account_id), "valid": False})
+        cookie = str(request.get("cookie") or "").strip()
+        if not cookie:
+            return self._err("Cookie 不能为空", 400, {"account_id": str(account_id), "valid": False})
+        validate = bool(request.get("validate", True))
+        ok, _fields_map, error = validate_cookie(cookie)
+        if validate and not ok:
+            self._account_meta_save(str(account_id), auth_status="error", auth_error=error or "Cookie 校验失败")
+            return self._err(
+                f"Cookie 校验失败: {error or '缺少必要字段'}",
+                4001,
+                {"account_id": str(account_id), "valid": False, "message": f"Cookie 校验失败: {error or '缺少必要字段'}"},
+            )
+        auth = _field(account, "auth", None)
+        if auth is None:
+            auth = AuthConfig()
+            _set_field(account, "auth", auth)
+        _set_field(auth, "type", "cookie")
+        _set_field(auth, "cookie", cookie)
+        user_agent = str(request.get("user_agent") or "").strip()
+        if user_agent:
+            _set_field(auth, "user_agent", user_agent)
+        meta = self._account_meta_save(
+            str(account_id),
+            auth_status="valid" if ok else "unknown",
+            auth_error=None,
+            last_check_at=int(time.time()),
+        )
+        self._rebuild_provider(account)
+        self._persist_config()
+        message = "Cookie 校验成功" if ok else "Cookie 已保存"
+        return self._ok(
+            {
+                "account_id": str(account_id),
+                "valid": bool(ok),
+                "auth_status": meta.get("auth_status"),
+                "info": meta.get("info") or {},
+                "message": message,
+            },
+            msg=message,
+        )
+
+    def api_refresh_account(self, account_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """刷新指定账号的认证状态、昵称、VIP 与空间配额信息。"""
+        account = self._find_account(account_id)
+        if account is None:
+            return self._err("未找到指定账号", 4404, {"account_id": str(account_id), "valid": False})
+        auth = _field(account, "auth", None)
+        cookie = str(_field(auth, "cookie", "") or "")
+        if not cookie:
+            self._account_meta_save(str(account_id), auth_status="unknown", auth_error="未配置 Cookie")
+            return self._err("账号尚未配置 Cookie", 4001, {"account_id": str(account_id), "valid": False})
+        ok, _fields_map, error = validate_cookie(cookie)
+        if not ok:
+            self._account_meta_save(str(account_id), auth_status="error", auth_error=error or "Cookie 无效")
+            return self._err(f"Cookie 校验失败: {error}", 4001, {"account_id": str(account_id), "valid": False})
+        provider, session = self._get_provider_status(account)
+        info_data: Dict[str, Any] = {}
+        warning = ""
+        if provider is not None and session is not None and session.authenticated:
+            success, result = self._run_with_timeout(provider.get_account_info, session, timeout=2.5)
+            if success and result is not None:
+                info_data = self._serialize_account_info(result, session)
+            else:
+                warning = str(result) if result is not None else "账号信息刷新失败"
+        meta = self._account_meta_save(
+            str(account_id),
+            auth_status="valid",
+            auth_error=None,
+            last_check_at=int(time.time()),
+            info=info_data or (self._account_meta_load(str(account_id)).get("info") or {}),
+        )
+        message = "账号信息已刷新" if not warning else f"Cookie 校验通过，账号信息刷新失败: {warning}"
+        return self._ok(
+            {
+                "account_id": str(account_id),
+                "valid": True,
+                "auth_status": meta.get("auth_status"),
+                "info": meta.get("info") or {},
+                "last_check_at": meta.get("last_check_at"),
+                "message": message,
+            },
+            msg=message,
+        )
+
+    def api_delete_account(self, account_id: str) -> Dict[str, Any]:
+        """移除指定账号配置（仅清理本地配置与缓存，绝不删除网盘远端文件）。"""
+        target = str(account_id or "")
+        accounts = list(_field(self._config, "accounts", []) or [])
+        remain = [acc for acc in accounts if str(_field(acc, "id", "")) != target]
+        if len(remain) == len(accounts):
+            return self._err("未找到指定账号", 4404, {"account_id": target, "deleted": False})
+        _set_field(self._config, "accounts", remain)
+        registry = getattr(self, "_registry", None)
+        if registry is not None:
+            try:
+                registry.pop_instance("p115", target)
+            except Exception:
+                pass
+        self._sessions = {k: v for k, v in self._sessions.items() if k[1] != target}
+        self._account_meta.pop(target, None)
+        self._persist_config()
+        message = "账号已移除（未删除任何网盘远端文件）"
+        return self._ok({"account_id": target, "deleted": True, "message": message}, msg=message)
+
+    @staticmethod
+    def _serialize_account_info(info: Any, session: Optional[AuthSession] = None) -> Dict[str, Any]:
+        """将账号信息对象序列化为公开字典。"""
+        if info is None:
+            return {}
+        if isinstance(info, dict):
+            raw = dict(info)
+        else:
+            raw = {
+                "nickname": getattr(info, "nickname", None),
+                "vip": bool(getattr(info, "vip", False)),
+                "space_used": getattr(info, "space_used", None),
+                "space_total": getattr(info, "space_total", None),
+                "uid": getattr(info, "uid", None),
+            }
+        uid = raw.get("uid") or (getattr(session, "user_id", None) if session is not None else None)
+        return {
+            "nickname": str(raw.get("nickname") or raw.get("name") or ""),
+            "vip": bool(raw.get("vip", False)),
+            "space_used": raw.get("space_used"),
+            "space_total": raw.get("space_total"),
+            "uid": uid,
+        }
+
+    # ------------------------------------------------------------------
+    # 115 扫码登录 API
+    # ------------------------------------------------------------------
+    def api_generate_qr(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """生成 115 扫码登录二维码会话。"""
+        request = payload if isinstance(payload, dict) else {}
+        account_id = str(request.get("account_id") or "").strip()
+        existing = self._find_account(account_id) if account_id else None
+        if not account_id:
+            account_id = str(uuid.uuid4())
+        name = str(request.get("name") or _field(existing, "name", "") or "115 网盘账号").strip()
+        if self._qr_manager is None:
+            self._qr_manager = P115QRLoginManager(client=None)
+        try:
+            session = self._qr_manager.generate_qr(account_id=account_id)
+        except Exception as exc:
+            return self._err(f"生成二维码失败: {type(exc).__name__}: {exc}", 5001)
+        self._qr_context[session.session_id] = {"account_id": account_id, "name": name}
+        data = {
+            "session_id": session.session_id,
+            "provider": session.provider,
+            "status": session.status,
+            "qr_content": session.qr_content,
+            "qr_image_base64": session.qr_image_base64 or "",
+            "expires_at": int(session.expires_at or 0),
+            "account_id": account_id,
+            "name": name,
+        }
+        if session.message:
+            data["message"] = session.message
+        return self._ok(data)
+
+    def api_poll_qr(self, session_id: str) -> Dict[str, Any]:
+        """轮询 115 扫码会话状态；确认登录后自动保存脱敏凭据到账号配置。"""
+        target = str(session_id or "")
+        if self._qr_manager is None:
+            return self._ok(
+                {"session_id": target, "provider": "p115", "status": "failed", "message": "扫码管理器未初始化"}
+            )
+        context = self._qr_context.get(target, {})
+        account_id = str(context.get("account_id") or "")
+        try:
+            session = self._qr_manager.poll_qr(target, account_id=account_id)
+        except Exception as exc:
+            return self._err(f"轮询扫码状态失败: {type(exc).__name__}: {exc}", 5002)
+        data: Dict[str, Any] = {
+            "session_id": session.session_id,
+            "provider": session.provider,
+            "status": session.status,
+            "message": session.message or "",
+        }
+        if session.status == "confirmed" and session.credential is not None:
+            cookie = str(session.credential.cookie or "")
+            if cookie:
+                saved_id = self._bind_qr_credential(account_id, context.get("name") or "115 网盘账号", cookie)
+                data["account_id"] = saved_id
+                data["message"] = session.message or "登录成功"
+        elif account_id:
+            data["account_id"] = account_id
+        return self._ok(data)
+
+    def _bind_qr_credential(self, account_id: str, name: str, cookie: str) -> str:
+        """将扫码确认后的凭据写入账号配置并刷新运行时缓存。"""
+        target_id = str(account_id or "").strip() or str(uuid.uuid4())
+        account = self._find_account(target_id)
+        if account is None:
+            account = AccountConfig(
+                id=target_id,
+                provider="p115",
+                name=(name or "115 网盘账号")[:64],
+                enabled=True,
+                auth=AuthConfig(type="cookie", cookie=cookie, user_agent=""),
+                checkin=CheckinScheduleConfig(enabled=True, cron=_DEFAULT_CHECKIN_CRON),
+            )
+            accounts = list(_field(self._config, "accounts", []) or [])
+            accounts.append(account)
+            _set_field(self._config, "accounts", accounts)
+        else:
+            auth = _field(account, "auth", None)
+            if auth is None:
+                auth = AuthConfig(type="cookie", cookie=cookie, user_agent="")
+                _set_field(account, "auth", auth)
+            else:
+                _set_field(auth, "cookie", cookie)
+        self._account_meta_save(target_id, auth_status="valid", auth_error=None, last_check_at=int(time.time()))
+        self._rebuild_provider(account)
+        self._persist_config()
+        return target_id
+
+    def api_cancel_qr(self, session_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """取消指定的 115 扫码登录会话。"""
+        target = str(session_id or "")
+        if self._qr_manager is None:
+            return self._ok({"session_id": target, "status": "canceled", "message": "会话不存在"})
+        try:
+            session = self._qr_manager.cancel(target, message="用户已取消") if self._qr_manager.get_session(target) else None
+        except Exception:
+            session = None
+        status = session.status if session is not None else "canceled"
+        message = (session.message if session is not None else "用户已取消") or "用户已取消"
+        self._qr_context.pop(target, None)
+        return self._ok({"session_id": target, "status": status, "message": message})
+
+    # ------------------------------------------------------------------
+    # 签到 API
+    # ------------------------------------------------------------------
+    def _run_checkin_accounts(self, account_id: Optional[str] = None) -> Dict[str, Any]:
+        """对指定账号或全部启用账号执行签到并返回结构化结果。"""
+        accounts = list(_field(self._config, "accounts", []) or [])
+        targets: List[Any] = []
+        if account_id:
+            account = self._find_account(str(account_id))
+            if account is None:
+                return self._err("未找到指定账号", 4404, {"results": []})
+            targets = [account]
+        else:
+            targets = [
+                acc
+                for acc in accounts
+                if bool(_field(acc, "enabled", True))
+                and self._provider_supports(str(_field(acc, "provider", "p115") or "p115"), "checkin")
+            ]
+        results: List[Dict[str, Any]] = []
+        for account in targets:
+            acc_id = str(_field(account, "id", "") or "")
+            provider, session = self._get_provider_status(account)
+            if provider is None or session is None or not session.authenticated:
+                result_dict = {
+                    "account_id": acc_id,
+                    "success": False,
+                    "reward": None,
+                    "points_delta": None,
+                    "message": "会话未认证或未配置有效 Cookie",
+                    "checked_at": int(time.time()),
+                }
+                results.append(result_dict)
+                continue
+            success, result = self._run_with_timeout(provider.checkin, session, timeout=3.0)
+            if success and result is not None:
+                result_dict = _serialize_dataclass(result)
+            else:
+                result_dict = {
+                    "account_id": acc_id,
+                    "success": False,
+                    "reward": None,
+                    "points_delta": None,
+                    "message": f"签到失败: {result}",
+                    "checked_at": int(time.time()),
+                }
+            result_dict.setdefault("account_id", acc_id)
+            result_dict["account_id"] = acc_id
+            result_dict.setdefault("success", False)
+            result_dict.setdefault("checked_at", int(time.time()))
+            results.append(result_dict)
+            self._account_meta_save(acc_id, last_checkin=result_dict)
+        success_count = sum(1 for item in results if item.get("success"))
+        message = "签到任务执行完成" if results else "没有可签到的账号"
+        return self._ok(
+            {"results": results, "total": len(results), "success_count": success_count, "message": message},
+            msg=message,
+        )
+
+    def api_checkin(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """手动触发 115 签到（可指定账号，缺省签到全部启用账号）。"""
+        request = payload if isinstance(payload, dict) else {}
+        account_id = request.get("account_id")
+        return self._run_checkin_accounts(str(account_id) if account_id else None)
+
+    def api_checkin_history(self, limit: int = 20) -> Dict[str, Any]:
+        """查询最近的签到历史记录。"""
+        max_rows = max(1, min(int(limit or 20), 200))
+        items: List[Dict[str, Any]] = []
+        store = getattr(self, "_store", None)
+        if store is not None:
+            try:
+                conn = store.conn
+                rows = conn.execute(
+                    "SELECT * FROM checkin_state ORDER BY checked_at DESC LIMIT ?",
+                    (max_rows,),
+                ).fetchall()
+                for row in rows:
+                    try:
+                        payload = json.loads(row["result_json"]) if row["result_json"] else {}
+                    except Exception:
+                        payload = {}
+                    items.append(
+                        {
+                            "account_id": row["account_id"],
+                            "checkin_date": row["checkin_date"],
+                            "checked_at": row["checked_at"],
+                            "success": bool(row["success"]),
+                            "result": payload,
+                        }
+                    )
+            except Exception:
+                items = []
+        return self._ok({"items": items, "total": len(items)})
+
+    # ------------------------------------------------------------------
+    # STRM 同步 API
+    # ------------------------------------------------------------------
+    def _sync_status_data(self) -> Dict[str, Any]:
+        """汇总当前与最近同步任务状态。"""
+        with self._sync_state_lock:
+            current = copy.deepcopy(self._sync_current) if self._sync_current else None
+            recent = copy.deepcopy(self._sync_recent[:10])
+        return {"current": current, "recent": recent}
+
+    @staticmethod
+    def _normalize_sync_summary(
+        result: Any,
+        run_id: str,
+        mode: str,
+        started_at: int,
+        canceled: bool = False,
+    ) -> Dict[str, Any]:
+        """将同步服务返回结果归一化为前端契约字段。"""
+        summary = dict(result) if isinstance(result, dict) else {}
+        errors = summary.get("errors") if isinstance(summary.get("errors"), list) else []
+        failed = int(summary.get("failed", 0) or 0)
+        status = str(summary.get("status") or "succeeded")
+        if canceled:
+            status = "canceled"
+        elif status == "partial":
+            status = "failed" if failed > 0 else "succeeded"
+        elif status not in ("running", "succeeded", "failed", "canceled"):
+            status = "failed" if failed > 0 else "succeeded"
+        error_text = summary.get("error")
+        if not error_text and errors:
+            error_text = "; ".join(str(item) for item in errors[:5])
+        normalized = {
+            "run_id": str(summary.get("run_id") or run_id),
+            "mode": str(summary.get("mode") or mode),
+            "status": status,
+            "total": int(summary.get("total", 0) or 0),
+            "created": int(summary.get("created", 0) or 0),
+            "updated": int(summary.get("updated", 0) or 0),
+            "skipped": int(summary.get("skipped", 0) or 0),
+            "failed": failed,
+            "cleaned": int(summary.get("cleaned", 0) or 0),
+            "started_at": int(summary.get("started_at") or started_at),
+            "finished_at": int(summary.get("finished_at") or int(time.time())),
+            "duration_ms": int(summary.get("duration_ms", 0) or 0),
+            "error": str(error_text) if error_text else None,
+        }
+        return normalized
+
+    def _run_sync_worker(
+        self,
+        run_id: str,
+        mode: str,
+        account_ids: List[str],
+        mapping_ids: List[str],
+        dry_run: bool,
+        force: bool,
+        started_at: int,
+    ) -> None:
+        """后台线程执行全量或增量 STRM 同步并更新状态机。"""
+        result: Any = None
+        exception_text: Optional[str] = None
+        try:
+            service = getattr(self, "_strm_sync", None)
+            if service is None:
+                raise RuntimeError("STRM 同步服务未初始化")
+            kwargs = {
+                "mapping_ids": list(mapping_ids or []),
+                "account_ids": list(account_ids or []),
+                "dry_run": bool(dry_run),
+                "force": bool(force),
+                "run_id": run_id,
+            }
+            if mode == "full":
+                result = service.sync_full(**kwargs)
+            else:
+                result = service.sync_incremental(**kwargs)
+        except Exception as exc:
+            exception_text = f"{type(exc).__name__}: {exc}"
+            result = {
+                "run_id": run_id,
+                "mode": mode,
+                "status": "failed",
+                "failed": 1,
+                "errors": [exception_text],
+                "started_at": started_at,
+                "finished_at": int(time.time()),
+            }
+        canceled = self._sync_cancel_event.is_set()
+        summary = self._normalize_sync_summary(result, run_id, mode, started_at, canceled=canceled)
+        if exception_text and not summary.get("error"):
+            summary["error"] = exception_text
+        with self._sync_state_lock:
+            self._sync_current = dict(summary)
+            if not self._sync_recent or self._sync_recent[0].get("run_id") != run_id:
+                self._sync_recent.insert(0, dict(summary))
+                del self._sync_recent[10:]
+
+    def api_trigger_sync(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """触发一次全量或增量 STRM 同步任务。"""
+        request = payload if isinstance(payload, dict) else {}
+        mode = str(request.get("mode") or "incremental").strip().lower()
+        if mode not in ("full", "incremental"):
+            return self._err(f"不支持的同步模式: {mode}", 400)
+        with self._sync_state_lock:
+            current = self._sync_current
+            if current and current.get("status") == "running":
+                return self._err("已有同步任务正在执行", 409, {"current": dict(current)})
+            run_id = str(request.get("run_id") or f"sync_{uuid.uuid4().hex[:20]}")
+            started_at = int(time.time())
+            account_ids = [str(item) for item in (request.get("account_ids") or []) if item]
+            mapping_ids = [str(item) for item in (request.get("mapping_ids") or []) if item]
+            dry_run = bool(request.get("dry_run", False))
+            force = bool(request.get("force", mode == "full"))
+            initial = {
+                "run_id": run_id,
+                "mode": mode,
+                "status": "running",
+                "total": 0,
+                "created": 0,
+                "updated": 0,
+                "skipped": 0,
+                "failed": 0,
+                "started_at": started_at,
+                "finished_at": None,
+                "error": None,
+            }
+            if current and current.get("status") != "running":
+                if not self._sync_recent or self._sync_recent[0].get("run_id") != current.get("run_id"):
+                    self._sync_recent.insert(0, dict(current))
+                    del self._sync_recent[10:]
+            self._sync_current = dict(initial)
+            self._sync_cancel_event = threading.Event()
+        worker = threading.Thread(
+            target=self._run_sync_worker,
+            args=(run_id, mode, account_ids, mapping_ids, dry_run, force, started_at),
+            name="panhub-strm-sync",
+            daemon=True,
+        )
+        self._sync_worker = worker
+        worker.start()
+        return self._ok(dict(initial))
+
+    def api_sync_status(self) -> Dict[str, Any]:
+        """获取当前与最近 STRM 同步任务状态。"""
+        return self._ok(self._sync_status_data())
+
+    def api_cancel_sync(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """请求取消当前正在执行的 STRM 同步任务。"""
+        with self._sync_state_lock:
+            current = self._sync_current
+            if not current or current.get("status") != "running":
+                return self._ok({"canceled": False, "message": "当前没有正在执行的同步任务"})
+            self._sync_cancel_event.set()
+            current["status"] = "canceled"
+            run_id = current.get("run_id")
+            self._sync_current = dict(current)
+        return self._ok({"canceled": True, "run_id": run_id, "message": "已发送取消同步请求"})
+
+    def api_list_mappings(self) -> Dict[str, Any]:
+        """读取当前 STRM 目录映射配置。"""
+        mappings: List[Dict[str, Any]] = []
+        for item in list(_field(self._config, "strm_mappings", []) or []):
+            try:
+                mappings.append(item.model_dump() if hasattr(item, "model_dump") else dict(item))
+            except Exception:
+                mappings.append({})
+        return self._ok({"mappings": mappings, "items": mappings, "total": len(mappings)})
+
+    def api_test_mapping(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """校验 STRM 映射的本地路径可写性与远端路径配置合法性。"""
+        request = payload if isinstance(payload, dict) else {}
+        mapping_id = str(request.get("mapping_id") or "")
+        mapping = None
+        if mapping_id:
+            try:
+                mapping = self._config.get_mapping(mapping_id)
+            except Exception:
+                mapping = None
+        local_path = request.get("local_path") or _field(mapping, "local_path", "")
+        remote_path = request.get("remote_path") or _field(mapping, "remote_path", "/")
+        account_id = str(request.get("account_id") or _field(mapping, "account_id", "") or "")
+        provider_id = str(request.get("provider") or _field(mapping, "provider", "p115") or "p115")
+        if not local_path:
+            return self._err("本地 STRM 目录不能为空", 400)
+        ok, detail = self._check_local_writable(str(local_path))
+        if not ok:
+            return self._err(detail, 4002, {"valid": False, "local_path": str(local_path), "writable": False})
+        if not str(remote_path or "").startswith("/"):
+            return self._err("远端路径必须以 / 开头", 4003, {"valid": False, "remote_path": str(remote_path)})
+        if account_id and self._find_account(account_id) is None:
+            return self._err("映射关联的账号不存在", 4404, {"valid": False, "account_id": account_id})
+        if not self._provider_supports(provider_id, "list_dir"):
+            return self._err(f"不支持的网盘驱动: {provider_id}", 4004, {"valid": False})
+        message = "路径可达性与可写性校验通过"
+        return self._ok(
+            {
+                "valid": True,
+                "writable": True,
+                "local_path": detail,
+                "remote_path": str(remote_path),
+                "account_id": account_id,
+                "provider": provider_id,
+                "message": message,
+            },
+            msg=message,
+        )
+
+    @staticmethod
+    def _check_local_writable(path_text: str) -> Tuple[bool, str]:
+        """检查本地目录（或其最近已存在父目录）是否可写。"""
+        try:
+            path = Path(str(path_text)).expanduser()
+            probe = path
+            while not probe.exists() and probe != probe.parent:
+                probe = probe.parent
+            if not probe.exists() or not probe.is_dir():
+                return False, f"本地路径无效: {path}"
+            if path.exists() and not path.is_dir():
+                return False, f"本地路径不是目录: {path}"
+            if not os.access(str(probe), os.W_OK):
+                return False, f"本地路径不可写: {probe}"
+            return True, str(path)
+        except Exception as exc:
+            return False, f"本地路径校验失败: {type(exc).__name__}: {exc}"
+
+    # ------------------------------------------------------------------
+    # 资产统计与查询 API
+    # ------------------------------------------------------------------
+    def _asset_stats_data(self) -> Dict[str, Any]:
+        """从 SQLite 资产库汇总统计信息，返回前端契约结构。"""
+        result: Dict[str, Any] = {
+            "total_files": 0,
+            "total_dirs": 0,
+            "total_size": 0,
+            "strm_generated": 0,
+            "by_status": {"active": 0, "missing": 0, "pending_delete": 0, "deleted": 0},
+            "by_provider": {},
+            "by_account": {},
+            "by_media_type": {},
+            "last_sync_at": None,
+        }
+        store = getattr(self, "_store", None)
+        if store is None:
+            return result
+        try:
+            conn = store.conn
+            row = conn.execute(
+                "SELECT COUNT(*) AS total, "
+                "COALESCE(SUM(CASE WHEN is_dir=0 THEN 1 ELSE 0 END), 0) AS files, "
+                "COALESCE(SUM(CASE WHEN is_dir=1 THEN 1 ELSE 0 END), 0) AS dirs, "
+                "COALESCE(SUM(CASE WHEN is_dir=0 THEN COALESCE(file_size, size, 0) ELSE 0 END), 0) AS total_size "
+                "FROM assets"
+            ).fetchone()
+            if row is not None:
+                result["total_files"] = int(row["files"] or 0)
+                result["total_dirs"] = int(row["dirs"] or 0)
+                result["total_size"] = int(row["total_size"] or 0)
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM assets WHERE is_dir=0 "
+                "AND COALESCE(strm_path, local_strm_path, '') <> '' AND status <> 'deleted'"
+            ).fetchone()
+            if row is not None:
+                result["strm_generated"] = int(row["cnt"] or 0)
+            for item in conn.execute("SELECT status, COUNT(*) AS cnt FROM assets GROUP BY status"):
+                result["by_status"][str(item["status"] or "unknown")] = int(item["cnt"] or 0)
+            result["by_provider"] = {
+                str(item["provider"]): int(item["cnt"] or 0)
+                for item in conn.execute("SELECT provider, COUNT(*) AS cnt FROM assets GROUP BY provider")
+            }
+            result["by_account"] = {
+                str(item["account_id"]): int(item["cnt"] or 0)
+                for item in conn.execute("SELECT account_id, COUNT(*) AS cnt FROM assets GROUP BY account_id")
+            }
+            result["by_media_type"] = {
+                str(item["media_type"] or "unknown"): int(item["cnt"] or 0)
+                for item in conn.execute(
+                    "SELECT COALESCE(media_type, 'unknown') AS media_type, COUNT(*) AS cnt FROM assets GROUP BY media_type"
+                )
+            }
+            last_row = conn.execute("SELECT MAX(finished_at) AS last_at FROM sync_runs").fetchone()
+            last_sync_at = last_row["last_at"] if last_row is not None else None
+            sync_current = getattr(self, "_sync_current", None)
+            if isinstance(sync_current, dict) and sync_current.get("finished_at"):
+                last_sync_at = max(int(last_sync_at or 0), int(sync_current.get("finished_at") or 0))
+            result["last_sync_at"] = int(last_sync_at) if last_sync_at else None
+        except Exception as exc:
+            _LOGGER.debug("PanHub 资产统计查询失败: %s", exc)
+        return result
+
+    def api_assets_stats(self) -> Dict[str, Any]:
+        """获取资产库统计汇总。"""
+        return self._ok(self._asset_stats_data())
+
+    @staticmethod
+    def _asset_to_public(asset: Any) -> Dict[str, Any]:
+        """将资产记录对象转换为可序列化公开字典。"""
+        if asset is None:
+            return {}
+        if isinstance(asset, dict):
+            return dict(asset)
+        if dataclasses.is_dataclass(asset):
+            try:
+                return dataclasses.asdict(asset)
+            except Exception:
+                pass
+        data: Dict[str, Any] = {}
+        for name in (
+            "id",
+            "provider",
+            "account_id",
+            "file_id",
+            "file_name",
+            "cloud_path",
+            "is_dir",
+            "file_size",
+            "strm_path",
+            "media_type",
+            "mapping_id",
+            "pickcode",
+            "status",
+            "sync_version",
+            "created_at",
+            "updated_at",
+            "deleted_at",
+        ):
+            if hasattr(asset, name):
+                data[name] = getattr(asset, name)
+        return data
+
+    def api_list_assets(
+        self,
+        provider: Optional[str] = None,
+        account_id: Optional[str] = None,
+        status: Optional[str] = None,
+        media_type: Optional[str] = None,
+        mapping_id: Optional[str] = None,
+        keyword: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """分页查询资产列表，支持按驱动、账号、状态、媒体类型与关键字过滤。"""
+        store = getattr(self, "_store", None)
+        if store is None:
+            return self._ok({"items": [], "total": 0, "page": int(page), "page_size": int(page_size)})
+        try:
+            records = store.list_assets(
+                provider=provider or None,
+                account_id=account_id or None,
+                status=status or None,
+                mapping_id=mapping_id or None,
+                media_type=media_type or None,
+            )
+        except Exception:
+            records = []
+        if keyword:
+            lowered = str(keyword).strip().lower()
+            records = [
+                rec
+                for rec in records
+                if lowered in str(getattr(rec, "file_name", "") or "").lower()
+                or lowered in str(getattr(rec, "cloud_path", "") or "").lower()
+            ]
+        current_page = max(1, int(page or 1))
+        size = max(1, min(int(page_size or 50), 200))
+        total = len(records)
+        offset = (current_page - 1) * size
+        items = [self._asset_to_public(rec) for rec in records[offset : offset + size]]
+        return self._ok({"items": items, "total": total, "page": current_page, "page_size": size})
+
+    def api_asset_detail(self, asset_id: str) -> Dict[str, Any]:
+        """按资产主键查询单条资产详情。"""
+        store = getattr(self, "_store", None)
+        target = str(asset_id or "")
+        if store is None:
+            return self._err("资产库未初始化", 4404)
+        if target.isdigit():
+            try:
+                conn = store.conn
+                row = conn.execute("SELECT * FROM assets WHERE id=?", (int(target),)).fetchone()
+                if row is not None:
+                    record = store._row_to_record(row) if hasattr(store, "_row_to_record") else None
+                    if record is not None:
+                        return self._ok({"asset": self._asset_to_public(record)})
+            except Exception:
+                pass
+        try:
+            for record in store.list_assets():
+                if str(getattr(record, "id", "")) == target or str(getattr(record, "file_id", "")) == target:
+                    return self._ok({"asset": self._asset_to_public(record)})
+        except Exception:
+            pass
+        return self._err("未找到指定资产", 4404)
+
+    # ------------------------------------------------------------------
+    # 生活事件与媒体库刷新 API
+    # ------------------------------------------------------------------
+    def _life_events_status_data(self) -> Dict[str, Any]:
+        """汇总生活事件监听状态并补齐前端所需字段。"""
+        watcher = getattr(self, "_life_watcher", None)
+        if watcher is None:
+            return {"enabled": False, "running": False, "recent": [], "recent_events": []}
+        try:
+            status = dict(watcher.status())
+        except Exception as exc:
+            return {
+                "enabled": False,
+                "running": False,
+                "recent": [],
+                "recent_events": [],
+                "last_error": f"{type(exc).__name__}: {exc}",
+            }
+        recent = status.get("recent")
+        if not isinstance(recent, list):
+            recent = status.get("recent_events")
+        if not isinstance(recent, list):
+            recent = []
+        status["recent"] = list(recent)
+        status.setdefault("recent_events", list(recent))
+        status.setdefault("enabled", bool(getattr(watcher, "enabled", False)))
+        status.setdefault("running", False)
+        return status
+
+    def api_life_events_status(self) -> Dict[str, Any]:
+        """获取生活事件监听启停状态、统计与最近事件。"""
+        return self._ok(self._life_events_status_data())
+
+    def api_start_life_events(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """启动生活事件监听后台线程。"""
+        watcher = getattr(self, "_life_watcher", None)
+        if watcher is None:
+            return self._err("生活事件监听服务未初始化", 5003, self._life_events_status_data())
+        try:
+            watcher.enabled = True
+            watcher.start()
+        except Exception as exc:
+            return self._err(f"启动生活事件监听失败: {type(exc).__name__}: {exc}", 5003)
+        message = "生活事件监听已启动"
+        return self._ok({"started": True, "message": message, "status": self._life_events_status_data()}, msg=message)
+
+    def api_stop_life_events(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """停止生活事件监听后台线程。"""
+        watcher = getattr(self, "_life_watcher", None)
+        if watcher is None:
+            return self._ok({"stopped": True, "message": "监听服务未运行", "status": self._life_events_status_data()})
+        try:
+            watcher.stop()
+        except Exception as exc:
+            return self._err(f"停止生活事件监听失败: {type(exc).__name__}: {exc}", 5004)
+        message = "生活事件监听已停止"
+        return self._ok({"stopped": True, "message": message, "status": self._life_events_status_data()}, msg=message)
+
+    def _media_refresh_status_data(self) -> Dict[str, Any]:
+        """汇总媒体库局部刷新队列状态。"""
+        service = getattr(self, "_media_refresh", None)
+        if service is None:
+            return {"enabled": False, "pending": 0, "running": 0, "recent": []}
+        try:
+            status = dict(service.status())
+        except Exception:
+            status = {"enabled": False, "pending": 0}
+        status.setdefault("enabled", False)
+        status.setdefault("pending", 0)
+        status["running"] = int(status.get("running", 0) or 0)
+        if not isinstance(status.get("recent"), list):
+            status["recent"] = list(self._media_refresh_recent[:10])
+        return status
+
+    def api_media_refresh_status(self) -> Dict[str, Any]:
+        """获取媒体库局部刷新队列与处理统计状态。"""
+        return self._ok(self._media_refresh_status_data())
+
+    def api_run_media_refresh(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """手动触发一次媒体库局部或全量刷新。"""
+        request = payload if isinstance(payload, dict) else {}
+        service = getattr(self, "_media_refresh", None)
+        if service is None:
+            return self._err("媒体库刷新服务未初始化", 5005)
+        mode = str(request.get("mode") or "partial").strip().lower()
+        targets = request.get("targets") or []
+        if isinstance(targets, str):
+            targets = [targets]
+        target_list = [str(item) for item in targets if item]
+        library_ids_raw = request.get("library_ids") or []
+        if isinstance(library_ids_raw, str):
+            library_ids_raw = [library_ids_raw]
+        library_ids = [str(item) for item in library_ids_raw if str(item)]
+        force = bool(request.get("force"))
+        queued = len(target_list)
+        try:
+            summary = service.run(mode=mode, targets=target_list, library_ids=library_ids, force=force)
+        except Exception as exc:
+            return self._err(f"触发媒体库刷新失败: {type(exc).__name__}: {exc}", 5005)
+        record = {
+            "mode": mode,
+            "targets": target_list,
+            "library_ids": library_ids,
+            "force": force,
+            "summary": summary if isinstance(summary, dict) else {},
+            "triggered_at": int(time.time()),
+        }
+        self._media_refresh_recent.insert(0, record)
+        del self._media_refresh_recent[10:]
+        message = "媒体库刷新任务已提交"
+        return self._ok(
+            {
+                "queued": queued,
+                "task_ids": [],
+                "mode": mode,
+                "targets": target_list,
+                "library_ids": library_ids,
+                "force": force,
+                "result": record["summary"],
+                "message": message,
+            },
+            msg=message,
+        )
+
+    def api_test_media_refresh(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """测试媒体服务器或 Webhook 地址连通性（携带已保存或入参 API Key）。"""
+        request = payload if isinstance(payload, dict) else {}
+        server_type = str(request.get("server_type") or "webhook").strip().lower()
+        webhook_url = str(request.get("webhook_url") or "").strip()
+        if not webhook_url:
+            return self._err("未配置媒体服务器或 Webhook 地址", 4006)
+        if not (webhook_url.startswith("http://") or webhook_url.startswith("https://")):
+            return self._err("媒体服务器地址必须以 http:// 或 https:// 开头", 4006)
+        saved_refresh = _field(self._config, "media_refresh", None)
+        incoming_key = request.get("api_key")
+        if incoming_key is None or _is_masked_secret(incoming_key):
+            api_key = str(_field(saved_refresh, "api_key", "") or "").strip()
+        else:
+            api_key = str(incoming_key).strip()
+        headers = {"User-Agent": "PanHub-Connectivity-Test"}
+        token_sent = False
+        if api_key and server_type in ("emby", "jellyfin"):
+            headers["X-Emby-Token"] = api_key
+            token_sent = True
+        try:
+            probe = urllib.request.Request(webhook_url, method="GET", headers=headers)
+            with urllib.request.urlopen(probe, timeout=2.0) as response:  # noqa: S310 - 用户配置地址
+                status_code = int(getattr(response, "status", 200) or 200)
+            message = f"连通性测试通过（HTTP {status_code}，{server_type}）"
+            return self._ok(
+                {
+                    "reachable": True,
+                    "authenticated": True,
+                    "auth_failed": False,
+                    "token_sent": token_sent,
+                    "status_code": status_code,
+                    "server_type": server_type,
+                    "message": message,
+                },
+                msg=message,
+            )
+        except urllib.error.HTTPError as exc:
+            status_code = int(getattr(exc, "code", 0) or 0)
+            if status_code in (401, 403):
+                message = f"鉴权失败（HTTP {status_code}，{server_type}）"
+                return self._err(
+                    message,
+                    4010,
+                    {
+                        "reachable": True,
+                        "authenticated": False,
+                        "auth_failed": True,
+                        "token_sent": token_sent,
+                        "status_code": status_code,
+                        "server_type": server_type,
+                    },
+                )
+            if 0 < status_code < 500:
+                message = f"服务可达（HTTP {status_code}，{server_type}）"
+                return self._ok(
+                    {
+                        "reachable": True,
+                        "authenticated": True,
+                        "auth_failed": False,
+                        "token_sent": token_sent,
+                        "status_code": status_code,
+                        "server_type": server_type,
+                        "message": message,
+                    },
+                    msg=message,
+                )
+            return self._err(f"连通性测试失败: HTTP {status_code}", 4007, {"reachable": False, "status_code": status_code})
+        except Exception as exc:
+            return self._err(f"连通性测试失败: {type(exc).__name__}: {exc}", 4007, {"reachable": False})
+
+    # ------------------------------------------------------------------
+    # 302 直链网关 API
+    # ------------------------------------------------------------------
+    def _gateway_status_data(self) -> Dict[str, Any]:
+        """汇总 302 网关脱敏状态并对齐前端缓存字段。"""
+        gateway = getattr(self, "_gateway", None)
+        if gateway is None:
+            return {
+                "enabled": False,
+                "cache_size": 0,
+                "cached_entries": 0,
+                "hit_rate": 0.0,
+                "cache": {},
+            }
+        try:
+            status = dict(gateway.status())
+        except Exception:
+            status = {"enabled": False}
+        entries = int(status.get("cache_entries", (status.get("cache") or {}).get("entries", 0)) or 0)
+        status["cache_size"] = entries
+        status["cached_entries"] = entries
+        status["hit_rate"] = float(status.get("hit_rate", 0.0) or 0.0)
+        return status
+
+    def api_gateway_status(self) -> Dict[str, Any]:
+        """获取 302 直链网关启用状态、缓存命中率与签发统计（脱敏）。"""
+        return self._ok(self._gateway_status_data())
+
+    def api_clear_gateway_cache(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """清空 302 直链短期缓存。"""
+        gateway = getattr(self, "_gateway", None)
+        if gateway is None:
+            return self._ok({"cleared": 0, "cache_size": 0, "message": "网关未初始化"})
+        try:
+            cleared = int(gateway.clear_cache() or 0)
+        except Exception as exc:
+            return self._err(f"清空直链缓存失败: {type(exc).__name__}: {exc}", 5006)
+        message = f"已清空 {cleared} 条直链缓存"
+        return self._ok({"cleared": cleared, "cache_size": 0, "message": message}, msg=message)
+
+    def api_issue_direct_link(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """为指定资产签发短时 HMAC 签名 302 直链（调试或前端预览用）。"""
+        request = payload if isinstance(payload, dict) else {}
+        gateway = getattr(self, "_gateway", None)
+        if gateway is None:
+            return self._err("302 网关未初始化", 5007)
+        gateway_cfg = _field(self._config, "gateway", None)
+        if not bool(_field(gateway_cfg, "enabled", True)):
+            return self._err("302 直链网关已关闭", 4008)
+        provider_id = str(request.get("provider") or "p115")
+        account_id = str(request.get("account_id") or "")
+        file_id = str(request.get("file_id") or "")
+        pickcode = request.get("pickcode")
+        asset_id = request.get("asset_id")
+        if asset_id and (not account_id or not file_id):
+            store = getattr(self, "_store", None)
+            if store is not None:
+                try:
+                    for record in store.list_assets():
+                        if str(getattr(record, "id", "")) == str(asset_id):
+                            provider_id = str(getattr(record, "provider", provider_id) or provider_id)
+                            account_id = str(getattr(record, "account_id", "") or "")
+                            file_id = str(getattr(record, "file_id", "") or "")
+                            pickcode = getattr(record, "pickcode", pickcode)
+                            break
+                except Exception:
+                    pass
+        if not account_id or not file_id:
+            return self._err("缺少 account_id 或 file_id", 400)
+        user_agent = str(request.get("user_agent") or _field(gateway_cfg, "user_agent", "") or "").strip() or None
+        ttl_seconds = request.get("ttl_seconds")
+        try:
+            token = gateway.issue_token(
+                provider_id,
+                account_id,
+                file_id,
+                pickcode=str(pickcode) if pickcode else None,
+                user_agent=user_agent,
+                ttl_seconds=int(ttl_seconds) if ttl_seconds else None,
+            )
+            payload_data = gateway.token_payload(token) or {}
+            base_url = str(getattr(gateway, "public_base_url", "") or "").strip()
+            prefix = str(getattr(gateway, "route_prefix", "/api/v1/plugin/PanHub/direct-link")).rstrip("/")
+            url = f"{base_url.rstrip('/')}{prefix}/{token}" if base_url else f"{prefix}/{token}"
+        except Exception as exc:
+            return self._err(f"签发直链失败: {type(exc).__name__}: {exc}", 5007)
+        return self._ok(
+            {
+                "url": url,
+                "token": token,
+                "expires_at": payload_data.get("exp"),
+                "provider": provider_id,
+                "account_id": account_id,
+                "file_id": file_id,
+            }
+        )
+
+    def api_direct_link(self, token: str, format: str = "redirect", client_ip: Optional[str] = None) -> Any:
+        """校验 HMAC 签名 token 并解析直链，支持 302 RedirectResponse 与 JSON 回退。"""
+        gateway = getattr(self, "_gateway", None)
+        if gateway is None:
+            return self._json_response(self._err("302 网关未初始化", 5003), 503)
+        gateway_cfg = _field(self._config, "gateway", None)
+        config_enabled = bool(_field(gateway_cfg, "enabled", True))
+        if not config_enabled or not bool(getattr(gateway, "enabled", True)):
+            return self._json_response(self._err("302 直链网关已关闭", 4008), 403)
+        configured_cidrs = list(_field(gateway_cfg, "allowed_client_cidrs", []) or [])
+        if configured_cidrs:
+            allowed_client = is_client_ip_allowed(client_ip, configured_cidrs)
+        else:
+            allowed_client = gateway.is_client_allowed(client_ip)
+        if not allowed_client:
+            return self._json_response(self._err("客户端 IP 不在允许的 CIDR 范围内", 4009), 403)
+        token_text = str(token or "").strip()
+        sign_required = bool(_field(gateway_cfg, "sign_enabled", getattr(gateway, "sign_enabled", True)))
+        payload = gateway.token_payload(token_text, require_signature=sign_required)
+        if payload is None:
+            return self._json_response(self._err("签名无效或已过期", 403), 403)
+        provider_id = str(payload.get("p") or "p115")
+        account_id = str(payload.get("a") or "")
+        file_id = str(payload.get("f") or "")
+        pickcode = payload.get("pc")
+        account = self._find_account(account_id)
+        if account is None or not bool(_field(account, "enabled", True)):
+            return self._json_response(self._err("账号不存在或已禁用", 403), 403)
+        if str(_field(account, "provider", "p115") or "p115") != provider_id:
+            return self._json_response(self._err("账号与网盘类型不匹配", 403), 403)
+        user_agent = str(_field(gateway_cfg, "user_agent", "") or "").strip() or None
+        try:
+            link = gateway.resolve_direct_link(
+                provider_id,
+                account_id,
+                file_id,
+                pickcode=str(pickcode) if pickcode else None,
+                user_agent=user_agent,
+            )
+        except Exception as exc:
+            return self._json_response(self._err(f"直链解析失败: {type(exc).__name__}: {exc}", 404), 404)
+        link_url = str(getattr(link, "url", "") or "")
+        if not link_url:
+            return self._json_response(self._err("直链解析结果为空", 404), 404)
+        if str(format or "").strip().lower() == "json":
+            return self._ok(
+                {
+                    "url": link_url,
+                    "expires_at": getattr(link, "expires_at", None),
+                    "user_agent": getattr(link, "user_agent", None),
+                    "headers": getattr(link, "headers", {}) or {},
+                    "status_code": 302,
+                }
+            )
+        headers = {"Cache-Control": "no-store"}
+        if RedirectResponse is not None:
+            try:
+                return RedirectResponse(url=link_url, status_code=302, headers=headers)
+            except Exception:
+                pass
+        return self._ok(
+            {
+                "url": link_url,
+                "location": link_url,
+                "status_code": 302,
+                "redirect": True,
+                "expires_at": getattr(link, "expires_at", None),
+                "user_agent": getattr(link, "user_agent", None),
+                "headers": getattr(link, "headers", {}) or {},
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # MediaWarp 托管 API
+    # ------------------------------------------------------------------
+    def _mediawarp_status_data(self) -> Dict[str, Any]:
+        """汇总 MediaWarp 托管状态并补全默认字段。"""
+        manager = getattr(self, "_mediawarp", None)
+        if manager is None:
+            return {
+                "enabled": False,
+                "managed": False,
+                "reachable": False,
+                "state": "stopped",
+                "pid": None,
+                "base_url": "",
+                "config_hash": "",
+                "last_applied_at": None,
+            }
+        try:
+            status = dict(manager.status())
+        except Exception:
+            status = {"enabled": False, "managed": False, "state": "stopped"}
+        defaults = {
+            "enabled": False,
+            "managed": False,
+            "reachable": False,
+            "healthy": False,
+            "running": False,
+            "state": "stopped",
+            "pid": None,
+            "base_url": "",
+            "config_hash": "",
+            "last_applied_at": None,
+        }
+        for key, value in defaults.items():
+            status.setdefault(key, value)
+        return status
+
+    def api_mediawarp_status(self) -> Dict[str, Any]:
+        """获取 MediaWarp 托管开关、可达性与运行状态。"""
+        return self._ok(self._mediawarp_status_data())
+
+    def api_mediawarp_start(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """启用并启动 MediaWarp 托管（managed=true 时拉起外部进程）。"""
+        manager = getattr(self, "_mediawarp", None)
+        if manager is None:
+            return self._err("MediaWarp 托管器未初始化", 5008)
+        request = payload if isinstance(payload, dict) else {}
+        if "managed" in request:
+            manager.managed = bool(request.get("managed"))
+        if "enabled" in request:
+            manager.enabled = bool(request.get("enabled"))
+        try:
+            ok = bool(manager.start())
+        except Exception as exc:
+            return self._err(f"启动 MediaWarp 失败: {type(exc).__name__}: {exc}", 5008)
+        mediawarp_cfg = _field(self._config, "mediawarp", None)
+        if ok:
+            _set_field(mediawarp_cfg, "enabled", True)
+            _set_field(mediawarp_cfg, "managed", bool(getattr(manager, "managed", False)))
+            self._persist_config()
+        status = self._mediawarp_status_data()
+        if not ok:
+            return self._err("MediaWarp 启动失败（请检查二进制路径与托管配置）", 5008, {"started": False, "status": status})
+        message = "MediaWarp 已启动"
+        return self._ok({"started": True, "message": message, "status": status}, msg=message)
+
+    def api_mediawarp_stop(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """停止 MediaWarp 托管进程并置为停用状态。"""
+        manager = getattr(self, "_mediawarp", None)
+        if manager is None:
+            return self._ok({"stopped": True, "message": "托管器未运行", "status": self._mediawarp_status_data()})
+        try:
+            manager.stop()
+            manager.enabled = False
+        except Exception as exc:
+            return self._err(f"停止 MediaWarp 失败: {type(exc).__name__}: {exc}", 5009)
+        mediawarp_cfg = _field(self._config, "mediawarp", None)
+        _set_field(mediawarp_cfg, "enabled", False)
+        self._persist_config()
+        message = "MediaWarp 已停止"
+        return self._ok({"stopped": True, "message": message, "status": self._mediawarp_status_data()}, msg=message)
+
+    def api_mediawarp_restart(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """重启 MediaWarp 托管服务。"""
+        manager = getattr(self, "_mediawarp", None)
+        if manager is None:
+            return self._err("MediaWarp 托管器未初始化", 5009)
+        request = payload if isinstance(payload, dict) else {}
+        if "managed" in request:
+            manager.managed = bool(request.get("managed"))
+        manager.enabled = True
+        try:
+            ok = bool(manager.restart())
+        except Exception as exc:
+            return self._err(f"重启 MediaWarp 失败: {type(exc).__name__}: {exc}", 5009)
+        mediawarp_cfg = _field(self._config, "mediawarp", None)
+        _set_field(mediawarp_cfg, "enabled", True)
+        self._persist_config()
+        status = self._mediawarp_status_data()
+        if not ok:
+            return self._err("MediaWarp 重启失败", 5009, {"restarted": False, "status": status})
+        message = "MediaWarp 已重启"
+        return self._ok({"restarted": True, "message": message, "status": status}, msg=message)
+
+    def api_mediawarp_config_render(self, format: str = "yaml") -> Dict[str, Any]:
+        """渲染脱敏后的 MediaWarp 配置预览文本。"""
+        manager = getattr(self, "_mediawarp", None)
+        if manager is None:
+            renderer = MediaWarpConfigRenderer(_field(self._config, "mediawarp", None))
+            text = renderer.render_preview()
+        else:
+            try:
+                text = manager.render_config(mask_sensitive=True)
+            except Exception:
+                renderer = manager.renderer if hasattr(manager, "renderer") else MediaWarpConfigRenderer(_field(self._config, "mediawarp", None))
+                text = renderer.render_preview()
+        digest = MediaWarpConfigRenderer(_field(self._config, "mediawarp", None)).config_hash(text)
+        return self._ok({"yaml": text, "content": text, "config_hash": digest, "masked": True})
+
+    def api_mediawarp_config_apply(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """校验并写入 MediaWarp 配置，可选重启托管服务。"""
+        manager = getattr(self, "_mediawarp", None)
+        if manager is None:
+            return self._err("MediaWarp 托管器未初始化", 5010)
+        request = payload if isinstance(payload, dict) else {}
+        overrides = request.get("overrides") if isinstance(request.get("overrides"), dict) else None
+        write_file = bool(request.get("write_file", True))
+        restart = bool(request.get("restart", False))
+        try:
+            result = manager.apply_config(overrides, write_file=write_file)
+        except Exception as exc:
+            return self._err(f"应用 MediaWarp 配置失败: {type(exc).__name__}: {exc}", 5010)
+        restarted = False
+        if restart:
+            try:
+                restarted = bool(manager.restart())
+            except Exception:
+                restarted = False
+        data = dict(result or {})
+        data["restarted"] = restarted
+        if data.get("error"):
+            return self._err(f"应用 MediaWarp 配置失败: {data.get('error')}", 5010, data)
+        message = "MediaWarp 配置已应用"
+        data["message"] = message
+        return self._ok(data, msg=message)
+
+    # ------------------------------------------------------------------
+    # 配置读取 / 保存 API（兼容前端显式调用）
+    # ------------------------------------------------------------------
+    def api_get_config(self) -> Dict[str, Any]:
+        """获取脱敏后的插件配置。"""
+        return self._ok({"config": self._public_config(), "enabled": bool(self._enabled)})
+
+    def api_save_config(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """保存并重新加载插件配置（保留未重新填写的敏感凭据）。"""
+        request = payload if isinstance(payload, dict) else {}
+        if isinstance(request.get("config"), dict) and len(request) <= 2:
+            request = request["config"]
+        merged = self._merge_incoming_config(request)
+        self.init_plugin(merged)
+        self._persist_config()
+        message = "配置已保存并生效"
+        return self._ok({"saved": True, "config": self._public_config(), "message": message}, msg=message)
+
+    # ------------------------------------------------------------------
+    # MoviePilot v3 扩展点
+    # ------------------------------------------------------------------
+    @staticmethod
+    def get_render_mode() -> Tuple[str, str]:
+        """声明前端使用 Vue 模块联邦模式渲染。"""
+        return "vue", "dist/assets"
+
+    def get_form(self) -> Tuple[Optional[List[dict]], Dict[str, Any]]:
+        """Vue 联邦模式：表单 JSON 返回 None，同时给出默认配置字典。"""
+        return None, self._default_config_dict()
+
+    def get_page(self) -> Optional[List[dict]]:
+        """Vue 联邦模式：详情页由前端组件渲染，无需后端页面 JSON。"""
+        return None
+
+    def get_api(self) -> List[Dict[str, Any]]:
+        """返回前端与外部调用所需的完整插件 API 路由清单。"""
+        return [
+            {
+                "path": "/overview",
+                "endpoint": self.api_overview,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取仪表板与详情页聚合状态",
+            },
+            {
+                "path": "/config",
+                "endpoint": self.api_get_config,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取脱敏插件配置",
+            },
+            {
+                "path": "/config",
+                "endpoint": self.api_save_config,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "保存并重新加载插件配置",
+            },
+            {
+                "path": "/accounts",
+                "endpoint": self.api_list_accounts,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取多网盘账号列表（凭据脱敏）",
+            },
+            {
+                "path": "/accounts/{account_id}/cookie",
+                "endpoint": self.api_import_cookie,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "导入或更新账号 Cookie 并校验",
+            },
+            {
+                "path": "/accounts/{account_id}/refresh",
+                "endpoint": self.api_refresh_account,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "刷新账号信息与空间配额",
+            },
+            {
+                "path": "/accounts/{account_id}",
+                "endpoint": self.api_delete_account,
+                "methods": ["DELETE"],
+                "auth": "bear",
+                "summary": "移除账号配置（不删除远端文件）",
+            },
+            {
+                "path": "/auth/p115/qrcode",
+                "endpoint": self.api_generate_qr,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "生成 115 扫码登录二维码",
+            },
+            {
+                "path": "/auth/p115/qrcode/{session_id}",
+                "endpoint": self.api_poll_qr,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "轮询 115 扫码登录状态",
+            },
+            {
+                "path": "/auth/p115/qrcode/{session_id}/cancel",
+                "endpoint": self.api_cancel_qr,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "取消 115 扫码登录会话",
+            },
+            {
+                "path": "/checkin/p115",
+                "endpoint": self.api_checkin,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "手动触发 115 签到",
+            },
+            {
+                "path": "/checkin/history",
+                "endpoint": self.api_checkin_history,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询最近签到历史",
+            },
+            {
+                "path": "/sync/strm",
+                "endpoint": self.api_trigger_sync,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "触发全量或增量 STRM 同步",
+            },
+            {
+                "path": "/sync/status",
+                "endpoint": self.api_sync_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取当前与最近同步任务状态",
+            },
+            {
+                "path": "/sync/strm/cancel",
+                "endpoint": self.api_cancel_sync,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "取消正在执行的 STRM 同步任务",
+            },
+            {
+                "path": "/strm/mappings",
+                "endpoint": self.api_list_mappings,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "读取 STRM 目录映射配置",
+            },
+            {
+                "path": "/strm/mappings/test",
+                "endpoint": self.api_test_mapping,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "校验 STRM 映射路径可达性与可写性",
+            },
+            {
+                "path": "/life-events/status",
+                "endpoint": self.api_life_events_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取生活事件监听状态",
+            },
+            {
+                "path": "/life-events/start",
+                "endpoint": self.api_start_life_events,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "启动生活事件监听",
+            },
+            {
+                "path": "/life-events/stop",
+                "endpoint": self.api_stop_life_events,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "停止生活事件监听",
+            },
+            {
+                "path": "/media-refresh/status",
+                "endpoint": self.api_media_refresh_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取媒体库局部刷新状态",
+            },
+            {
+                "path": "/media-refresh/run",
+                "endpoint": self.api_run_media_refresh,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "手动触发媒体库刷新",
+            },
+            {
+                "path": "/media-refresh/test",
+                "endpoint": self.api_test_media_refresh,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "测试媒体服务器/Webhook 连通性",
+            },
+            {
+                "path": "/assets/stats",
+                "endpoint": self.api_assets_stats,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取资产统计汇总",
+            },
+            {
+                "path": "/assets",
+                "endpoint": self.api_list_assets,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "分页查询资产列表",
+            },
+            {
+                "path": "/assets/{asset_id}",
+                "endpoint": self.api_asset_detail,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询单条资产详情",
+            },
+            {
+                "path": "/direct-link/{token}",
+                "endpoint": self.api_direct_link,
+                "methods": ["GET"],
+                "auth": "none",
+                "summary": "校验 HMAC 签名并解析 302 直链跳转",
+            },
+            {
+                "path": "/direct-link/issue",
+                "endpoint": self.api_issue_direct_link,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "为指定资产签发短时签名直链",
+            },
+            {
+                "path": "/gateway/status",
+                "endpoint": self.api_gateway_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取 302 网关脱敏状态与缓存统计",
+            },
+            {
+                "path": "/gateway/cache/clear",
+                "endpoint": self.api_clear_gateway_cache,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "清空 302 直链缓存",
+            },
+            {
+                "path": "/mediawarp/status",
+                "endpoint": self.api_mediawarp_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取 MediaWarp 托管状态",
+            },
+            {
+                "path": "/mediawarp/start",
+                "endpoint": self.api_mediawarp_start,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "启动 MediaWarp 托管",
+            },
+            {
+                "path": "/mediawarp/stop",
+                "endpoint": self.api_mediawarp_stop,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "停止 MediaWarp 托管",
+            },
+            {
+                "path": "/mediawarp/restart",
+                "endpoint": self.api_mediawarp_restart,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "重启 MediaWarp 托管",
+            },
+            {
+                "path": "/mediawarp/config/render",
+                "endpoint": self.api_mediawarp_config_render,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "渲染脱敏的 MediaWarp 配置预览",
+            },
+            {
+                "path": "/mediawarp/config/apply",
+                "endpoint": self.api_mediawarp_config_apply,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "校验并应用 MediaWarp 配置",
+            },
+        ]
+
+    @staticmethod
+    def _cron_valid(expression: str) -> bool:
+        """粗略校验五段式 Crontab 表达式合法性。"""
+        text = str(expression or "").strip()
+        if not text:
+            return False
+        parts = text.split()
+        if len(parts) != 5:
+            return False
+        try:
+            for part in parts:
+                int(part)
+            return True
+        except ValueError:
+            return True
+
+    @classmethod
+    def _make_cron_trigger(cls, cron: str, default: str) -> Any:
+        """根据 Crontab 生成 APScheduler 触发器；无 APScheduler 时返回字典描述。"""
+        expression = str(cron or "").strip()
+        if not cls._cron_valid(expression):
+            expression = default
+        if _CronTrigger is not None:
+            try:
+                return _CronTrigger.from_crontab(expression)
+            except Exception:
+                try:
+                    return _CronTrigger.from_crontab(default)
+                except Exception:
+                    pass
+        return {"type": "cron", "cron": expression}
+
+    def get_service(self) -> List[Dict[str, Any]]:
+        """返回全量同步、增量同步与每日自动签到定时服务定义。"""
+        if not self._enabled:
+            return []
+        sync_cfg = _field(self._config, "sync", None)
+        full_cron = str(_field(sync_cfg, "cron", _DEFAULT_FULL_CRON) or _DEFAULT_FULL_CRON)
+        raw_sync = self._raw_config.get("sync") if isinstance(self._raw_config.get("sync"), dict) else {}
+        incremental_cron = str(
+            _field(sync_cfg, "incremental_cron", "") or raw_sync.get("incremental_cron") or _DEFAULT_INCREMENTAL_CRON
+        )
+        checkin_cron = _DEFAULT_CHECKIN_CRON
+        for account in list(_field(self._config, "accounts", []) or []):
+            checkin = _field(account, "checkin", None)
+            if bool(_field(checkin, "enabled", True)):
+                candidate = str(_field(checkin, "cron", "") or "")
+                if candidate:
+                    checkin_cron = candidate
+                    break
+        return [
+            {
+                "id": "PanHub_FullSync",
+                "name": "PanHub 全量 STRM 同步",
+                "trigger": self._make_cron_trigger(full_cron, _DEFAULT_FULL_CRON),
+                "func": self.run_full_sync_job,
+                "kwargs": {},
+            },
+            {
+                "id": "PanHub_IncrementalSync",
+                "name": "PanHub 增量 STRM 同步",
+                "trigger": self._make_cron_trigger(incremental_cron, _DEFAULT_INCREMENTAL_CRON),
+                "func": self.run_incremental_sync_job,
+                "kwargs": {},
+            },
+            {
+                "id": "PanHub_DailyCheckin",
+                "name": "PanHub 每日自动签到",
+                "trigger": self._make_cron_trigger(checkin_cron, _DEFAULT_CHECKIN_CRON),
+                "func": self.run_daily_checkin_job,
+                "kwargs": {},
+            },
+        ]
+
+    def run_full_sync_job(self) -> Dict[str, Any]:
+        """定时任务入口：触发全量 STRM 同步。"""
+        return self.api_trigger_sync({"mode": "full", "force": True})
+
+    def run_incremental_sync_job(self) -> Dict[str, Any]:
+        """定时任务入口：触发增量 STRM 同步。"""
+        return self.api_trigger_sync({"mode": "incremental", "force": False})
+
+    def run_daily_checkin_job(self) -> Dict[str, Any]:
+        """定时任务入口：对全部启用账号执行每日自动签到。"""
+        return self._run_checkin_accounts(None)
+
+    def get_sidebar_nav(self) -> List[Dict[str, Any]]:
+        """返回 MoviePilot v3 侧边栏整页导航定义（含 Phase 2 预留说明）。"""
+        if not self._enabled:
+            return []
+        return [
+            {
+                "nav_key": "main",
+                "title": "PanHub 网盘中枢",
+                "icon": "mdi-hub-outline",
+                "section": "tools",
+                "permission": "plugin",
+                "order": 30,
+            },
+            {
+                "nav_key": "phase2-search",
+                "title": "网盘搜索与转存（Phase 2 预留）",
+                "icon": "mdi-cloud-search-outline",
+                "section": "tools",
+                "permission": "plugin",
+                "order": 31,
+                "disabled": True,
+                "reserved": True,
+                "phase": 2,
+                "description": "Phase 2 将在此入口提供跨网盘搜索、资源转存与批量整理能力。",
+            },
+        ]
+
+    def get_dashboard_meta(self) -> List[Dict[str, str]]:
+        """返回仪表板卡片元信息列表。"""
+        if not self._enabled:
+            return []
+        return [
+            {"key": "overview", "name": "PanHub 网盘中枢"},
+            {"key": "assets", "name": "PanHub 资产统计"},
+        ]
+
+    def get_dashboard(self, key: str = "overview", **kwargs: Any) -> Any:
+        """返回指定仪表板卡片的布局与属性元信息。"""
+        if not self._enabled:
+            return None
+        cards = {
+            "overview": {
+                "key": "overview",
+                "title": "PanHub 网盘中枢",
+                "subtitle": "账号 · STRM · MediaWarp",
+                "dashboard": "overview",
+            },
+            "assets": {
+                "key": "assets",
+                "title": "PanHub 资产统计",
+                "subtitle": "资产总数 · STRM 生成 · 缺失统计",
+                "dashboard": "assets",
+            },
+        }
+        attrs = cards.get(str(key or "overview"))
+        if attrs is None:
+            return None
+        layout = {"cols": 12, "sm": 6, "md": 4}
+        attrs = {**attrs, "refresh": 30, "border": True}
+        return layout, attrs, None
+
+    @staticmethod
+    def get_command() -> List[Dict[str, Any]]:
+        """返回远程控制命令入口，提供 /panhub 快捷命令。"""
+        event_type: Any = "PluginAction"
+        try:
+            from app.schemas.types import EventType  # type: ignore
+
+            event_type = EventType.PluginAction
+        except Exception:
+            pass
+        return [
+            {
+                "cmd": "/panhub",
+                "event": event_type,
+                "desc": "PanHub 网盘中枢快捷入口（查看状态与触发同步）",
+                "category": "网盘中枢",
+                "data": {"action": "panhub"},
+            }
+        ]
+
+
+__all__ = ["PanHub"]
