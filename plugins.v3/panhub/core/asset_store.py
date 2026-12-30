@@ -23,7 +23,7 @@ from typing import Any, Iterable, Iterator, Optional, Union
 
 from .models import AssetRecord
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 ASSET_COLUMNS = (
     "id",
@@ -365,11 +365,37 @@ CREATE INDEX IF NOT EXISTS idx_chart_sync_logs_status ON chart_sync_logs(status,
 CREATE INDEX IF NOT EXISTS idx_chart_sync_logs_source ON chart_sync_logs(source, chart_key, started_at DESC);
 """
 
+_MIGRATION_5 = """
+-- Phase 3: 安全级联删除审计日志
+CREATE TABLE IF NOT EXISTS cascade_delete_logs (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at              INTEGER NOT NULL,
+    trigger_source          TEXT NOT NULL DEFAULT '',
+    trigger_path            TEXT,
+    provider                TEXT,
+    account_id              TEXT,
+    cloud_file_id           TEXT,
+    cloud_path              TEXT,
+    dry_run                 INTEGER NOT NULL DEFAULT 0,
+    to_recycle              INTEGER NOT NULL DEFAULT 1,
+    status                  TEXT NOT NULL DEFAULT 'planned',
+    deleted_hardlinks_json  TEXT NOT NULL DEFAULT '[]',
+    deleted_sidecars_json   TEXT NOT NULL DEFAULT '[]',
+    deleted_dirs_json       TEXT NOT NULL DEFAULT '[]',
+    cloud_deleted           INTEGER NOT NULL DEFAULT 0,
+    message                 TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cascade_delete_logs_created ON cascade_delete_logs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cascade_delete_logs_status  ON cascade_delete_logs(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cascade_delete_logs_source  ON cascade_delete_logs(trigger_source, created_at DESC);
+"""
+
 _MIGRATIONS: list[tuple[int, str]] = [
     (1, _MIGRATION_1),
     (2, _MIGRATION_2),
     (3, _MIGRATION_3),
     (4, _MIGRATION_4),
+    (5, _MIGRATION_5),
 ]
 
 
@@ -734,6 +760,74 @@ class AssetStore:
             ).fetchone()
             return self._row_to_record(row)
 
+    @staticmethod
+    def _normalize_local_path(local_path: Any) -> str:
+        text = str(local_path or "").strip()
+        if not text:
+            return ""
+        try:
+            return str(Path(text).expanduser().resolve(strict=False))
+        except Exception:
+            return text
+
+    def find_assets_by_local_path(self, local_path: str) -> list[AssetRecord]:
+        """按本地 STRM 路径或已登记硬链路径反查全部资产，兼容规范化路径。"""
+        raw = str(local_path or "").strip()
+        if not raw:
+            return []
+        variants = list(dict.fromkeys([raw, self._normalize_local_path(raw)]))
+        results: list[AssetRecord] = []
+        seen_ids: set[Any] = set()
+
+        def append_record(record: Optional[AssetRecord]) -> None:
+            if record is None:
+                return
+            key: Any = record.id
+            if key is None:
+                key = (record.provider, record.account_id, record.file_id)
+            if key in seen_ids:
+                return
+            seen_ids.add(key)
+            results.append(record)
+
+        with self._lock:
+            conn = self._connect()
+            self.ensure_initialized()
+            for candidate in variants:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM assets
+                    WHERE strm_path=? OR local_strm_path=?
+                    ORDER BY id ASC
+                    """,
+                    (candidate, candidate),
+                ).fetchall()
+                for row in rows:
+                    append_record(self._row_to_record(row))
+            rows = conn.execute(
+                "SELECT * FROM assets WHERE hardlink_paths IS NOT NULL AND hardlink_paths != '[]' ORDER BY id ASC"
+            ).fetchall()
+        variant_set = {c.rstrip("/") or "/" for c in variants}
+        for row in rows:
+            record = self._row_to_record(row)
+            if record is None:
+                continue
+            for entry in record.hardlink_paths or []:
+                entry_text = str(entry or "").strip()
+                if not entry_text:
+                    continue
+                entry_norm = self._normalize_local_path(entry_text)
+                entry_key = entry_norm.rstrip("/") or "/"
+                if entry_text in variants or entry_key in variant_set:
+                    append_record(record)
+                    break
+        return results
+
+    def find_asset_by_local_path(self, local_path: str) -> Optional[AssetRecord]:
+        """按本地 STRM 路径或已登记硬链路径反查首个资产，兼容规范化路径。"""
+        matches = self.find_assets_by_local_path(local_path)
+        return matches[0] if matches else None
+
     def get_by_cloud_path(
         self,
         provider: str,
@@ -929,6 +1023,136 @@ class AssetStore:
                 (cascade_state, root_id, _now(), provider, account_id, str(file_id)),
             )
             return bool(cursor.rowcount)
+
+    # ------------------------------------------------------------------
+    # Phase 3: 级联删除审计日志与统计
+    # ------------------------------------------------------------------
+    _CASCADE_LOG_FIELDS = (
+        "created_at", "trigger_source", "trigger_path", "provider", "account_id",
+        "cloud_file_id", "cloud_path", "dry_run", "to_recycle", "status",
+        "deleted_hardlinks_json", "deleted_sidecars_json", "deleted_dirs_json",
+        "cloud_deleted", "message",
+    )
+
+    @staticmethod
+    def _cascade_json_list(value: Any) -> str:
+        if value is None:
+            return "[]"
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+                return json.dumps(parsed if isinstance(parsed, list) else [], ensure_ascii=False)
+            except Exception:
+                return "[]"
+        if isinstance(value, (list, tuple, set)):
+            return json.dumps([str(x) for x in value if x is not None], ensure_ascii=False)
+        return "[]"
+
+    def record_cascade_delete_log(self, entry: dict[str, Any]) -> int:
+        """写入一条级联删除审计日志，返回自增 ID。"""
+        data = dict(entry or {})
+        now = _now()
+        cloud_file_id = data.get("cloud_file_id", data.get("file_id"))
+        row = {
+            "created_at": int(data.get("created_at") or now),
+            "trigger_source": str(data.get("trigger_source") or ""),
+            "trigger_path": data.get("trigger_path", data.get("path")),
+            "provider": data.get("provider"),
+            "account_id": data.get("account_id"),
+            "cloud_file_id": str(cloud_file_id) if cloud_file_id not in (None, "") else None,
+            "cloud_path": data.get("cloud_path"),
+            "dry_run": int(bool(data.get("dry_run", False))),
+            "to_recycle": int(bool(data.get("to_recycle", True))),
+            "status": str(data.get("status") or "planned"),
+            "deleted_hardlinks_json": self._cascade_json_list(
+                data.get("deleted_hardlinks", data.get("deleted_hardlinks_json"))
+            ),
+            "deleted_sidecars_json": self._cascade_json_list(
+                data.get("deleted_sidecars", data.get("deleted_sidecars_json"))
+            ),
+            "deleted_dirs_json": self._cascade_json_list(
+                data.get("deleted_dirs", data.get("deleted_dirs_json"))
+            ),
+            "cloud_deleted": int(bool(data.get("cloud_deleted", False))),
+            "message": data.get("message"),
+        }
+        columns = ", ".join(self._CASCADE_LOG_FIELDS)
+        placeholders = ", ".join("?" for _ in self._CASCADE_LOG_FIELDS)
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                f"INSERT INTO cascade_delete_logs ({columns}) VALUES ({placeholders})",
+                [row[col] for col in self._CASCADE_LOG_FIELDS],
+            )
+            return int(cursor.lastrowid or 0)
+
+    @staticmethod
+    def _row_to_cascade_log(row: Optional[sqlite3.Row]) -> Optional[dict[str, Any]]:
+        if row is None:
+            return None
+        data = dict(row)
+        data["deleted_hardlinks"] = _loads_json(data.pop("deleted_hardlinks_json", None), [])
+        data["deleted_sidecars"] = _loads_json(data.pop("deleted_sidecars_json", None), [])
+        data["deleted_dirs"] = _loads_json(data.pop("deleted_dirs_json", None), [])
+        data["dry_run"] = bool(data.get("dry_run"))
+        data["to_recycle"] = bool(data.get("to_recycle"))
+        data["cloud_deleted"] = bool(data.get("cloud_deleted"))
+        return data
+
+    def list_cascade_delete_logs(
+        self,
+        *,
+        status: str = "",
+        trigger_source: str = "",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status=?")
+            params.append(str(status))
+        if trigger_source:
+            clauses.append("trigger_source=?")
+            params.append(str(trigger_source))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        try:
+            page_i = max(1, int(page or 1))
+        except (TypeError, ValueError):
+            page_i = 1
+        try:
+            page_size_i = max(1, min(500, int(page_size or 20)))
+        except (TypeError, ValueError):
+            page_size_i = 20
+        offset = (page_i - 1) * page_size_i
+        with self._lock:
+            conn = self._connect()
+            self.ensure_initialized()
+            total = int(conn.execute(f"SELECT COUNT(*) FROM cascade_delete_logs{where}", params).fetchone()[0])
+            rows = conn.execute(
+                f"SELECT * FROM cascade_delete_logs{where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                [*params, page_size_i, offset],
+            ).fetchall()
+            items = [r for r in (self._row_to_cascade_log(row) for row in rows) if r is not None]
+        return {"items": items, "total": total, "page": page_i, "page_size": page_size_i}
+
+    def get_cascade_delete_stats(self) -> dict[str, Any]:
+        stats: dict[str, Any] = {
+            "total": 0,
+            "planned": 0,
+            "succeeded": 0,
+            "skipped": 0,
+            "blocked": 0,
+            "circuit_open": 0,
+            "failed": 0,
+        }
+        with self._lock:
+            conn = self._connect()
+            self.ensure_initialized()
+            total_row = conn.execute("SELECT COUNT(*) FROM cascade_delete_logs").fetchone()
+            stats["total"] = int(total_row[0] or 0) if total_row is not None else 0
+            for row in conn.execute("SELECT status, COUNT(*) AS count FROM cascade_delete_logs GROUP BY status"):
+                stats[str(row["status"])] = int(row["count"] or 0)
+        return stats
 
     # ------------------------------------------------------------------
     # 统计

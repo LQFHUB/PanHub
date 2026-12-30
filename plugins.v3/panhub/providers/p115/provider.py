@@ -50,6 +50,7 @@ ENDPOINT_ACCOUNT_NAV = "?ct=ajax&ac=nav"
 ENDPOINT_ACCOUNT_HOME = "api/1.0/web/1.0/user/user_info"
 ENDPOINT_SPACE_INFO = "files/index_info"
 ENDPOINT_BEHAVIOR_DETAIL = "behavior/detail"
+ENDPOINT_RB_DELETE = "rb/delete"
 APS_FILES_URL = "https://aps.115.com/natsort/files.php"
 FILES_SORT_INCOMPAT_CODES = {20130827}
 ACCOUNT_NAV_BASE = "https://my.115.com"
@@ -266,7 +267,7 @@ class P115Provider(CloudProvider):
             list_dir=True,
             incremental_changes=True,
             transfer=True,
-            delete_to_recycle=False,
+            delete_to_recycle=True,
             max_batch_size=200,
             link_ua_required=True,
         )
@@ -1556,8 +1557,101 @@ class P115Provider(CloudProvider):
         )
 
     # ------------------------------------------------------------------
-    # Phase 3 预留
+    # Phase 3：安全删除（回收站）与级联删除支撑
     # ------------------------------------------------------------------
+    def delete_files(
+        self,
+        account: Any,
+        file_ids: Sequence[str],
+        *,
+        to_recycle: bool = True,
+    ) -> dict[str, Any]:
+        """分批调用 115 ``rb/delete`` 删除文件（默认移入回收站，绝不清空回收站）。"""
+        if isinstance(account, AuthCredential):
+            session = self.validate_auth(account)
+        elif isinstance(account, AuthSession):
+            session = account
+        else:
+            session = AuthSession(
+                provider=PROVIDER_ID,
+                account_id=str(self.account_id),
+                authenticated=bool(self.cookie),
+            )
+        self._require_authenticated(session)
+        cleaned_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in file_ids or []:
+            text = str(raw_id).strip() if raw_id is not None else ""
+            if not text or text in seen:
+                continue
+            seen.add(text)
+            cleaned_ids.append(text)
+        if not cleaned_ids:
+            return {
+                "success": True,
+                "provider": PROVIDER_ID,
+                "to_recycle": True,
+                "requested_to_recycle": bool(to_recycle),
+                "deleted_ids": [],
+                "failed": {},
+                "message": "无待删除文件",
+            }
+        deleted_ids: list[str] = []
+        failed: dict[str, str] = {}
+        last_error = ""
+        client = self._get_client()
+        batch_size = 50
+        for offset in range(0, len(cleaned_ids), batch_size):
+            batch = cleaned_ids[offset : offset + batch_size]
+            data: dict[str, Any] = {f"fid[{idx}]": fid for idx, fid in enumerate(batch)}
+            data["ignore_warn"] = 1
+            try:
+                payload = client.call(ENDPOINT_RB_DELETE, method="POST", data=data)
+            except (ProviderAuthError, ProviderRiskControlError):
+                raise
+            except Exception as exc:
+                text = f"{type(exc).__name__}: {exc}"
+                if any(marker in text for marker in ("HTTP 401", "HTTP 403", "认证失败")):
+                    mapped, _ = map_p115_error({"state": False, "errno": 401, "error": text}, "删除文件")
+                    raise ProviderAuthError(f"115 Cookie 已失效或登录超时: {mapped}") from exc
+                mapped, is_auth = map_p115_error({"state": False, "error": text}, "删除文件")
+                if is_auth:
+                    raise ProviderAuthError(mapped) from exc
+                last_error = mapped
+                for fid in batch:
+                    failed[fid] = mapped
+                continue
+            if not isinstance(payload, dict):
+                payload = {"state": True, "data": payload}
+            if payload.get("state") is False or _payload_has_error(payload):
+                mapped, is_auth = map_p115_error(payload, "删除文件")
+                if is_risk_control_response(payload):
+                    raise ProviderRiskControlError(mapped, code=_error_code(payload))
+                if is_auth:
+                    raise ProviderAuthError(mapped)
+                last_error = mapped
+                for fid in batch:
+                    failed[fid] = mapped
+                continue
+            deleted_ids.extend(batch)
+        success = bool(deleted_ids) and not failed
+        if success:
+            message = f"已删除 {len(deleted_ids)} 个文件"
+            if not to_recycle:
+                message += "（115 网盘仅支持安全移入回收站，已移入回收站）"
+        elif deleted_ids:
+            message = f"部分删除成功：成功 {len(deleted_ids)} 个，失败 {len(failed)} 个: {last_error}"
+        else:
+            message = last_error or "删除文件失败"
+        return {
+            "success": success,
+            "provider": PROVIDER_ID,
+            "to_recycle": True,
+            "requested_to_recycle": bool(to_recycle),
+            "deleted_ids": deleted_ids,
+            "failed": failed,
+            "message": message,
+        }
 
     def delete_to_recycle(
         self,
@@ -1566,4 +1660,17 @@ class P115Provider(CloudProvider):
         *,
         dry_run: bool = False,
     ) -> DeleteResult:
-        raise NotImplementedError("delete_to_recycle is reserved for Phase 3")
+        """删除到回收站：dry_run 仅校验认证不发起网络请求。"""
+        self._require_authenticated(session)
+        if dry_run:
+            return DeleteResult(
+                success=True,
+                deleted_ids=[str(x) for x in file_ids if str(x or "").strip()],
+                failed={},
+            )
+        result = self.delete_files(session, file_ids, to_recycle=True)
+        return DeleteResult(
+            success=bool(result.get("success")),
+            deleted_ids=[str(x) for x in (result.get("deleted_ids") or [])],
+            failed=dict(result.get("failed") or {}),
+        )

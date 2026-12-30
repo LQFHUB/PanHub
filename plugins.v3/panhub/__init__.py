@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hmac
 import json
 import os
 import threading
@@ -79,6 +80,7 @@ try:  # 相对导入（作为插件包加载）
         AuthConfig,
         AuthCredential,
         AuthSession,
+        CascadeDeleteConfig,
         CheckinResult,
         CheckinScheduleConfig,
         CloudProvider,
@@ -125,10 +127,12 @@ try:  # 相对导入（作为插件包加载）
     )
     from .search.http import validate_http_url
     from .services import (
+        CascadeDeleteService,
         ChartSubscriptionError,
         ChartSubscriptionService,
         LifeEventWatcher,
         MediaRefreshService,
+        StrmFsWatcher,
         StrmSyncService,
         SubscriptionError,
         SubscriptionService,
@@ -143,6 +147,7 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         AuthConfig,
         AuthCredential,
         AuthSession,
+        CascadeDeleteConfig,
         CheckinResult,
         CheckinScheduleConfig,
         CloudProvider,
@@ -189,10 +194,12 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
     )
     from search.http import validate_http_url
     from services import (
+        CascadeDeleteService,
         ChartSubscriptionError,
         ChartSubscriptionService,
         LifeEventWatcher,
         MediaRefreshService,
+        StrmFsWatcher,
         StrmSyncService,
         SubscriptionError,
         SubscriptionService,
@@ -490,10 +497,11 @@ class PanHub(_PluginBase):
     plugin_desc = (
         "开源多网盘一体化插件：内置 115 网盘驱动，支持多账号管理、扫码/Cookie 登录、"
         "自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；"
-        "Phase 2 新增跨源（PanSou/Telegram）资源搜索、115 转存、独立洗版订阅与豆瓣/TMDB 榜单订阅。"
+        "Phase 2 新增跨源（PanSou/Telegram）资源搜索、115 转存、独立洗版订阅与豆瓣/TMDB 榜单订阅；"
+        "Phase 3 新增多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.5.0"
+    plugin_version = "0.6.0"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -517,6 +525,9 @@ class PanHub(_PluginBase):
         self._mediawarp: Optional[MediaWarpManager] = None
         self._media_refresh: Optional[MediaRefreshService] = None
         self._strm_sync: Optional[StrmSyncService] = None
+        self._cascade_delete: Optional[CascadeDeleteService] = None
+        self._fs_watcher: Optional[StrmFsWatcher] = None
+        self._host_webhook_registered: bool = False
         self._life_watcher: Optional[LifeEventWatcher] = None
         self._qr_manager: Optional[P115QRLoginManager] = None
         self._search_service: Optional[SearchService] = None
@@ -614,6 +625,15 @@ class PanHub(_PluginBase):
                 _field(self._config, "mediawarp", None),
                 logger=_LOGGER,
             )
+            self._cascade_delete = CascadeDeleteService(
+                self._config,
+                store=self._store,
+                registry=self._registry,
+                providers=self._providers,
+                session_resolver=self._resolve_session,
+                notification=self._send_notification,
+                logger=_LOGGER,
+            )
             self._strm_sync = StrmSyncService(
                 self._config,
                 store=self._store,
@@ -622,8 +642,10 @@ class PanHub(_PluginBase):
                 media_refresh=self._media_refresh,
                 providers=self._providers,
                 session_resolver=self._resolve_session,
+                cascade_delete=self._cascade_delete,
                 logger=_LOGGER,
             )
+            self._cascade_delete.strm_sync = self._strm_sync
             self._qr_manager = P115QRLoginManager()
             self._qr_context = {}
 
@@ -687,7 +709,24 @@ class PanHub(_PluginBase):
                     self._mediawarp.start()
                 except Exception as exc:
                     _LOGGER.warning("PanHub MediaWarp 托管启动失败: %s", exc)
-
+            cascade_cfg = _field(self._config, "cascade_delete", None)
+            if (
+                self._enabled
+                and self._cascade_delete is not None
+                and bool(_field(cascade_cfg, "enabled", False))
+                and bool(_field(cascade_cfg, "watchdog_enabled", True))
+            ):
+                try:
+                    self._fs_watcher = StrmFsWatcher(
+                        self._config,
+                        roots=self._cascade_delete.watch_roots(),
+                        cascade_delete=self._cascade_delete,
+                        logger=_LOGGER,
+                    )
+                    self._fs_watcher.start()
+                except Exception as exc:
+                    _LOGGER.warning("PanHub 级联删除文件监听启动失败: %s", exc)
+            self._register_host_webhook_event()
     def get_state(self) -> bool:
         """返回插件当前启用状态。"""
         return bool(self._enabled)
@@ -704,6 +743,22 @@ class PanHub(_PluginBase):
                 watcher.stop()
             except Exception:
                 pass
+        fs_watcher = getattr(self, "_fs_watcher", None)
+        if fs_watcher is not None:
+            try:
+                fs_watcher.stop()
+            except Exception:
+                pass
+        cascade_service = getattr(self, "_cascade_delete", None)
+        if cascade_service is not None:
+            try:
+                cascade_service.stop()
+            except Exception:
+                pass
+        try:
+            self._unregister_host_webhook_event()
+        except Exception:
+            pass
         refresh = getattr(self, "_media_refresh", None)
         if refresh is not None:
             try:
@@ -736,6 +791,8 @@ class PanHub(_PluginBase):
                 pass
         self._cleanup_scheduler_jobs()
         self._life_watcher = None
+        self._fs_watcher = None
+        self._cascade_delete = None
         self._media_refresh = None
         self._mediawarp = None
         self._gateway = None
@@ -863,6 +920,7 @@ class PanHub(_PluginBase):
             ("gateway", GatewayConfig),
             ("mediawarp", MediaWarpConfig),
             ("media_refresh", MediaRefreshConfig),
+            ("cascade_delete", CascadeDeleteConfig),
             ("search", SearchConfig),
             ("transfer", TransferConfig),
             ("subscriptions", SubscriptionsConfig),
@@ -888,6 +946,7 @@ class PanHub(_PluginBase):
             ("gateway", GatewayConfig),
             ("mediawarp", MediaWarpConfig),
             ("media_refresh", MediaRefreshConfig),
+            ("cascade_delete", CascadeDeleteConfig),
             ("search", SearchConfig),
             ("transfer", TransferConfig),
             ("subscriptions", SubscriptionsConfig),
@@ -901,6 +960,26 @@ class PanHub(_PluginBase):
             error = _validate_model_constraints(model_cls, section_value)
             if error:
                 return error
+        cascade_raw = raw.get("cascade_delete")
+        if cascade_raw is not None:
+            hardlink_roots = (
+                cascade_raw.get("hardlink_roots")
+                if isinstance(cascade_raw, dict)
+                else getattr(cascade_raw, "hardlink_roots", None)
+            )
+            if isinstance(hardlink_roots, (list, tuple, set)):
+                for item in hardlink_roots:
+                    text = str(item or "").strip()
+                    if not text:
+                        continue
+                    is_root = text == "/"
+                    if not is_root:
+                        try:
+                            is_root = str(Path(text).expanduser().resolve(strict=False)) == "/"
+                        except Exception:
+                            is_root = False
+                    if is_root:
+                        return "cascade_delete.hardlink_roots 不允许包含根目录 /"
         for account in raw.get("accounts") or []:
             error = _validate_model_constraints(AccountConfig, account)
             if error:
@@ -941,6 +1020,7 @@ class PanHub(_PluginBase):
         data["gateway"].setdefault("sign_enabled", True)
         data.setdefault("media_refresh", {})
         data["media_refresh"].setdefault("path_prefix_map", "")
+        data.setdefault("cascade_delete", {})
         data.setdefault("search", {})
         data.setdefault("transfer", {})
         data.setdefault("subscriptions", {})
@@ -1051,13 +1131,15 @@ class PanHub(_PluginBase):
             elif new_raw is not None and _is_masked_secret(new_text):
                 payload[key] = ""
 
-        for section_name in ("search", "transfer", "subscriptions", "charts", "notify"):
+        for section_name in ("search", "transfer", "subscriptions", "charts", "notify", "cascade_delete"):
             old_section = section_dict(section_name)
             incoming = data.get(section_name)
             if not isinstance(incoming, dict):
                 data[section_name] = old_section
                 continue
-            if section_name == "search":
+            if section_name == "cascade_delete":
+                keep_secret("cascade_delete", incoming, "webhook_secret")
+            elif section_name == "search":
                 keep_secret("search", incoming, "pansou_password")
                 keep_secret("search", incoming, "pansou_token")
                 old_headers_raw = old_section.get("pansou_headers")
@@ -1539,6 +1621,360 @@ class PanHub(_PluginBase):
             _LOGGER.debug("PanHub Phase 2 概览统计失败", exc_info=True)
         return result
 
+    def _cascade_delete_status_data(self) -> Dict[str, Any]:
+        """汇总 Phase 3 安全级联删除、监听器与熔断器状态。"""
+        cfg = _field(self._config, "cascade_delete", None)
+        service = getattr(self, "_cascade_delete", None)
+        watcher = getattr(self, "_fs_watcher", None)
+        service_status: Dict[str, Any] = {}
+        if service is not None:
+            try:
+                service_status = dict(service.status())
+            except Exception:
+                service_status = {}
+        watcher_status: Dict[str, Any] = {}
+        if watcher is not None:
+            try:
+                watcher_status = dict(watcher.status())
+            except Exception:
+                watcher_status = {}
+        watched_dirs = list(watcher_status.get("watched_dirs") or [])
+        if not watched_dirs and service is not None:
+            try:
+                watched_dirs = list(service.watch_roots())
+            except Exception:
+                watched_dirs = []
+        stats = service_status.get("stats")
+        if not isinstance(stats, dict):
+            store = getattr(self, "_store", None)
+            if store is not None:
+                try:
+                    stats = dict(store.get_cascade_delete_stats())
+                except Exception:
+                    stats = {}
+            else:
+                stats = {}
+        protected_roots = service_status.get("protected_roots")
+        if not isinstance(protected_roots, list):
+            protected_roots = []
+            if service is not None:
+                try:
+                    protected_roots = list(service.protected_roots())
+                except Exception:
+                    protected_roots = []
+        return {
+            "enabled": bool(_field(cfg, "enabled", False)),
+            "dry_run": bool(_field(cfg, "dry_run", True)),
+            "to_recycle": bool(_field(cfg, "to_recycle", True)),
+            "emby_enabled": bool(_field(cfg, "emby_enabled", True)),
+            "watchdog_enabled": bool(_field(cfg, "watchdog_enabled", True)),
+            "watcher_running": bool(watcher_status.get("running", False)),
+            "watcher_backend": str(watcher_status.get("backend") or "polling"),
+            "watched_dirs": watched_dirs,
+            "watched_dirs_count": len(watched_dirs),
+            "protected_roots": protected_roots,
+            "circuit_open": bool(service_status.get("circuit_open", False)),
+            "circuit_reason": str(service_status.get("circuit_reason") or ""),
+            "circuit_opened_at": service_status.get("circuit_opened_at"),
+            "window_seconds": int(service_status.get("window_seconds") or _field(cfg, "circuit_window_seconds", 300) or 300),
+            "window_count": int(service_status.get("window_count", 0) or 0),
+            "max_batch_delete": int(service_status.get("max_batch_delete") or _field(cfg, "max_batch_delete", 10) or 10),
+            "webhook_path": "/api/v1/plugin/PanHub/cascade-delete/webhook/emby",
+            "webhook_secret_configured": bool(str(_field(cfg, "webhook_secret", "") or "").strip()),
+            "stats": stats,
+        }
+
+    def api_cascade_delete_status(self) -> Dict[str, Any]:
+        """获取级联删除状态、保护根目录与熔断器统计。"""
+        return self._ok(self._cascade_delete_status_data())
+
+    def api_cascade_delete_logs(
+        self,
+        status: str = "",
+        trigger_source: str = "",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """分页查询级联删除审计日志。"""
+        service = getattr(self, "_cascade_delete", None)
+        store = getattr(self, "_store", None) or (service.store if service is not None else None)
+        if store is None:
+            return self._ok({"items": [], "total": 0, "page": 1, "page_size": 20})
+        try:
+            result = store.list_cascade_delete_logs(
+                status=str(status or ""),
+                trigger_source=str(trigger_source or ""),
+                page=int(page or 1),
+                page_size=int(page_size or 20),
+            )
+            return self._ok(result)
+        except Exception as exc:
+            return self._err(f"查询级联删除日志失败: {type(exc).__name__}: {exc}", 5003)
+
+    def api_cascade_delete_dry_run(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """只读 Dry-Run 演练：返回完整级联删除预览计划。"""
+        request = payload if isinstance(payload, dict) else {}
+        path = request.get("path") or request.get("trigger_path")
+        if not path and isinstance(payload, str):
+            path = payload
+        if not path:
+            return self._err("缺少 path 参数", 400)
+        service = getattr(self, "_cascade_delete", None)
+        if service is None:
+            return self._err("级联删除服务未初始化", 5003)
+        try:
+            result = service.dry_run_path(str(path))
+            return self._ok(result, msg=str(result.get("message") or "ok"))
+        except Exception as exc:
+            return self._err(f"Dry-Run 演练失败: {type(exc).__name__}: {exc}", 5003)
+
+    def api_cascade_delete_reset_breaker(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """手动解除级联删除滑动窗口熔断器。"""
+        service = getattr(self, "_cascade_delete", None)
+        if service is None:
+            return self._err("级联删除服务未初始化", 5003)
+        try:
+            result = service.reset_breaker()
+            return self._ok(result, msg="级联删除熔断器已解除")
+        except Exception as exc:
+            return self._err(f"解除熔断器失败: {type(exc).__name__}: {exc}", 5003)
+
+    @staticmethod
+    def _webhook_header_secret(headers: Any, name: str) -> str:
+        if headers is None:
+            return ""
+        getter = getattr(headers, "get", None)
+        if callable(getter):
+            try:
+                value = getter(name)
+                if value:
+                    return str(value).strip()
+            except Exception:
+                pass
+        try:
+            for key, value in headers.items():
+                if str(key).lower() == name.lower() and value:
+                    return str(value).strip()
+        except Exception:
+            pass
+        return ""
+
+    def api_cascade_delete_webhook_emby(
+        self,
+        payload: Optional[Dict[str, Any]] = None,
+        request: FastAPIRequest = None,
+        secret: Optional[str] = None,
+        headers: Optional[Any] = None,
+        query: Optional[Any] = None,
+    ) -> Any:
+        """接收 Emby / MoviePilot Webhook 并强制校验共享密钥。"""
+        cfg = _field(self._config, "cascade_delete", None)
+        configured = str(_field(cfg, "webhook_secret", "") or "").strip()
+
+        def deny(message: str) -> Any:
+            payload_err = self._err(message, 403)
+            if request is not None and JSONResponse is not None:
+                try:
+                    return JSONResponse(status_code=403, content=payload_err)
+                except Exception:
+                    pass
+            return payload_err
+
+        if not configured:
+            return deny("未配置 cascade_delete.webhook_secret，已拒绝匿名访问")
+        candidates: List[str] = []
+        if secret:
+            candidates.append(str(secret).strip())
+        header_sources = [headers]
+        if request is not None:
+            header_sources.append(getattr(request, "headers", None))
+        for source in header_sources:
+            if source is None:
+                continue
+            for header_name in ("X-PanHub-Secret", "X-Webhook-Secret"):
+                value = self._webhook_header_secret(source, header_name)
+                if value:
+                    candidates.append(value)
+            auth_value = self._webhook_header_secret(source, "Authorization")
+            if auth_value:
+                parts = auth_value.split(None, 1)
+                if len(parts) == 2 and parts[0].lower() == "bearer":
+                    candidates.append(parts[1].strip())
+                else:
+                    candidates.append(auth_value.strip())
+        query_sources = [query]
+        if request is not None:
+            query_sources.append(getattr(request, "query_params", None))
+        for source in query_sources:
+            if source is None:
+                continue
+            value = None
+            getter = getattr(source, "get", None)
+            if callable(getter):
+                try:
+                    value = getter("secret")
+                except Exception:
+                    value = None
+            if not value and isinstance(source, str):
+                try:
+                    from urllib.parse import parse_qs
+
+                    parsed = parse_qs(source)
+                    if parsed.get("secret"):
+                        value = parsed["secret"][0]
+                except Exception:
+                    value = None
+            if value:
+                candidates.append(str(value).strip())
+
+        def matches(candidate: str) -> bool:
+            try:
+                return hmac.compare_digest(
+                    str(candidate).encode("utf-8"),
+                    configured.encode("utf-8"),
+                )
+            except Exception:
+                return False
+
+        authorized = any(matches(candidate) for candidate in candidates if candidate)
+        if not authorized:
+            return deny("Webhook 密钥校验失败")
+        service = getattr(self, "_cascade_delete", None)
+        if service is None:
+            return self._err("级联删除服务未初始化", 5003)
+        event_payload: Any = payload if payload is not None else {}
+        try:
+            result = service.handle_emby_webhook(event_payload)
+            return self._ok(result, msg=str(result.get("message") or "ok"))
+        except Exception as exc:
+            return self._err(f"处理 Emby Webhook 失败: {type(exc).__name__}: {exc}", 5003)
+
+    @staticmethod
+    def _coerce_host_webhook_payload(data: Any) -> Any:
+        """将 Pydantic/对象载荷转为 dict，并解包 JSON 字符串形式的 data 字段。"""
+        payload: Any = data
+        if not isinstance(payload, dict):
+            for method_name in ("model_dump", "dict"):
+                method = getattr(payload, method_name, None)
+                if callable(method):
+                    try:
+                        dumped = method()
+                    except Exception:
+                        dumped = None
+                    if isinstance(dumped, dict):
+                        payload = dumped
+                        break
+            if not isinstance(payload, dict):
+                try:
+                    attrs = vars(payload)
+                    if isinstance(attrs, dict):
+                        payload = {k: v for k, v in attrs.items() if not str(k).startswith("_")}
+                except Exception:
+                    pass
+        if isinstance(payload, dict):
+            raw_inner = payload.get("data")
+            if isinstance(raw_inner, str):
+                text = raw_inner.strip()
+                if text.startswith(("{", "[")):
+                    try:
+                        decoded = json.loads(text)
+                    except Exception:
+                        decoded = None
+                    if isinstance(decoded, dict):
+                        merged = dict(decoded)
+                        merged.update(payload)
+                        payload = merged
+        return payload
+
+    def _handle_host_webhook_message(self, event: Any = None) -> Any:
+        """MoviePilot EventType.WebhookMessage 事件处理入口。"""
+        if not bool(getattr(self, "_enabled", False)):
+            return None
+        try:
+            service = getattr(self, "_cascade_delete", None)
+            if service is None:
+                return None
+            data = getattr(event, "event_data", None)
+            if data is None and isinstance(event, dict):
+                data = event.get("event_data") or event
+            if data is None:
+                data = event
+            payload = self._coerce_host_webhook_payload(data)
+            return service.handle_emby_webhook(payload)
+        except Exception as exc:
+            _LOGGER.debug("PanHub 处理宿主 WebhookMessage 事件失败: %s", exc)
+            return None
+
+    def _register_host_webhook_event(self) -> bool:
+        """在可用宿主环境中注册 EventType.WebhookMessage 监听，离线环境安静跳过。"""
+        if not bool(getattr(self, "_enabled", False)):
+            return False
+        if bool(getattr(self, "_host_webhook_registered", False)):
+            return True
+        try:
+            try:
+                from app.core.event import eventmanager as host_eventmanager  # type: ignore
+            except Exception:
+                import importlib
+
+                host_eventmanager = getattr(importlib.import_module("app.core.event"), "eventmanager")
+            try:
+                from app.schemas.types import EventType  # type: ignore
+            except Exception:
+                import importlib
+
+                EventType = getattr(importlib.import_module("app.schemas.types"), "EventType")
+            webhook_event = getattr(EventType, "WebhookMessage", None)
+            if host_eventmanager is None or webhook_event is None:
+                return False
+            handler = self._handle_host_webhook_message
+            add_listener = getattr(host_eventmanager, "add_event_listener", None)
+            if callable(add_listener):
+                add_listener(webhook_event, handler)
+            else:
+                register = getattr(host_eventmanager, "register", None)
+                if not callable(register):
+                    return False
+                decorator = register(webhook_event)
+                if not callable(decorator):
+                    return False
+                decorator(handler)
+            self._host_webhook_handler = handler
+            self._host_webhook_event_type = webhook_event
+            self._host_webhook_manager = host_eventmanager
+            self._host_webhook_registered = True
+            return True
+        except Exception:
+            return False
+
+    def _unregister_host_webhook_event(self) -> None:
+        if not bool(getattr(self, "_host_webhook_registered", False)):
+            return
+        manager = getattr(self, "_host_webhook_manager", None)
+        event_type = getattr(self, "_host_webhook_event_type", None)
+        handler = getattr(self, "_host_webhook_handler", None)
+        if manager is not None:
+            for method_name in (
+                "remove_event_listener", "unregister", "deregister", "remove", "off"
+            ):
+                fn = getattr(manager, method_name, None)
+                if callable(fn):
+                    try:
+                        fn(event_type, handler)
+                        break
+                    except TypeError:
+                        try:
+                            fn(handler)
+                            break
+                        except Exception:
+                            continue
+                    except Exception:
+                        continue
+        self._host_webhook_registered = False
+        self._host_webhook_handler = None
+        self._host_webhook_event_type = None
+        self._host_webhook_manager = None
+
     def api_overview(self) -> Dict[str, Any]:
         """获取仪表板与详情页聚合状态。"""
         accounts = list(_field(self._config, "accounts", []) or [])
@@ -1573,6 +2009,7 @@ class PanHub(_PluginBase):
                 "media_refresh": refresh_status,
                 "host_emby": host_emby_status_payload,
                 "phase2": self._phase2_status_data(),
+                "cascade_delete": self._cascade_delete_status_data(),
             }
         )
 
@@ -4906,6 +5343,43 @@ class PanHub(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "分页查询榜单同步日志",
+            },
+            # ---- v0.6.0 Phase 3: 安全级联同步删除 ----
+            {
+                "path": "/cascade-delete/status",
+                "endpoint": self.api_cascade_delete_status,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取安全级联删除状态与熔断器统计",
+            },
+            {
+                "path": "/cascade-delete/logs",
+                "endpoint": self.api_cascade_delete_logs,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "分页查询级联删除审计日志",
+            },
+            {
+                "path": "/cascade-delete/dry-run",
+                "endpoint": self.api_cascade_delete_dry_run,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "只读 Dry-Run 演练级联删除预览计划",
+            },
+            {
+                "path": "/cascade-delete/reset-breaker",
+                "endpoint": self.api_cascade_delete_reset_breaker,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "手动解除级联删除滑动窗口熔断器",
+            },
+            {
+                "path": "/cascade-delete/webhook/emby",
+                "endpoint": self.api_cascade_delete_webhook_emby,
+                "methods": ["POST"],
+                "auth": "none",
+                "allow_anonymous": True,
+                "summary": "Emby/MoviePilot Webhook 回调入口（强制共享密钥校验）",
             },
         ]
 

@@ -167,6 +167,45 @@ export function createPanHubClient(api, pluginId = "PanHub") {
     async browseLocalDirs(params = {}) {
       return client.get("browse/local", params);
     },
+
+    /**
+     * 获取级联删除运行状态与熔断信息
+     */
+    async getCascadeDeleteStatus() {
+      return client.get("cascade-delete/status");
+    },
+
+    /**
+     * 查询级联删除审计日志（支持状态/触发源筛选与分页）
+     * @param {{ status?: string, trigger_source?: string, page?: number, page_size?: number }} params
+     */
+    async getCascadeDeleteLogs(params = {}) {
+      const cleaned = {};
+      if (params.status) cleaned.status = params.status;
+      if (params.trigger_source) cleaned.trigger_source = params.trigger_source;
+      if (params.page != null) cleaned.page = params.page;
+      if (params.page_size != null) cleaned.page_size = params.page_size;
+      return client.get("cascade-delete/logs", cleaned);
+    },
+
+    /**
+     * 执行级联删除安全演练（Dry-Run）
+     * @param {string | { path: string }} pathOrPayload
+     */
+    async dryRunCascadeDelete(pathOrPayload) {
+      const body =
+        pathOrPayload && typeof pathOrPayload === "object"
+          ? pathOrPayload
+          : { path: String(pathOrPayload || "") };
+      return client.post("cascade-delete/dry-run", body);
+    },
+
+    /**
+     * 解除级联删除批量熔断暂停状态
+     */
+    async resetCascadeBreaker() {
+      return client.post("cascade-delete/reset-breaker", {});
+    },
   };
 
   return client;
@@ -193,4 +232,20 @@ export function browseCloudDirs(api, params = {}, pluginId = "PanHub") {
 
 export function browseLocalDirs(api, params = {}, pluginId = "PanHub") {
   return createPanHubClient(api, pluginId).browseLocalDirs(params);
+}
+
+export function getCascadeDeleteStatus(api, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).getCascadeDeleteStatus();
+}
+
+export function getCascadeDeleteLogs(api, params = {}, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).getCascadeDeleteLogs(params);
+}
+
+export function dryRunCascadeDelete(api, pathOrPayload, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).dryRunCascadeDelete(pathOrPayload);
+}
+
+export function resetCascadeBreaker(api, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).resetCascadeBreaker();
 }

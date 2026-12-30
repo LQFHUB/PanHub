@@ -612,7 +612,7 @@ def test_p115_provider_capabilities_and_auth():
     caps = provider.capabilities()
     assert caps.qr_login and caps.cookie_auth and caps.checkin and caps.direct_link
     assert caps.incremental_changes is True
-    assert caps.transfer is True and caps.delete_to_recycle is False
+    assert caps.transfer is True and caps.delete_to_recycle is True
     assert caps.link_ua_required is True
 
     session = provider.validate_auth(AuthCredential(provider="p115", account_id="acc1", cookie=_fake_cookie()))
@@ -622,8 +622,8 @@ def test_p115_provider_capabilities_and_auth():
 
     with pytest.raises(ProviderError):
         provider.transfer(session, {})
-    with pytest.raises(NotImplementedError):
-        provider.delete_to_recycle(session, ["f1"])
+    dry = provider.delete_to_recycle(session, ["f1"], dry_run=True)
+    assert dry.success is True and dry.deleted_ids == ["f1"] and dry.failed == {}
     assert provider.sdk_status()["mode"] in ("sdk", "http_fallback", "unavailable")
     provider.close()
     assert client.cookie is not None

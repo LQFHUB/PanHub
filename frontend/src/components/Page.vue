@@ -46,6 +46,55 @@
 
     <!-- 唯一内容滚动区 -->
     <div class="panhub-modal-body">
+      <!-- 级联删除批量熔断顶部告警条 -->
+      <v-alert
+        v-if="cascadeDeleteStatus.circuit_open"
+        type="error"
+        variant="tonal"
+        density="compact"
+        rounded="lg"
+        border="start"
+        class="mb-3"
+      >
+        <div class="d-flex flex-wrap align-center justify-space-between ga-2">
+          <div class="ph-min-w-0">
+            <div class="d-flex flex-wrap align-center ga-2 font-weight-bold text-body-2">
+              <span>级联删除已触发批量熔断暂停</span>
+              <v-chip size="x-small" color="error" variant="flat">
+                {{ cascadeDeleteStatus.window_count ?? 0 }} / {{ cascadeDeleteStatus.max_batch_delete ?? 10 }}
+              </v-chip>
+            </div>
+            <div class="text-caption mt-1">
+              {{ cascadeDeleteStatus.circuit_reason || "短时间内触发过多删除，系统已自动熔断保护。" }}
+              <span v-if="cascadeDeleteStatus.circuit_opened_at" class="ml-2 opacity-80">
+                （{{ formatTimestamp(cascadeDeleteStatus.circuit_opened_at) }}）
+              </span>
+            </div>
+          </div>
+          <div class="d-flex align-center ga-1 flex-shrink-0">
+            <v-btn
+              size="x-small"
+              variant="tonal"
+              color="error"
+              prepend-icon="mdi-delete-clock-outline"
+              @click="openCascadeAuditDialog"
+            >
+              查看审计
+            </v-btn>
+            <v-btn
+              size="x-small"
+              color="error"
+              variant="flat"
+              prepend-icon="mdi-shield-refresh-outline"
+              :loading="resettingCascadeBreaker"
+              @click="requestResetCascadeBreaker"
+            >
+              一键解除熔断
+            </v-btn>
+          </div>
+        </div>
+      </v-alert>
+
       <!-- 接口异常顶部告警与重试 -->
       <v-alert
         v-if="fetchError"
@@ -219,17 +268,40 @@
           >
             运行日志
           </v-btn>
+          <v-btn
+            :color="cascadeDeleteStatus.circuit_open ? 'error' : undefined"
+            :variant="cascadeDeleteStatus.circuit_open ? 'tonal' : 'outlined'"
+            size="small"
+            prepend-icon="mdi-delete-clock-outline"
+            @click="openCascadeAuditDialog"
+          >
+            删除审计
+          </v-btn>
         </div>
 
-        <v-chip
-          size="small"
-          variant="tonal"
-          color="primary"
-          prepend-icon="mdi-compass-outline"
-          title="请在 MoviePilot 左侧导航栏「发现 → 影视榜单」打开榜单大厅"
-        >
-          侧边栏「发现 → 影视榜单」
-        </v-chip>
+        <div class="d-flex flex-wrap align-center ga-2">
+          <v-chip
+            size="small"
+            variant="tonal"
+            :color="cascadeModeBadge.color"
+            :prepend-icon="cascadeModeBadge.icon"
+            class="cursor-pointer"
+            :title="cascadeStatusTooltip"
+            @click="openCascadeAuditDialog"
+          >
+            级联删除：{{ cascadeModeBadge.label }}
+            <span v-if="cascadeSummarySuffix" class="ml-1 opacity-80">· {{ cascadeSummarySuffix }}</span>
+          </v-chip>
+          <v-chip
+            size="small"
+            variant="tonal"
+            color="primary"
+            prepend-icon="mdi-compass-outline"
+            title="请在 MoviePilot 左侧导航栏「发现 → 影视榜单」打开榜单大厅"
+          >
+            侧边栏「发现 → 影视榜单」
+          </v-chip>
+        </div>
       </div>
 
       <!-- 双栏平衡展示：最近运行动态 & 网盘账号摘要 -->
@@ -582,6 +654,272 @@
       </v-card>
     </v-dialog>
 
+    <!-- 级联删除审计弹窗 -->
+    <v-dialog v-model="cascadeAuditDialog.open" max-width="920" scrollable>
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="d-flex flex-wrap align-center justify-space-between ga-2 px-4 py-2">
+          <div class="d-flex align-center ga-2">
+            <v-icon icon="mdi-delete-clock-outline" color="primary" size="20" />
+            <span class="text-subtitle-1 font-weight-bold">级联删除审计记录</span>
+            <v-chip size="x-small" color="primary" variant="tonal">
+              共 {{ cascadeAuditDialog.total }} 条
+            </v-chip>
+            <v-chip
+              size="x-small"
+              :color="cascadeModeBadge.color"
+              variant="tonal"
+            >
+              {{ cascadeModeBadge.label }}
+            </v-chip>
+          </div>
+          <div class="d-flex align-center ga-1">
+            <v-btn
+              v-if="cascadeDeleteStatus.circuit_open"
+              size="x-small"
+              color="error"
+              variant="flat"
+              prepend-icon="mdi-shield-refresh-outline"
+              :loading="resettingCascadeBreaker"
+              @click="requestResetCascadeBreaker"
+            >
+              解除熔断
+            </v-btn>
+            <v-btn
+              size="small"
+              icon="mdi-refresh"
+              variant="text"
+              title="刷新审计日志"
+              :loading="cascadeAuditDialog.loading"
+              @click="fetchCascadeAuditLogs"
+            />
+            <v-btn
+              size="small"
+              icon="mdi-close"
+              variant="text"
+              @click="cascadeAuditDialog.open = false"
+            />
+          </div>
+        </v-card-title>
+        <v-divider />
+
+        <!-- 筛选条：状态 + 触发来源 -->
+        <div class="px-4 py-2 d-flex flex-wrap align-center justify-space-between ga-2">
+          <div class="d-flex flex-wrap align-center ga-2 flex-grow-1">
+            <v-select
+              v-model="cascadeAuditDialog.status"
+              :items="CASCADE_DELETE_STATUS_OPTIONS"
+              label="执行状态"
+              density="compact"
+              variant="outlined"
+              hide-details
+              style="max-width: 170px; min-width: 135px;"
+              @update:model-value="onAuditFilterChange"
+            />
+            <v-select
+              v-model="cascadeAuditDialog.triggerSource"
+              :items="CASCADE_TRIGGER_SOURCE_OPTIONS"
+              label="触发来源"
+              density="compact"
+              variant="outlined"
+              hide-details
+              style="max-width: 170px; min-width: 135px;"
+              @update:model-value="onAuditFilterChange"
+            />
+          </div>
+          <div class="text-caption text-medium-emphasis">
+            监听目录 {{ cascadeDeleteStatus.watched_dirs_count ?? 0 }} 个 ·
+            点击条目可展开路径明细
+          </div>
+        </div>
+        <v-divider />
+
+        <v-card-text class="pa-0" style="min-height: 280px; max-height: 58vh;">
+          <v-progress-linear v-if="cascadeAuditDialog.loading" indeterminate color="primary" />
+          <div v-if="cascadeLogsError && !cascadeAuditDialog.loading" class="pa-4">
+            <v-alert
+              type="error"
+              variant="tonal"
+              density="compact"
+              rounded="lg"
+              class="text-caption"
+            >
+              <div class="d-flex flex-wrap align-center justify-space-between ga-2">
+                <span>{{ cascadeLogsError }}</span>
+                <v-btn
+                  size="x-small"
+                  color="error"
+                  variant="flat"
+                  prepend-icon="mdi-refresh"
+                  :loading="cascadeAuditDialog.loading"
+                  @click="fetchCascadeAuditLogs"
+                >
+                  重试
+                </v-btn>
+              </div>
+            </v-alert>
+          </div>
+          <div
+            v-else-if="!cascadeAuditDialog.items.length && !cascadeAuditDialog.loading"
+            class="py-10 text-center text-caption text-medium-emphasis"
+          >
+            <v-icon icon="mdi-delete-empty-outline" size="32" class="mb-2 opacity-50" />
+            <div>当前筛选条件下暂无级联删除审计记录</div>
+          </div>
+
+          <div v-else class="ph-audit-list">
+            <div
+              v-for="(item, idx) in cascadeAuditDialog.items"
+              :key="item.id ?? `audit-${idx}`"
+              class="ph-audit-item"
+              :class="{ 'border-t': idx > 0 }"
+            >
+              <div
+                class="ph-audit-item__row"
+                role="button"
+                tabindex="0"
+                @click="toggleAuditExpand(item.id ?? idx)"
+                @keydown.enter.prevent="toggleAuditExpand(item.id ?? idx)"
+              >
+                <div class="ph-min-w-0 flex-grow-1">
+                  <div class="d-flex flex-wrap align-center ga-1 mb-1">
+                    <v-chip
+                      size="x-small"
+                      density="compact"
+                      :color="getCascadeStatusMeta(item.status).color"
+                      variant="flat"
+                    >
+                      {{ getCascadeStatusMeta(item.status).label }}
+                    </v-chip>
+                    <v-chip
+                      size="x-small"
+                      density="compact"
+                      :color="getCascadeSourceMeta(item.trigger_source).color"
+                      variant="tonal"
+                      :prepend-icon="getCascadeSourceMeta(item.trigger_source).icon"
+                    >
+                      {{ getCascadeSourceMeta(item.trigger_source).label }}
+                    </v-chip>
+                    <v-chip
+                      size="x-small"
+                      density="compact"
+                      :color="item.dry_run ? 'info' : item.to_recycle ? 'success' : 'warning'"
+                      variant="outlined"
+                    >
+                      {{ item.dry_run ? "演练 Dry-Run" : item.to_recycle ? "实删 · 回收站" : "实删 · 永久" }}
+                    </v-chip>
+                    <span class="text-caption text-medium-emphasis ml-auto">
+                      {{ formatTimestamp(item.created_at) }}
+                    </span>
+                  </div>
+
+                  <div class="ph-audit-path" :title="item.trigger_path">
+                    {{ item.trigger_path || "-" }}
+                  </div>
+
+                  <div class="d-flex flex-wrap align-center ga-2 mt-1 text-caption text-medium-emphasis">
+                    <span>硬链 {{ countDetailItems(item.deleted_hardlinks) }}</span>
+                    <span>·</span>
+                    <span>副文件 {{ countDetailItems(item.deleted_sidecars) }}</span>
+                    <span>·</span>
+                    <span>空目录 {{ countDetailItems(item.deleted_dirs) }}</span>
+                    <span>·</span>
+                    <span :class="item.cloud_deleted ? 'text-success font-weight-medium' : ''">
+                      网盘源文件：{{ item.cloud_deleted ? (item.dry_run ? "计划删除" : "已删除") : "未删除" }}
+                    </span>
+                  </div>
+
+                  <div v-if="item.message" class="text-caption mt-1 opacity-80">
+                    {{ item.message }}
+                  </div>
+                </div>
+
+                <v-icon
+                  :icon="isAuditExpanded(item.id ?? idx) ? 'mdi-chevron-up' : 'mdi-chevron-down'"
+                  size="18"
+                  class="text-medium-emphasis ml-2 flex-shrink-0"
+                />
+              </div>
+
+              <!-- 展开明细 -->
+              <div v-if="isAuditExpanded(item.id ?? idx)" class="ph-audit-detail">
+                <div v-if="item.cloud_path || item.cloud_file_id" class="mb-2">
+                  <div class="ph-audit-detail__label">网盘源文件信息</div>
+                  <div class="ph-mono-code">
+                    {{ item.cloud_path || "-" }}
+                    <span v-if="item.provider || item.cloud_file_id" class="text-medium-emphasis ml-2">
+                      ({{ item.provider || "cloud" }}{{ item.cloud_file_id ? ` / ID: ${item.cloud_file_id}` : "" }})
+                    </span>
+                  </div>
+                </div>
+                <div v-if="toDetailList(item.deleted_hardlinks).length" class="mb-2">
+                  <div class="ph-audit-detail__label">硬链接清理列表</div>
+                  <ul class="ph-audit-detail__list">
+                    <li v-for="(p, pIdx) in toDetailList(item.deleted_hardlinks)" :key="`ahl-${pIdx}`">{{ p }}</li>
+                  </ul>
+                </div>
+                <div v-if="toDetailList(item.deleted_sidecars).length" class="mb-2">
+                  <div class="ph-audit-detail__label">副文件清理列表</div>
+                  <ul class="ph-audit-detail__list">
+                    <li v-for="(p, pIdx) in toDetailList(item.deleted_sidecars)" :key="`asc-${pIdx}`">{{ p }}</li>
+                  </ul>
+                </div>
+                <div v-if="toDetailList(item.deleted_dirs).length" class="mb-2">
+                  <div class="ph-audit-detail__label">空目录清理列表</div>
+                  <ul class="ph-audit-detail__list">
+                    <li v-for="(p, pIdx) in toDetailList(item.deleted_dirs)" :key="`adir-${pIdx}`">{{ p }}</li>
+                  </ul>
+                </div>
+                <div
+                  v-if="!item.cloud_path && !item.cloud_file_id && !toDetailList(item.deleted_hardlinks).length && !toDetailList(item.deleted_sidecars).length && !toDetailList(item.deleted_dirs).length"
+                  class="text-caption text-medium-emphasis"
+                >
+                  无额外路径明细记录
+                </div>
+              </div>
+            </div>
+          </div>
+        </v-card-text>
+        <v-divider />
+        <v-card-actions class="px-4 py-2 d-flex align-center justify-space-between">
+          <div class="d-flex align-center ga-2 text-caption text-medium-emphasis">
+            <span>第 {{ cascadeAuditDialog.page }} / {{ cascadeAuditTotalPages }} 页</span>
+            <v-btn
+              size="x-small"
+              variant="tonal"
+              :disabled="cascadeAuditDialog.page <= 1 || cascadeAuditDialog.loading"
+              @click="changeAuditPage(cascadeAuditDialog.page - 1)"
+            >
+              上一页
+            </v-btn>
+            <v-btn
+              size="x-small"
+              variant="tonal"
+              :disabled="cascadeAuditDialog.page >= cascadeAuditTotalPages || cascadeAuditDialog.loading"
+              @click="changeAuditPage(cascadeAuditDialog.page + 1)"
+            >
+              下一页
+            </v-btn>
+          </div>
+          <v-btn variant="text" size="small" @click="cascadeAuditDialog.open = false">关闭</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- 解除熔断二次确认弹窗 -->
+    <ConfirmDialog
+      v-model="resetBreakerConfirmOpen"
+      title="确认解除级联删除熔断？"
+      message="解除熔断后，级联删除将恢复响应 Emby 与本地文件删除事件。"
+      warning-text="请先通过「删除审计」确认触发熔断的异常删除已排查完毕，避免恢复后继续批量误删。"
+      confirm-text="确认解除熔断"
+      cancel-text="暂不解除"
+      color="error"
+      alert-type="warning"
+      icon="mdi-shield-refresh-outline"
+      :loading="resettingCascadeBreaker"
+      @confirm="confirmResetCascadeBreaker"
+    />
+
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
@@ -592,11 +930,20 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import "../styles/panhub.css";
 import { createPanHubClient, extractErrorMessage } from "../api/http.js";
-import { formatBytes, formatDuration, formatTimestamp } from "../config/fields.js";
+import {
+  CASCADE_DELETE_STATUS_OPTIONS,
+  CASCADE_TRIGGER_SOURCE_OPTIONS,
+  formatBytes,
+  formatDuration,
+  formatTimestamp,
+  getCascadeSourceMeta,
+  getCascadeStatusMeta,
+} from "../config/fields.js";
 import { useAccounts } from "../composables/useAccounts.js";
 import { useSync } from "../composables/useSync.js";
 import { useSnackbar } from "../composables/useSnackbar.js";
 import { copyToClipboard } from "../utils/clipboard.js";
+import ConfirmDialog from "./dialogs/ConfirmDialog.vue";
 
 const props = defineProps({
   api: { type: Object, required: true },
@@ -648,6 +995,23 @@ const logDialog = reactive({
   entries: [],
 });
 
+const resetBreakerConfirmOpen = ref(false);
+const resettingCascadeBreaker = ref(false);
+const cascadeStatusOverride = ref(null);
+const cascadeLogsError = ref("");
+
+const cascadeAuditDialog = reactive({
+  open: false,
+  loading: false,
+  status: "",
+  triggerSource: "",
+  page: 1,
+  pageSize: 15,
+  total: 0,
+  items: [],
+  expandedKeys: {},
+});
+
 const logLevelOptions = [
   { value: "all", label: "全部" },
   { value: "info", label: "信息" },
@@ -689,6 +1053,87 @@ const chartSubTotal = computed(() => chartSubs.value.length);
 
 const currentSync = computed(() => syncStatus.value?.current || overview.value?.last_sync || null);
 const isSyncRunning = computed(() => currentSync.value?.status === "running");
+
+const cascadeDeleteStatus = computed(() => {
+  const fromOverview =
+    overview.value?.cascade_delete && typeof overview.value.cascade_delete === "object"
+      ? overview.value.cascade_delete
+      : {};
+  const fromOverride =
+    cascadeStatusOverride.value && typeof cascadeStatusOverride.value === "object"
+      ? cascadeStatusOverride.value
+      : {};
+  return {
+    enabled: false,
+    dry_run: true,
+    to_recycle: true,
+    watcher_running: false,
+    watcher_backend: "",
+    watched_dirs_count: 0,
+    circuit_open: false,
+    circuit_reason: "",
+    circuit_opened_at: null,
+    window_count: 0,
+    max_batch_delete: 10,
+    stats: { total: 0, planned: 0, succeeded: 0, skipped: 0, blocked: 0, circuit_open: 0, failed: 0 },
+    ...fromOverview,
+    ...fromOverride,
+    stats: {
+      total: 0,
+      planned: 0,
+      succeeded: 0,
+      skipped: 0,
+      blocked: 0,
+      circuit_open: 0,
+      failed: 0,
+      ...(fromOverview.stats || {}),
+      ...(fromOverride.stats || {}),
+    },
+  };
+});
+
+const cascadeModeBadge = computed(() => {
+  const st = cascadeDeleteStatus.value;
+  if (st.circuit_open) {
+    return { label: "已熔断", color: "error", icon: "mdi-flash-alert-outline" };
+  }
+  if (!st.enabled) {
+    return { label: "未启用", color: "default", icon: "mdi-shield-off-outline" };
+  }
+  if (st.dry_run) {
+    return { label: "演练 Dry-Run", color: "info", icon: "mdi-flask-outline" };
+  }
+  return {
+    label: st.to_recycle ? "运行中" : "运行中(永久删)",
+    color: st.to_recycle ? "success" : "warning",
+    icon: st.to_recycle ? "mdi-delete-sweep-outline" : "mdi-delete-alert-outline",
+  };
+});
+
+const cascadeSummarySuffix = computed(() => {
+  const st = cascadeDeleteStatus.value;
+  const parts = [];
+  if (st.enabled || (st.watched_dirs_count ?? 0) > 0) {
+    parts.push(`监听 ${st.watched_dirs_count ?? 0} 目录`);
+  }
+  const total = st.stats?.total ?? 0;
+  if (total > 0) {
+    parts.push(`审计 ${total} 条`);
+  }
+  return parts.join(" · ");
+});
+
+const cascadeStatusTooltip = computed(() => {
+  const st = cascadeDeleteStatus.value;
+  const engine = st.watcher_backend ? `监听引擎：${st.watcher_backend}` : "未启动文件监听";
+  return `级联删除：${cascadeModeBadge.value.label} · ${engine} · 监听目录 ${st.watched_dirs_count ?? 0} 个 · 累计审计 ${st.stats?.total ?? 0} 条（点击查看删除审计）`;
+});
+
+const cascadeAuditTotalPages = computed(() => {
+  const total = Number(cascadeAuditDialog.total || 0);
+  const size = Number(cascadeAuditDialog.pageSize || 15);
+  return Math.max(1, Math.ceil(total / size));
+});
 
 const mediaWarpBadge = computed(() => {
   const s = mediaWarpStatus.value;
@@ -1008,7 +1453,104 @@ async function fetchSubCounts() {
 }
 
 async function refreshAll() {
+  cascadeStatusOverride.value = null;
   await Promise.allSettled([fetchAll(), fetchAccounts(), fetchSubCounts()]);
+}
+
+function requestResetCascadeBreaker() {
+  resetBreakerConfirmOpen.value = true;
+}
+
+async function confirmResetCascadeBreaker() {
+  resettingCascadeBreaker.value = true;
+  try {
+    const client = createPanHubClient(props.api, props.pluginId);
+    const data = await client.resetCascadeBreaker();
+    if (data && typeof data === "object") {
+      cascadeStatusOverride.value = data;
+    }
+    resetBreakerConfirmOpen.value = false;
+    success("已解除级联删除批量熔断暂停");
+    await fetchAll();
+    cascadeStatusOverride.value = null;
+    if (cascadeAuditDialog.open) {
+      fetchCascadeAuditLogs();
+    }
+  } catch (err) {
+    showError(extractErrorMessage(err, "解除熔断失败"));
+  } finally {
+    resettingCascadeBreaker.value = false;
+  }
+}
+
+function toDetailList(val) {
+  if (Array.isArray(val)) return val.map((item) => String(item || "").trim()).filter(Boolean);
+  if (typeof val === "string" && val.trim()) {
+    try {
+      const parsed = JSON.parse(val);
+      if (Array.isArray(parsed)) return parsed.map((item) => String(item || "").trim()).filter(Boolean);
+    } catch {
+      return [val.trim()];
+    }
+  }
+  return [];
+}
+
+function countDetailItems(val) {
+  if (Array.isArray(val)) return val.length;
+  if (typeof val === "number" && !Number.isNaN(val)) return val;
+  return toDetailList(val).length;
+}
+
+function toggleAuditExpand(key) {
+  const k = String(key);
+  cascadeAuditDialog.expandedKeys[k] = !cascadeAuditDialog.expandedKeys[k];
+}
+
+function isAuditExpanded(key) {
+  return Boolean(cascadeAuditDialog.expandedKeys[String(key)]);
+}
+
+async function fetchCascadeAuditLogs() {
+  cascadeAuditDialog.loading = true;
+  cascadeLogsError.value = "";
+  try {
+    const client = createPanHubClient(props.api, props.pluginId);
+    const data = await client.getCascadeDeleteLogs({
+      status: cascadeAuditDialog.status || undefined,
+      trigger_source: cascadeAuditDialog.triggerSource || undefined,
+      page: cascadeAuditDialog.page,
+      page_size: cascadeAuditDialog.pageSize,
+    });
+    cascadeAuditDialog.items = Array.isArray(data?.items) ? data.items : [];
+    cascadeAuditDialog.total = Number(data?.total ?? cascadeAuditDialog.items.length);
+    cascadeAuditDialog.page = Number(data?.page ?? cascadeAuditDialog.page);
+    cascadeAuditDialog.expandedKeys = {};
+  } catch (err) {
+    const msg = extractErrorMessage(err, "加载级联删除审计记录失败");
+    cascadeLogsError.value = msg;
+    showError(msg);
+  } finally {
+    cascadeAuditDialog.loading = false;
+  }
+}
+
+function openCascadeAuditDialog() {
+  cascadeAuditDialog.open = true;
+  cascadeAuditDialog.page = 1;
+  fetchCascadeAuditLogs();
+}
+
+function onAuditFilterChange() {
+  cascadeAuditDialog.page = 1;
+  fetchCascadeAuditLogs();
+}
+
+function changeAuditPage(nextPage) {
+  const clamped = Math.min(cascadeAuditTotalPages.value, Math.max(1, nextPage));
+  if (clamped === cascadeAuditDialog.page) return;
+  cascadeAuditDialog.page = clamped;
+  fetchCascadeAuditLogs();
 }
 
 async function onTriggerSync(mode) {
@@ -1178,5 +1720,60 @@ onUnmounted(() => {
   word-break: break-word;
   max-height: 220px;
   overflow-y: auto;
+}
+
+.ph-audit-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.ph-audit-item__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 10px 16px;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.ph-audit-item__row:hover {
+  background-color: rgba(var(--v-theme-on-surface), 0.03);
+}
+
+.ph-audit-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  word-break: break-all;
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.ph-audit-detail {
+  padding: 10px 16px 12px;
+  background-color: rgba(var(--v-theme-on-surface), 0.025);
+  border-top: 1px dashed rgba(var(--v-border-color), calc(var(--v-border-opacity) * 0.8));
+}
+
+.ph-audit-detail__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(var(--v-theme-on-surface), 0.68);
+  margin-bottom: 4px;
+}
+
+.ph-audit-detail__list {
+  margin: 0;
+  padding-left: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.ph-mono-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
 }
 </style>

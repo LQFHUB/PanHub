@@ -306,8 +306,11 @@ def test_full_sync_path_traversal_absolute_and_symlink_escape_blocked(tmp_path: 
                 _file("evil1", "../escape.mkv"),
                 _file("evil2", "/etc/passwd.mkv"),
                 _file("evil3", "sub/../../escape2.mkv"),
-                _file("evil4", "linkdir/escape3.mkv"),
+                _file("d_link", "linkdir", is_dir=True),
                 _file("ok", "safe.mkv"),
+            ],
+            "d_link": [
+                _file("evil4", "escape3.mkv", parent_id="d_link"),
             ],
         },
         path_dirs={"/media": "root"},

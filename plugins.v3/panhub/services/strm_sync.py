@@ -140,6 +140,7 @@ class StrmSyncService:
         sessions: Optional[dict[Any, Any]] = None,
         session_resolver: Any = None,
         provider_factory: Any = None,
+        cascade_delete: Any = None,
         logger: Any = None,
     ) -> None:
         """初始化资产库、驱动注册表、302 网关与媒体刷新服务引用。"""
@@ -156,6 +157,7 @@ class StrmSyncService:
         self.sessions = sessions if sessions is not None else {}
         self.session_resolver = session_resolver
         self.provider_factory = provider_factory
+        self.cascade_delete = cascade_delete
         self.logger = logger if logger is not None else _DEFAULT_LOGGER
         self._session_cache: dict[tuple[str, str], AuthSession] = {}
         self._last_result: Optional[dict[str, Any]] = None
@@ -351,6 +353,36 @@ class StrmSyncService:
         safe_name = _validate_component(name)
         return Path(safe_name).with_suffix(".strm").name
 
+    @staticmethod
+    def _sanitize_local_segment(name: str) -> str:
+        """将合法的云端单段名称清洗为安全的本地文件系统路径段。
+
+        先执行严格恶意路径拦截（空、``.``/``..``、空字节、绝对路径、含 ``..`` 子段），
+        再对 115 允许但本地文件系统不允许的分隔符/控制字符做可逆清洗。
+        """
+        text = str(name or "")
+        if not text or text in (".", "..") or "\x00" in text:
+            raise ValueError(f"非法文件名: {name!r}")
+        if text.startswith("/") or text.startswith("\\"):
+            raise ValueError(f"非法路径分量: {name!r}")
+        for piece in text.replace("\\", "/").split("/"):
+            if piece == "..":
+                raise ValueError(f"非法路径分量: {name!r}")
+        cleaned = text.replace("/", "\uff0f").replace("\\", "_")
+        cleaned = "".join(ch for ch in cleaned if ord(ch) >= 32)
+        if not cleaned or cleaned in (".", ".."):
+            raise ValueError(f"非法文件名: {name!r}")
+        return _validate_component(cleaned)
+
+    def _local_strm_parts(self, rel_parts: Iterable[str]) -> list[str]:
+        """将云端相对路径分量逐段清洗并转换为本地 ``.strm`` 相对路径分量。"""
+        parts = [str(p) for p in rel_parts]
+        if not parts:
+            raise ValueError("目标路径为空")
+        sanitized = [self._sanitize_local_segment(p) for p in parts[:-1]]
+        sanitized.append(self._strm_component(self._sanitize_local_segment(parts[-1])))
+        return sanitized
+
     def _safe_target_path(self, root: Path, rel_parts: Iterable[str]) -> Path:
         """在根目录内安全构造目标路径，拦截穿越与符号链接逃逸。"""
         parts = [_validate_component(str(p)) for p in rel_parts]
@@ -367,6 +399,71 @@ class StrmSyncService:
             raise ValueError("拒绝写入符号链接路径")
         return candidate
 
+    def _allocate_unique_strm_target(
+        self,
+        root: Path,
+        rel_parts: Iterable[str],
+        file_id: str,
+        used_targets: dict[str, str],
+    ) -> tuple[Path, list[str]]:
+        """在根目录内为目标文件分配唯一的 ``.strm`` 本地路径。
+
+        同时检查本次同步内的 ``used_targets`` 与资产表中已登记的 ``strm_path``，
+        若同名路径归属不同 ``file_id`` 则依次追加 ``[file_id[:8]]``、``[file_id]``、
+        ``[file_id_idx]`` 消歧，确保全量同步与增量事件落盘行为完全一致。
+        """
+        local_parts = self._local_strm_parts(rel_parts)
+        parent_parts = list(local_parts[:-1])
+        base_name = local_parts[-1]
+        stem = base_name[:-5] if base_name.lower().endswith(".strm") else Path(base_name).stem
+        fid_token = str(file_id or "").replace("/", "_").replace("\\", "_").replace("\x00", "")
+        candidates: list[str] = []
+
+        def add_candidate(name: str) -> None:
+            try:
+                safe_name = self._sanitize_local_segment(name)
+            except ValueError:
+                return
+            if safe_name not in candidates:
+                candidates.append(safe_name)
+
+        add_candidate(base_name)
+        if fid_token:
+            add_candidate(f"{stem} [{fid_token[:8]}].strm")
+            add_candidate(f"{stem} [{fid_token}].strm")
+            idx = 1
+            while len(candidates) < 1000:
+                add_candidate(f"{stem} [{fid_token}_{idx}].strm")
+                idx += 1
+        else:
+            idx = 1
+            while len(candidates) < 1000:
+                add_candidate(f"{stem} [unknown_{idx}].strm")
+                idx += 1
+
+        def is_conflict(target: Path, resolved_key: str) -> bool:
+            owner = used_targets.get(resolved_key)
+            if owner is not None and str(owner) != str(file_id):
+                return True
+            for probe in dict.fromkeys((str(target), resolved_key)):
+                try:
+                    asset = self.store.get_by_strm_path(probe)
+                except Exception:
+                    asset = None
+                if asset is not None and str(asset.file_id) != str(file_id):
+                    return True
+            return False
+
+        for candidate in candidates:
+            candidate_parts = parent_parts + [candidate]
+            target = self._safe_target_path(root, candidate_parts)
+            resolved_key = str(target.resolve(strict=False))
+            if is_conflict(target, resolved_key):
+                continue
+            used_targets[resolved_key] = str(file_id)
+            return target, candidate_parts
+        raise ValueError(f"无法为 {base_name} 分配唯一的 STRM 目标路径")
+
     def _safe_remove_file(self, root: Path, path_or_text: Union[str, Path]) -> bool:
         """仅在目标位于根目录内且为普通文件时安全删除本地文件。"""
         if not path_or_text:
@@ -382,6 +479,14 @@ class StrmSyncService:
                 return False
             if not resolved.exists() or not resolved.is_file():
                 return False
+            cascade = getattr(self, "cascade_delete", None)
+            if cascade is not None:
+                try:
+                    register = getattr(cascade, "register_sync_suppression", None)
+                    if callable(register):
+                        register([str(resolved)])
+                except Exception:
+                    pass
             resolved.unlink()
             return True
         except (OSError, ValueError):
@@ -630,6 +735,11 @@ class StrmSyncService:
                         continue
                     if not self._matches_media(info, name, child_remote):
                         continue
+                    try:
+                        if hasattr(item, "path_segments"):
+                            item.path_segments = list(rel_prefix) + [name]
+                    except Exception:
+                        pass
                     results.append((item, list(rel_prefix) + [name], child_remote))
                 next_cursor = _get(page, "next_cursor", None) if not isinstance(page, list) else None
                 if not next_cursor or next_cursor == cursor:
@@ -883,6 +993,7 @@ class StrmSyncService:
                 summary["total"] += len(scanned)
                 expected_paths: set[str] = set()
                 seen_file_ids: set[str] = set()
+                used_targets: dict[str, str] = {}
                 account_cfg = self._config_account(account_id)
                 user_agent = str(_get(_get(account_cfg, "auth", None), "user_agent", "") or "") or None
                 for cloud_file, rel_parts, cloud_path in scanned:
@@ -892,9 +1003,11 @@ class StrmSyncService:
                         continue
                     seen_file_ids.add(file_id)
                     try:
-                        strm_rel = list(rel_parts[:-1]) + [self._strm_component(rel_parts[-1])]
-                        target = self._safe_target_path(root, strm_rel)
-                        expected_paths.add(str(target.resolve(strict=False)))
+                        target, strm_rel = self._allocate_unique_strm_target(
+                            root, rel_parts, file_id, used_targets
+                        )
+                        resolved_key = str(target.resolve(strict=False))
+                        expected_paths.add(resolved_key)
                         if target.exists() and info["conflict"] == "skip" and not force:
                             summary["skipped"] += 1
                             self._upsert_asset(
@@ -1048,7 +1161,7 @@ class StrmSyncService:
                 "status": "missing",
                 "sync_version": sync_version if sync_version is not None else asset.sync_version,
                 "deleted_at": asset.deleted_at,
-                "delete_source": asset.delete_source,
+                "delete_source": "sync",
                 "delete_cooldown_until": asset.delete_cooldown_until,
                 "cascade_state": asset.cascade_state or "none",
             }
@@ -1183,6 +1296,28 @@ class StrmSyncService:
             "remote_path": remote_path,
         }
 
+    def _event_rel_parts(
+        self,
+        info: dict[str, Any],
+        remote_path: Optional[str],
+        raw_name: Any,
+        event_segments: Optional[list[str]],
+    ) -> Optional[list[str]]:
+        """计算事件相对映射根目录的路径分量，优先使用 path_segments 并保留含分隔符文件名。"""
+        if event_segments:
+            return list(event_segments)
+        if not remote_path:
+            return None
+        rel = self._relative_parts(info["remote_path"], remote_path)
+        if rel is None:
+            return None
+        name_text = str(raw_name or "")
+        if name_text and ("/" in name_text or "\\" in name_text):
+            name_parts = [p for p in name_text.replace("\\", "/").split("/") if p and p != "."]
+            if name_parts and len(rel) >= len(name_parts) and rel[-len(name_parts):] == name_parts:
+                return list(rel[:-len(name_parts)]) + [name_text]
+        return rel
+
     def apply_event(
         self,
         provider: Any,
@@ -1235,9 +1370,12 @@ class StrmSyncService:
         if remote_path:
             remote_path = _normalize_remote_path(str(remote_path))
         name_hint = self._event_get(event, "name", "file_name")
-        if not remote_path and name_hint:
-            # 事件只带文件名时，回退到匹配映射的根目录拼接
-            pass
+        path_segments_raw = self._event_get(event, "path_segments", "segments")
+        event_segments: Optional[list[str]] = None
+        if isinstance(path_segments_raw, (list, tuple)) and path_segments_raw:
+            parsed_segments = [str(part) for part in path_segments_raw if str(part or "").strip()]
+            if parsed_segments:
+                event_segments = parsed_segments
         existing = None
         if file_id:
             try:
@@ -1256,6 +1394,12 @@ class StrmSyncService:
                     break
             if not matched_any:
                 remote_path = f"/{name_hint}"
+        if not remote_path and event_segments:
+            for info in self._select_mappings(account_ids=[account_id]):
+                if info["provider"] == provider_id:
+                    root = info["remote_path"].rstrip("/") or ""
+                    remote_path = _normalize_remote_path(root + "/" + "/".join(event_segments))
+                    break
 
         mapping_matches = self._find_matching_mappings(provider_id, account_id, remote_path, mappings)
         if existing is not None and existing.mapping_id and not mapping_matches:
@@ -1274,10 +1418,11 @@ class StrmSyncService:
                 except Exception as exc:
                     errors.append(str(exc))
                     continue
-                roots.append((root, info, rel))
-                if remote_path and rel:
+                effective_rel = self._event_rel_parts(info, remote_path, name_hint, event_segments)
+                roots.append((root, info, effective_rel))
+                if remote_path and effective_rel:
                     try:
-                        target_rel = list(rel[:-1]) + [self._strm_component(rel[-1])]
+                        target_rel = self._local_strm_parts(effective_rel)
                         candidate_paths.append(str(self._safe_target_path(root, target_rel)))
                     except Exception as exc:
                         errors.append(f"清理路径非法: {exc}")
@@ -1348,6 +1493,8 @@ class StrmSyncService:
         # move/rename：若事件携带旧路径或资产已有旧 strm_path，先清理旧本地文件
         old_paths: list[str] = []
         if action == "move":
+            if existing is not None and existing.strm_path:
+                old_paths.append(existing.strm_path)
             old_remote = self._event_get(
                 event, "old_remote_path", "old_path", "old_remote", "previous_path"
             )
@@ -1365,7 +1512,7 @@ class StrmSyncService:
                     if old_rel:
                         try:
                             root = self._safe_root(info["local_path"])
-                            old_target_rel = list(old_rel[:-1]) + [self._strm_component(old_rel[-1])]
+                            old_target_rel = self._local_strm_parts(old_rel)
                             old_paths.append(str(self._safe_target_path(root, old_target_rel)))
                         except Exception:
                             pass
@@ -1375,12 +1522,10 @@ class StrmSyncService:
                         try:
                             root = self._safe_root(info["local_path"])
                             old_rel = list(rel[:-1]) + [str(old_name)]
-                            old_target_rel = old_rel[:-1] + [self._strm_component(old_rel[-1])]
+                            old_target_rel = self._local_strm_parts(old_rel)
                             old_paths.append(str(self._safe_target_path(root, old_target_rel)))
                         except Exception:
                             pass
-            if existing is not None and existing.strm_path:
-                old_paths.append(existing.strm_path)
         version = self._next_sync_version() if not dry_run else int(
             self.store.get_kv("panhub", "strm_sync_version") or 1
         )
@@ -1397,8 +1542,10 @@ class StrmSyncService:
             path=remote_path,
             mtime=meta["mtime"],
         )
+        used_targets: dict[str, str] = {}
         for info, rel in mapping_matches:
-            if not rel:
+            effective_rel = self._event_rel_parts(info, remote_path, cloud_file.name, event_segments)
+            if not effective_rel:
                 continue
             if not self._matches_media(info, cloud_file.name, remote_path):
                 continue
@@ -1406,8 +1553,9 @@ class StrmSyncService:
                 if info["extensions"] and not any(cloud_file.name.lower().endswith(ext) for ext in info["extensions"]):
                     continue
                 root = self._safe_root(info["local_path"])
-                strm_rel = list(rel[:-1]) + [self._strm_component(rel[-1])]
-                target = self._safe_target_path(root, strm_rel)
+                target, strm_rel = self._allocate_unique_strm_target(
+                    root, effective_rel, meta["file_id"], used_targets
+                )
                 new_targets.add(str(target.resolve(strict=False)))
                 url = self._build_url(info, provider_id, account_id, cloud_file)
                 write_action = self._write_strm(

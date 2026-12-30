@@ -19,7 +19,7 @@
             </v-chip>
           </div>
           <div class="ph-modal-subtitle text-truncate">
-            网盘账号 · STRM 与刷新 · 302 与 MediaWarp · 搜索转存 · 榜单通知
+            网盘账号 · STRM 与刷新 · 302 与 MediaWarp · 搜索转存 · 榜单通知 · 级联删除
           </div>
         </div>
       </div>
@@ -68,6 +68,9 @@
         </v-tab>
         <v-tab value="charts_notify" prepend-icon="mdi-movie-star-outline">
           榜单与通知
+        </v-tab>
+        <v-tab value="cascade_delete" prepend-icon="mdi-delete-sweep-outline">
+          级联删除
         </v-tab>
       </v-tabs>
     </div>
@@ -2320,6 +2323,955 @@
             </v-expansion-panel>
           </v-expansion-panels>
         </v-window-item>
+
+        <!-- ==================== Tab 6: 级联删除 ==================== -->
+        <v-window-item value="cascade_delete">
+          <!-- 顶部安全状态横幅（4 种状态：已熔断 / 已关闭 / 演练模式 / 已启用实删） -->
+          <div class="mb-3">
+            <!-- 状态 1：已触发熔断暂停 -->
+            <v-alert
+              v-if="cascadeBannerMode === 'circuit_open'"
+              type="error"
+              variant="tonal"
+              rounded="lg"
+              density="compact"
+              border="start"
+            >
+              <div class="d-flex flex-wrap align-center justify-space-between ga-2">
+                <div class="ph-min-w-0">
+                  <div class="d-flex flex-wrap align-center ga-2 font-weight-bold text-body-2">
+                    <span>级联删除已触发批量熔断暂停</span>
+                    <v-chip size="x-small" color="error" variant="flat">
+                      窗口计数 {{ cascadeStatus.window_count ?? 0 }} / {{ cascadeStatus.max_batch_delete ?? form.cascade_delete.max_batch_delete }}
+                    </v-chip>
+                    <v-chip size="x-small" color="error" variant="outlined">
+                      时间窗 {{ cascadeStatus.window_seconds ?? form.cascade_delete.circuit_window_seconds }} 秒
+                    </v-chip>
+                  </div>
+                  <div class="text-caption mt-1">
+                    熔断原因：{{ cascadeStatus.circuit_reason || "短时间内删除数量超过安全阈值，已自动暂停后续删除操作" }}
+                    <span v-if="cascadeStatus.circuit_opened_at" class="ml-2 opacity-80">
+                      （触发于 {{ formatTimestamp(cascadeStatus.circuit_opened_at) }}）
+                    </span>
+                  </div>
+                  <div class="text-caption opacity-80 mt-1">
+                    排查异常删除来源并确认安全后，点击右侧「一键解除熔断」恢复运行。
+                  </div>
+                </div>
+                <div class="d-flex align-center ga-1 flex-shrink-0">
+                  <v-btn
+                    size="small"
+                    color="error"
+                    variant="flat"
+                    prepend-icon="mdi-shield-refresh-outline"
+                    :loading="resettingBreaker"
+                    @click="handleResetCascadeBreaker"
+                  >
+                    一键解除熔断
+                  </v-btn>
+                  <v-btn
+                    size="small"
+                    icon="mdi-refresh"
+                    variant="text"
+                    title="刷新级联删除状态"
+                    :loading="loadingCascadeStatus"
+                    @click="fetchCascadeStatus"
+                  />
+                </div>
+              </div>
+            </v-alert>
+
+            <!-- 状态 2：已关闭 -->
+            <v-alert
+              v-else-if="cascadeBannerMode === 'disabled'"
+              color="secondary"
+              variant="tonal"
+              rounded="lg"
+              density="compact"
+              icon="mdi-shield-off-outline"
+            >
+              <div class="d-flex flex-wrap align-center justify-space-between ga-2">
+                <div class="ph-min-w-0">
+                  <div class="font-weight-bold text-body-2">级联删除当前已关闭（安全待机）</div>
+                  <div class="text-caption mt-1">
+                    不会响应 Emby 或本地文件删除事件。建议先使用下方「安全演练（Dry-Run）」验证路径映射与清理范围，确认无误后再开启。
+                  </div>
+                </div>
+                <v-btn
+                  size="x-small"
+                  variant="text"
+                  prepend-icon="mdi-refresh"
+                  :loading="loadingCascadeStatus"
+                  @click="fetchCascadeStatus"
+                >
+                  刷新状态
+                </v-btn>
+              </div>
+            </v-alert>
+
+            <!-- 状态 3：演练模式（Dry-Run） -->
+            <v-alert
+              v-else-if="cascadeBannerMode === 'dry_run'"
+              type="info"
+              variant="tonal"
+              rounded="lg"
+              density="compact"
+              border="start"
+            >
+              <div class="d-flex flex-wrap align-center justify-space-between ga-2">
+                <div class="ph-min-w-0">
+                  <div class="d-flex flex-wrap align-center ga-2 font-weight-bold text-body-2">
+                    <span>演练模式（Dry-Run）运行中</span>
+                    <v-chip size="x-small" color="info" variant="flat">
+                      仅记录审计，绝不真删
+                    </v-chip>
+                    <v-chip size="x-small" color="info" variant="outlined">
+                      监听引擎：{{ cascadeWatcherLabel }} · 受监控目录 {{ cascadeStatus.watched_dirs_count ?? 0 }} 个
+                    </v-chip>
+                  </div>
+                  <div class="text-caption mt-1">
+                    收到删除事件时仅生成计划并写入审计日志，绝不删除本地硬链、副文件、目录或网盘源文件。确认演练日志符合预期后再关闭演练模式。
+                  </div>
+                </div>
+                <v-btn
+                  size="x-small"
+                  variant="text"
+                  prepend-icon="mdi-refresh"
+                  :loading="loadingCascadeStatus"
+                  @click="fetchCascadeStatus"
+                >
+                  刷新状态
+                </v-btn>
+              </div>
+            </v-alert>
+
+            <!-- 状态 4：已启用实删（区分 115 回收站保护 / 永久删除警示） -->
+            <v-alert
+              v-else
+              :type="cascadeBannerRecycle ? 'success' : 'warning'"
+              variant="tonal"
+              rounded="lg"
+              density="compact"
+              border="start"
+            >
+              <div class="d-flex flex-wrap align-center justify-space-between ga-2">
+                <div class="ph-min-w-0">
+                  <div class="d-flex flex-wrap align-center ga-2 font-weight-bold text-body-2">
+                    <span>
+                      {{
+                        cascadeBannerRecycle
+                          ? "已启用实删模式（115 回收站保护）"
+                          : "已启用实删模式（永久删除警示）"
+                      }}
+                    </span>
+                    <v-chip
+                      size="x-small"
+                      :color="cascadeBannerRecycle ? 'success' : 'warning'"
+                      variant="flat"
+                    >
+                      {{ cascadeBannerRecycle ? "网盘文件进回收站" : "网盘文件永久删除" }}
+                    </v-chip>
+                    <v-chip
+                      size="x-small"
+                      :color="cascadeStatus.watcher_running ? 'success' : 'default'"
+                      variant="outlined"
+                    >
+                      监听引擎：{{ cascadeWatcherLabel }} · 受监控目录 {{ cascadeStatus.watched_dirs_count ?? 0 }} 个
+                    </v-chip>
+                  </div>
+                  <div class="text-caption mt-1">
+                    <template v-if="cascadeBannerRecycle">
+                      删除本地 STRM / 硬链或 Emby 媒体项时，将同步清理关联文件并将网盘源文件移入回收站，可在 115 回收站找回。
+                    </template>
+                    <template v-else>
+                      高危提示：当前已关闭网盘回收站保护，触发级联删除将直接永久删除网盘源文件，无法恢复！
+                    </template>
+                  </div>
+                </div>
+                <v-btn
+                  size="x-small"
+                  variant="text"
+                  prepend-icon="mdi-refresh"
+                  :loading="loadingCascadeStatus"
+                  @click="fetchCascadeStatus"
+                >
+                  刷新状态
+                </v-btn>
+              </div>
+            </v-alert>
+
+            <!-- 审计统计摘要条 -->
+            <div v-if="cascadeStatusLoaded" class="d-flex flex-wrap align-center ga-2 mt-2 px-1 text-caption text-medium-emphasis">
+              <span>累计审计 {{ cascadeStatus.stats?.total ?? 0 }} 条：</span>
+              <v-chip size="x-small" density="compact" color="info" variant="tonal">
+                演练 {{ cascadeStatus.stats?.planned ?? 0 }}
+              </v-chip>
+              <v-chip size="x-small" density="compact" color="success" variant="tonal">
+                成功 {{ cascadeStatus.stats?.succeeded ?? 0 }}
+              </v-chip>
+              <v-chip size="x-small" density="compact" color="warning" variant="tonal">
+                拦截 {{ cascadeStatus.stats?.blocked ?? 0 }}
+              </v-chip>
+              <v-chip
+                v-if="(cascadeStatus.stats?.circuit_open ?? 0) > 0"
+                size="x-small"
+                density="compact"
+                color="error"
+                variant="tonal"
+              >
+                熔断 {{ cascadeStatus.stats.circuit_open }}
+              </v-chip>
+              <v-chip
+                v-if="(cascadeStatus.stats?.failed ?? 0) > 0"
+                size="x-small"
+                density="compact"
+                color="error"
+                variant="tonal"
+              >
+                失败 {{ cascadeStatus.stats.failed }}
+              </v-chip>
+            </div>
+          </div>
+
+          <!-- 核心配置区：开关与安全护栏 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <div>
+                <span>核心开关与删除保护</span>
+                <span class="ph-section-hint ml-2">默认开启演练模式与回收站保护，层层兜底防误删</span>
+              </div>
+              <v-chip
+                size="x-small"
+                density="compact"
+                :color="!form.cascade_delete.enabled ? 'default' : form.cascade_delete.dry_run ? 'info' : form.cascade_delete.to_recycle ? 'success' : 'warning'"
+                variant="tonal"
+              >
+                {{
+                  !form.cascade_delete.enabled
+                    ? "表单：未启用"
+                    : form.cascade_delete.dry_run
+                      ? "表单：演练模式"
+                      : form.cascade_delete.to_recycle
+                        ? "表单：实删（进回收站）"
+                        : "表单：实删（永久删除）"
+                }}
+              </v-chip>
+            </div>
+
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">启用级联删除</div>
+                <div class="ph-switch-row__desc">
+                  在 Emby 删除媒体或删除本地 STRM / 硬链文件时，自动联动清理关联硬链、副文件、空目录及网盘源文件
+                </div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.cascade_delete.enabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
+            </div>
+
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title d-flex align-center ga-2">
+                  <span>Dry-Run 安全演练模式</span>
+                  <v-chip size="x-small" density="compact" color="info" variant="tonal">
+                    推荐首次开启
+                  </v-chip>
+                </div>
+                <div class="ph-switch-row__desc">
+                  开启后仅计算清理计划并写入审计日志，绝不执行真实删除；确认日志无误后再关闭以进入实删模式
+                </div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.cascade_delete.dry_run"
+                  color="info"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
+            </div>
+
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title d-flex align-center ga-2">
+                  <span>网盘删除优先移入回收站</span>
+                  <v-chip
+                    size="x-small"
+                    density="compact"
+                    :color="form.cascade_delete.to_recycle ? 'success' : 'error'"
+                    variant="tonal"
+                  >
+                    {{ form.cascade_delete.to_recycle ? "安全保护已开启" : "高危：永久删除" }}
+                  </v-chip>
+                </div>
+                <div class="ph-switch-row__desc">
+                  开启后删除 115 网盘源文件时先移入回收站以便误删找回；关闭后将直接永久删除，不可撤销
+                </div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  :model-value="form.cascade_delete.to_recycle"
+                  color="success"
+                  density="compact"
+                  inset
+                  hide-details
+                  @update:model-value="onToggleCascadeRecycle"
+                />
+              </div>
+            </div>
+
+            <v-divider class="my-2" />
+
+            <v-row dense>
+              <v-col cols="12" sm="6">
+                <div class="ph-switch-row">
+                  <div class="ph-switch-row__text">
+                    <div class="ph-switch-row__title">Emby 删除事件入口</div>
+                    <div class="ph-switch-row__desc">接收 Emby Webhook 媒体删除事件并触发级联清理</div>
+                  </div>
+                  <div class="ph-switch-row__control">
+                    <v-switch
+                      v-model="form.cascade_delete.emby_enabled"
+                      color="primary"
+                      density="compact"
+                      inset
+                      hide-details
+                    />
+                  </div>
+                </div>
+              </v-col>
+              <v-col cols="12" sm="6">
+                <div class="ph-switch-row">
+                  <div class="ph-switch-row__text">
+                    <div class="ph-switch-row__title">文件系统删除监听入口</div>
+                    <div class="ph-switch-row__desc">通过 watchdog（或轮询降级）监听本地 STRM 与硬链删除</div>
+                  </div>
+                  <div class="ph-switch-row__control">
+                    <v-switch
+                      v-model="form.cascade_delete.watchdog_enabled"
+                      color="primary"
+                      density="compact"
+                      inset
+                      hide-details
+                    />
+                  </div>
+                </div>
+              </v-col>
+            </v-row>
+          </div>
+
+          <!-- 目录范围与熔断护栏 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <div>
+                <span>监控目录范围、根目录保护与批量熔断</span>
+                <span class="ph-section-hint ml-2">精确限定硬链检索范围并防止批量误删</span>
+              </div>
+            </div>
+
+            <!-- 关联硬链接根目录列表 -->
+            <div class="mb-4">
+              <div class="ph-field-label d-flex align-center justify-space-between">
+                <span>关联硬链接根目录列表（hardlink_roots）</span>
+                <span class="text-caption text-medium-emphasis">用于查找与 STRM 同源或互为硬链的本地媒体目录</span>
+              </div>
+              <div class="d-flex flex-column flex-sm-row align-stretch align-sm-center ga-2 mb-2">
+                <v-text-field
+                  v-model="cascadeHardlinkInput"
+                  placeholder="输入本地绝对路径，例如 /media/library，按回车添加"
+                  density="compact"
+                  variant="outlined"
+                  hide-details
+                  class="flex-grow-1"
+                  @keydown.enter.prevent="addCascadeHardlinkRoot"
+                />
+                <div class="d-flex align-center ga-1 flex-shrink-0">
+                  <v-btn
+                    size="small"
+                    color="primary"
+                    variant="tonal"
+                    prepend-icon="mdi-plus"
+                    :disabled="!cascadeHardlinkInput.trim()"
+                    @click="addCascadeHardlinkRoot"
+                  >
+                    添加
+                  </v-btn>
+                  <v-btn
+                    size="small"
+                    color="primary"
+                    variant="outlined"
+                    prepend-icon="mdi-folder-search-outline"
+                    @click="openDirPicker('cascade_hardlink_root')"
+                  >
+                    浏览目录
+                  </v-btn>
+                </div>
+              </div>
+              <div v-if="form.cascade_delete.hardlink_roots.length" class="d-flex flex-wrap ga-2">
+                <v-chip
+                  v-for="(rootPath, idx) in form.cascade_delete.hardlink_roots"
+                  :key="`hl-${idx}-${rootPath}`"
+                  size="small"
+                  color="primary"
+                  variant="tonal"
+                  prepend-icon="mdi-folder-symlink-outline"
+                  closable
+                  @click:close="removeCascadeHardlinkRoot(idx)"
+                >
+                  {{ rootPath }}
+                </v-chip>
+              </div>
+              <div v-else class="text-caption text-medium-emphasis">
+                暂未配置硬链接根目录；若未配置，将仅处理 STRM 映射目录内的文件。
+              </div>
+            </div>
+
+            <v-divider class="my-3" />
+
+            <!-- 根目录保护白名单 -->
+            <div class="mb-4">
+              <div class="ph-field-label d-flex align-center justify-space-between">
+                <span>根目录保护白名单（protected_roots）</span>
+                <span class="text-caption text-medium-emphasis">白名单中的根目录本身绝不会被删除或当作空目录清理</span>
+              </div>
+
+              <!-- 自动只读受保护目录（系统根 + STRM 映射根目录） -->
+              <div class="ph-protected-readonly mb-2">
+                <div class="text-caption text-medium-emphasis mb-1 d-flex align-center ga-1">
+                  <v-icon icon="mdi-shield-lock-outline" size="14" color="success" />
+                  <span>系统与 STRM 映射自动保护（只读）：</span>
+                </div>
+                <div class="d-flex flex-wrap ga-1">
+                  <v-chip
+                    v-for="autoRoot in autoProtectedRoots"
+                    :key="`auto-prot-${autoRoot.path}`"
+                    size="x-small"
+                    density="compact"
+                    color="success"
+                    variant="tonal"
+                    prepend-icon="mdi-lock-outline"
+                    :title="autoRoot.reason"
+                  >
+                    {{ autoRoot.path }}
+                    <span class="ml-1 opacity-70">({{ autoRoot.tag }})</span>
+                  </v-chip>
+                </div>
+              </div>
+
+              <!-- 用户自定义保护目录 -->
+              <div class="d-flex flex-column flex-sm-row align-stretch align-sm-center ga-2 mb-2">
+                <v-text-field
+                  v-model="cascadeProtectedInput"
+                  placeholder="追加自定义保护根目录，例如 /media/keep，按回车添加"
+                  density="compact"
+                  variant="outlined"
+                  hide-details
+                  class="flex-grow-1"
+                  @keydown.enter.prevent="addCascadeProtectedRoot"
+                />
+                <div class="d-flex align-center ga-1 flex-shrink-0">
+                  <v-btn
+                    size="small"
+                    color="success"
+                    variant="tonal"
+                    prepend-icon="mdi-plus"
+                    :disabled="!cascadeProtectedInput.trim()"
+                    @click="addCascadeProtectedRoot"
+                  >
+                    追加保护
+                  </v-btn>
+                  <v-btn
+                    size="small"
+                    color="success"
+                    variant="outlined"
+                    prepend-icon="mdi-folder-search-outline"
+                    @click="openDirPicker('cascade_protected_root')"
+                  >
+                    浏览目录
+                  </v-btn>
+                </div>
+              </div>
+              <div v-if="form.cascade_delete.protected_roots.length" class="d-flex flex-wrap ga-2">
+                <v-chip
+                  v-for="(protPath, idx) in form.cascade_delete.protected_roots"
+                  :key="`prot-${idx}-${protPath}`"
+                  size="small"
+                  color="success"
+                  variant="outlined"
+                  prepend-icon="mdi-shield-check-outline"
+                  closable
+                  @click:close="removeCascadeProtectedRoot(idx)"
+                >
+                  {{ protPath }}
+                </v-chip>
+              </div>
+              <div v-else class="text-caption text-medium-emphasis">
+                未追加额外自定义保护目录，系统与 STRM 根目录保护已默认生效。
+              </div>
+            </div>
+
+            <v-divider class="my-3" />
+
+            <!-- 批量熔断阈值 -->
+            <div class="ph-field-label">批量删除熔断阈值</div>
+            <v-row dense>
+              <v-col cols="12" sm="6">
+                <v-text-field
+                  v-model.number="form.cascade_delete.circuit_window_seconds"
+                  label="熔断滑动时间窗（秒，最小 10）"
+                  type="number"
+                  min="10"
+                  max="86400"
+                  density="compact"
+                  variant="outlined"
+                  hide-details="auto"
+                  hint="统计连续删除次数的时间窗口长度，默认 300 秒"
+                  persistent-hint
+                />
+              </v-col>
+              <v-col cols="12" sm="6">
+                <v-text-field
+                  v-model.number="form.cascade_delete.max_batch_delete"
+                  label="窗口最大删除数（条，最小 1）"
+                  type="number"
+                  min="1"
+                  max="1000"
+                  density="compact"
+                  variant="outlined"
+                  hide-details="auto"
+                  hint="时间窗内达到该次数立即熔断暂停，防止批量误删"
+                  persistent-hint
+                />
+              </v-col>
+            </v-row>
+          </div>
+
+          <!-- 内置「安全演练（Dry-Run）」体验工具卡片 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <div class="d-flex align-center ga-2">
+                <v-icon icon="mdi-flask-outline" size="18" color="info" />
+                <span>安全演练（Dry-Run）体验工具</span>
+              </div>
+              <v-chip size="x-small" density="compact" color="info" variant="tonal">
+                只读模拟 · 零风险
+              </v-chip>
+            </div>
+
+            <div class="text-caption text-medium-emphasis mb-2">
+              输入任意本地 <code>.strm</code> 或硬链接媒体文件路径，实时模拟级联删除执行计划，不会触碰任何磁盘或网盘数据。
+            </div>
+
+            <!-- 从已有 STRM 映射快捷填入前缀 -->
+            <div v-if="strmMappingLocalPaths.length" class="d-flex flex-wrap align-center ga-1 mb-2">
+              <span class="text-caption text-medium-emphasis mr-1">快捷填入映射目录：</span>
+              <v-chip
+                v-for="mp in strmMappingLocalPaths"
+                :key="`dry-prefix-${mp}`"
+                size="x-small"
+                density="compact"
+                variant="tonal"
+                color="primary"
+                prepend-icon="mdi-folder-outline"
+                class="cursor-pointer"
+                @click="fillDryRunPrefix(mp)"
+              >
+                {{ mp }}
+              </v-chip>
+            </div>
+
+            <div class="d-flex flex-column flex-sm-row align-stretch align-sm-center ga-2">
+              <v-text-field
+                v-model="cascadeDryRun.path"
+                label="待演练的本地 .strm 或硬链文件路径"
+                placeholder="例如：/media/strm/115/电影/示例电影 (2024)/示例电影.strm"
+                density="compact"
+                variant="outlined"
+                clearable
+                hide-details
+                class="flex-grow-1"
+                @keydown.enter.prevent="runCascadeDryRun"
+              />
+              <v-btn
+                color="info"
+                variant="flat"
+                size="small"
+                prepend-icon="mdi-play-circle-outline"
+                :loading="cascadeDryRun.loading"
+                :disabled="!String(cascadeDryRun.path || '').trim()"
+                class="flex-shrink-0"
+                @click="runCascadeDryRun"
+              >
+                模拟演练
+              </v-btn>
+            </div>
+
+            <!-- 演练结果清单卡片 -->
+            <div v-if="cascadeDryRun.result" class="ph-dryrun-result mt-3">
+              <!-- 结果摘要头 -->
+              <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-2">
+                <div class="d-flex flex-wrap align-center ga-2">
+                  <v-chip
+                    size="small"
+                    :color="dryRunSummaryBadge.color"
+                    variant="flat"
+                    :prepend-icon="dryRunSummaryBadge.icon"
+                  >
+                    {{ dryRunSummaryBadge.label }}
+                  </v-chip>
+                  <v-chip
+                    v-if="cascadeDryRun.result.status"
+                    size="x-small"
+                    :color="getCascadeStatusMeta(cascadeDryRun.result.status).color"
+                    variant="tonal"
+                  >
+                    状态：{{ getCascadeStatusMeta(cascadeDryRun.result.status).label }}
+                  </v-chip>
+                </div>
+                <v-btn
+                  size="x-small"
+                  variant="text"
+                  prepend-icon="mdi-close"
+                  @click="cascadeDryRun.result = null"
+                >
+                  清空结果
+                </v-btn>
+              </div>
+
+              <div v-if="cascadeDryRun.result.message" class="text-caption mb-2">
+                {{ cascadeDryRun.result.message }}
+              </div>
+
+              <div v-if="dryRunMappedPath" class="text-caption text-medium-emphasis mb-2">
+                映射后本地路径：<code class="ph-mono-code">{{ dryRunMappedPath }}</code>
+              </div>
+
+              <!-- 命中保护 / 拦截原因（醒目展示） -->
+              <v-alert
+                v-if="dryRunBlockedReasons.length"
+                type="warning"
+                variant="tonal"
+                density="compact"
+                rounded="lg"
+                class="mb-3 text-caption"
+              >
+                <div class="font-weight-bold mb-1">命中安全保护 / 拦截原因：</div>
+                <ul class="pl-4 mb-0">
+                  <li v-for="(reason, rIdx) in dryRunBlockedReasons" :key="`br-${rIdx}`">
+                    {{ reason }}
+                  </li>
+                </ul>
+              </v-alert>
+
+              <v-row dense>
+                <!-- 1. 匹配资产与网盘源文件 -->
+                <v-col cols="12" md="6">
+                  <div class="ph-dryrun-group">
+                    <div class="ph-dryrun-group__head">
+                      <span><v-icon icon="mdi-cloud-remove-outline" size="15" class="mr-1" />将删除的网盘源文件</span>
+                      <v-chip
+                        v-if="dryRunCloudFile"
+                        size="x-small"
+                        density="compact"
+                        :color="dryRunCloudToRecycle ? 'success' : 'error'"
+                        variant="tonal"
+                      >
+                        {{ dryRunCloudToRecycle ? "移入回收站" : "永久删除" }}
+                      </v-chip>
+                    </div>
+                    <div v-if="dryRunCloudFile" class="text-caption">
+                      <div class="ph-mono-code mb-1">
+                        {{ dryRunCloudFile.remote_path || dryRunCloudFile.cloud_path || dryRunCloudFile.path || dryRunCloudFile.file_name || "已匹配网盘文件" }}
+                      </div>
+                      <div class="text-medium-emphasis">
+                        <span v-if="dryRunCloudFile.provider">网盘：{{ dryRunCloudFile.provider }}</span>
+                        <span v-if="dryRunCloudFile.file_id || dryRunCloudFile.cloud_file_id" class="ml-2">
+                          ID：{{ dryRunCloudFile.file_id || dryRunCloudFile.cloud_file_id }}
+                        </span>
+                        <span v-if="dryRunCloudFile.size" class="ml-2">
+                          大小：{{ formatBytes(dryRunCloudFile.size) }}
+                        </span>
+                      </div>
+                    </div>
+                    <div v-else class="text-caption text-medium-emphasis">
+                      {{ dryRunMatchedAsset ? "已匹配资产，无待删除网盘源文件" : "未命中数据库媒体资产索引，不会删除网盘文件" }}
+                    </div>
+                  </div>
+                </v-col>
+
+                <!-- 2. 将清理的关联硬链接 -->
+                <v-col cols="12" md="6">
+                  <div class="ph-dryrun-group">
+                    <div class="ph-dryrun-group__head">
+                      <span><v-icon icon="mdi-link-variant-remove" size="15" class="mr-1" />将清理的关联硬链接</span>
+                      <v-chip size="x-small" density="compact" variant="tonal">
+                        {{ dryRunHardlinks.length }} 项
+                      </v-chip>
+                    </div>
+                    <ul v-if="dryRunHardlinks.length" class="ph-dryrun-list">
+                      <li v-for="(item, idx) in dryRunHardlinks" :key="`hl-res-${idx}`">{{ item }}</li>
+                    </ul>
+                    <div v-else class="text-caption text-medium-emphasis">无待清理关联硬链接</div>
+                  </div>
+                </v-col>
+
+                <!-- 3. 将清理的同主名副文件 -->
+                <v-col cols="12" md="6">
+                  <div class="ph-dryrun-group">
+                    <div class="ph-dryrun-group__head">
+                      <span><v-icon icon="mdi-subtitles-outline" size="15" class="mr-1" />将清理的同主名副文件</span>
+                      <v-chip size="x-small" density="compact" variant="tonal">
+                        {{ dryRunSidecars.length }} 项
+                      </v-chip>
+                    </div>
+                    <ul v-if="dryRunSidecars.length" class="ph-dryrun-list">
+                      <li v-for="(item, idx) in dryRunSidecars" :key="`sc-res-${idx}`">{{ item }}</li>
+                    </ul>
+                    <div v-else class="text-caption text-medium-emphasis">无待清理副文件</div>
+                  </div>
+                </v-col>
+
+                <!-- 4. 将清理的空目录与孤立元数据 -->
+                <v-col cols="12" md="6">
+                  <div class="ph-dryrun-group">
+                    <div class="ph-dryrun-group__head">
+                      <span><v-icon icon="mdi-folder-remove-outline" size="15" class="mr-1" />将清理的空目录 / 孤立元数据</span>
+                      <v-chip size="x-small" density="compact" variant="tonal">
+                        {{ dryRunEmptyDirs.length + dryRunOrphanMeta.length }} 项
+                      </v-chip>
+                    </div>
+                    <template v-if="dryRunEmptyDirs.length || dryRunOrphanMeta.length">
+                      <ul v-if="dryRunEmptyDirs.length" class="ph-dryrun-list">
+                        <li v-for="(item, idx) in dryRunEmptyDirs" :key="`dir-res-${idx}`">[空目录] {{ item }}</li>
+                      </ul>
+                      <ul v-if="dryRunOrphanMeta.length" class="ph-dryrun-list mt-1">
+                        <li v-for="(item, idx) in dryRunOrphanMeta" :key="`meta-res-${idx}`">[孤立元数据] {{ item }}</li>
+                      </ul>
+                    </template>
+                    <div v-else class="text-caption text-medium-emphasis">无待清理空目录或孤立元数据</div>
+                  </div>
+                </v-col>
+              </v-row>
+            </div>
+          </div>
+
+          <!-- 可折叠高级设置 -->
+          <v-expansion-panels v-model="advPanels.cascade_delete" variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel value="adv">
+              <v-expansion-panel-title class="ph-adv-title">
+                <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
+                高级设置（Webhook 接入、路径映射、冷却/轮询参数与副文件/空目录清理策略）
+              </v-expansion-panel-title>
+              <v-expansion-panel-text class="pt-3">
+                <!-- Emby Webhook 接入 -->
+                <div class="ph-adv-group-label">Emby Webhook 独立接收入口与鉴权</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12">
+                    <div class="ph-strm-preview">
+                      <span class="ph-strm-preview__label">Webhook 接收地址</span>
+                      <code class="ph-strm-preview__url flex-grow-1">{{ cascadeWebhookUrl }}</code>
+                      <v-btn
+                        size="x-small"
+                        color="primary"
+                        variant="tonal"
+                        prepend-icon="mdi-content-copy"
+                        @click="copyCascadeWebhookUrl"
+                      >
+                        复制地址
+                      </v-btn>
+                    </div>
+                    <div class="text-caption text-medium-emphasis mt-1">
+                      在 Emby Webhook 插件中填入上方地址并勾选「媒体库删除（library.deleted）」事件；若配置了密钥，请通过请求头 <code>X-PanHub-Secret</code> 或查询参数 <code>?secret=密钥</code> 传递。
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="8">
+                    <v-text-field
+                      v-model="form.cascade_delete.webhook_secret"
+                      label="Webhook 密钥（敏感，推荐配置）"
+                      :placeholder="secretPlaceholder('cascade_webhook_secret', form.cascade_delete.webhook_secret)"
+                      :type="secretVisible.cascade_webhook_secret ? 'text' : 'password'"
+                      :append-inner-icon="secretVisible.cascade_webhook_secret ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      @click:append-inner="secretVisible.cascade_webhook_secret = !secretVisible.cascade_webhook_secret"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4" class="d-flex align-center ga-1">
+                    <v-btn
+                      size="small"
+                      color="primary"
+                      variant="tonal"
+                      prepend-icon="mdi-key-plus"
+                      @click="generateCascadeWebhookSecret"
+                    >
+                      随机生成密钥
+                    </v-btn>
+                    <v-btn
+                      v-if="form.cascade_delete.webhook_secret && form.cascade_delete.webhook_secret !== '***'"
+                      size="small"
+                      variant="text"
+                      icon="mdi-content-copy"
+                      title="复制当前密钥"
+                      @click="copyCascadeWebhookSecret"
+                    />
+                  </v-col>
+                  <v-col cols="12">
+                    <v-textarea
+                      v-model="form.cascade_delete.emby_path_prefix_map"
+                      label="Emby 路径前缀映射（每行一条：Emby 看到的路径前缀 => MoviePilot 本地路径前缀）"
+                      placeholder="/media/strm-link => /media/strm"
+                      rows="2"
+                      auto-grow
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                </v-row>
+
+                <v-divider class="my-3" />
+
+                <!-- 冷却与轮询参数 -->
+                <div class="ph-adv-group-label">防重入冷却与监听参数</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model.number="form.cascade_delete.cooldown_seconds"
+                      label="主动删除防重入冷却时间（秒，0-3600）"
+                      type="number"
+                      min="0"
+                      max="3600"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      hint="冷却期内忽略同一路径的重复删除事件，避免循环触发（范围 0-3600 秒）"
+                      persistent-hint
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model.number="form.cascade_delete.poll_interval_seconds"
+                      label="降级轮询间隔（秒，3-600）"
+                      type="number"
+                      min="3"
+                      max="600"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      hint="当系统不支持 inotify/watchdog 时自动降级轮询的扫描间隔（范围 3-600 秒）"
+                      persistent-hint
+                    />
+                  </v-col>
+                </v-row>
+
+                <v-divider class="my-3" />
+
+                <!-- 副文件与空目录清理 -->
+                <div class="ph-adv-group-label">副文件、空目录清理与通知</div>
+                <v-row dense>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">清理同主名副文件</div>
+                        <div class="ph-switch-row__desc">联动删除与视频同名的字幕、NFO 与海报图片</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.cascade_delete.delete_sidecars"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">逐级清理空目录</div>
+                        <div class="ph-switch-row__desc">向上递归清理变空的子目录（受根目录保护白名单约束）</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.cascade_delete.delete_empty_dirs"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12">
+                    <v-combobox
+                      v-model="form.cascade_delete.sidecar_extensions"
+                      :items="DEFAULT_SIDECAR_EXTENSIONS"
+                      label="副文件扩展名白名单"
+                      multiple
+                      chips
+                      closable-chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      :disabled="!form.cascade_delete.delete_sidecars"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title d-flex align-center ga-1">
+                          <span>清理孤立目录级刮削残渣</span>
+                          <v-chip size="x-small" density="compact" color="warning" variant="tonal">
+                            谨慎开启
+                          </v-chip>
+                        </div>
+                        <div class="ph-switch-row__desc">
+                          当目录内已无任何视频/STRM 文件时，清理残留的 fanart/poster/tvshow.nfo 等元数据；多剧集混放目录请保持关闭
+                        </div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.cascade_delete.clean_orphan_metadata"
+                          color="warning"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">熔断与删除告警通知</div>
+                        <div class="ph-switch-row__desc">触发批量熔断或重要级联删除事件时发送消息通知</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.cascade_delete.notify"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                </v-row>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
+        </v-window-item>
       </v-window>
     </div>
 
@@ -2789,6 +3741,7 @@ import {
   CLOUD_TYPE_OPTIONS,
   CONFLICT_OPTIONS,
   DEFAULT_MEDIA_EXTENSIONS,
+  DEFAULT_SIDECAR_EXTENSIONS,
   DOUBAN_MODE_OPTIONS,
   LIFE_EVENT_OPTIONS,
   MEDIA_REFRESH_MODE_OPTIONS,
@@ -2802,8 +3755,11 @@ import {
   createDefaultAccount,
   createDefaultMapping,
   formatBytes,
+  formatTimestamp,
+  getCascadeStatusMeta,
   normalizeConfig,
 } from "../config/fields.js";
+import { copyToClipboard } from "../utils/clipboard.js";
 import { useAccounts } from "../composables/useAccounts.js";
 import { useSnackbar } from "../composables/useSnackbar.js";
 import QrLoginDialog from "./dialogs/QrLoginDialog.vue";
@@ -2826,6 +3782,7 @@ const advPanels = reactive({
   gateway: [],
   search: [],
   charts_notify: [],
+  cascade_delete: [],
 });
 const saving = ref(false);
 const showSignSecret = ref(false);
@@ -2836,6 +3793,7 @@ const secretVisible = reactive({
   pansou_password: false,
   douban_frodo_api_key: false,
   webhook_token: false,
+  cascade_webhook_secret: false,
 });
 const maskedFlags = reactive({
   media_refresh_api_key: false,
@@ -2845,6 +3803,7 @@ const maskedFlags = reactive({
   pansou_password: false,
   douban_frodo_api_key: false,
   webhook_token: false,
+  cascade_webhook_secret: false,
 });
 const jsonDrafts = reactive({
   pansou_headers: "{}",
@@ -2874,6 +3833,46 @@ const testingMappingId = ref("");
 const testingRefresh = ref(false);
 const applyingMediaWarp = ref(false);
 const loadingHostEmby = ref(false);
+
+const loadingCascadeStatus = ref(false);
+const cascadeStatusLoaded = ref(false);
+const resettingBreaker = ref(false);
+const cascadeStatus = ref({
+  enabled: false,
+  dry_run: true,
+  to_recycle: true,
+  emby_enabled: true,
+  watchdog_enabled: true,
+  watcher_running: false,
+  watcher_backend: "",
+  watched_dirs: [],
+  watched_dirs_count: 0,
+  protected_roots: [],
+  circuit_open: false,
+  circuit_reason: "",
+  circuit_opened_at: null,
+  window_seconds: 300,
+  window_count: 0,
+  max_batch_delete: 10,
+  webhook_path: "",
+  webhook_secret_configured: false,
+  stats: {
+    total: 0,
+    planned: 0,
+    succeeded: 0,
+    skipped: 0,
+    blocked: 0,
+    circuit_open: 0,
+    failed: 0,
+  },
+});
+const cascadeHardlinkInput = ref("");
+const cascadeProtectedInput = ref("");
+const cascadeDryRun = reactive({
+  path: "",
+  loading: false,
+  result: null,
+});
 
 const tmdbHostStatus = ref(props.initialConfig?.tmdb_host_status || null);
 const hostEmby = ref(props.initialConfig?.host_emby || null);
@@ -3325,6 +4324,7 @@ function syncMaskedAndJsonFromConfig(cfg) {
   const s = cfg?.search || {};
   const c = cfg?.charts || {};
   const n = cfg?.notify || {};
+  const cd = cfg?.cascade_delete || {};
   maskedFlags.media_refresh_api_key = Boolean(mr.api_key_masked || mr.api_key === "***");
   maskedFlags.mediawarp_emby_api_key = Boolean(mw.emby_api_key_masked || mw.emby_api_key === "***");
   maskedFlags.gateway_sign_secret = Boolean(gw.sign_secret_masked || gw.sign_secret === "***");
@@ -3334,6 +4334,9 @@ function syncMaskedAndJsonFromConfig(cfg) {
     c.douban_frodo_api_key_masked || c.douban_frodo_api_key === "***",
   );
   maskedFlags.webhook_token = Boolean(n.webhook_token_masked || n.webhook_token === "***");
+  maskedFlags.cascade_webhook_secret = Boolean(
+    cd.webhook_secret_masked || cd.webhook_secret === "***",
+  );
 
   if (cfg?.tmdb_host_status && typeof cfg.tmdb_host_status === "object") {
     tmdbHostStatus.value = cfg.tmdb_host_status;
@@ -3459,7 +4462,11 @@ function resolveCloudAccount(preferredId) {
 }
 
 function openDirPicker(target) {
-  const isLocal = target === "mapping_local" || target === "mediawarp_config_dir";
+  const isLocal =
+    target === "mapping_local" ||
+    target === "mediawarp_config_dir" ||
+    target === "cascade_hardlink_root" ||
+    target === "cascade_protected_root";
   dirPicker.target = target;
   dirPicker.mode = isLocal ? "local" : "cloud";
 
@@ -3507,9 +4514,17 @@ function openDirPicker(target) {
     dirPicker.title = "选择剧集默认转存目录";
     dirPicker.initialPath = form.transfer.tv_target_path || "/";
     dirPicker.initialCid = String(form.transfer.tv_target_cid || "0");
-  } else if (target === "mediawarp_config_dir") {
+  } else if (dirPicker.target === "mediawarp_config_dir") {
     dirPicker.title = "选择 MediaWarp 本地配置目录";
     dirPicker.initialPath = form.mediawarp.config_dir || "/";
+    dirPicker.initialCid = "";
+  } else if (target === "cascade_hardlink_root") {
+    dirPicker.title = "选择关联硬链接根目录";
+    dirPicker.initialPath = cascadeHardlinkInput.value.trim() || "/";
+    dirPicker.initialCid = "";
+  } else if (target === "cascade_protected_root") {
+    dirPicker.title = "选择受保护根目录";
+    dirPicker.initialPath = cascadeProtectedInput.value.trim() || "/";
     dirPicker.initialCid = "";
   }
 
@@ -3542,6 +4557,10 @@ function onDirPickerSelect(sel) {
     form.transfer.tv_target_cid = cid;
   } else if (dirPicker.target === "mediawarp_config_dir") {
     form.mediawarp.config_dir = path;
+  } else if (dirPicker.target === "cascade_hardlink_root") {
+    appendUniqueLocalRoot(form.cascade_delete.hardlink_roots, path, "硬链接根目录");
+  } else if (dirPicker.target === "cascade_protected_root") {
+    appendUniqueLocalRoot(form.cascade_delete.protected_roots, path, "保护根目录");
   }
 }
 
@@ -4144,7 +5163,441 @@ function buildSavePayload() {
     delete payload.charts.tmdb_token;
   }
 
+  // Tab 6: 级联删除校验
+  if (payload.cascade_delete) {
+    payload.cascade_delete.cooldown_seconds = assertRange(
+      payload.cascade_delete.cooldown_seconds,
+      0,
+      3600,
+      "cascade_delete",
+      "防重入冷却时间（秒）",
+      { expandAdv: true },
+    );
+    payload.cascade_delete.circuit_window_seconds = assertRange(
+      payload.cascade_delete.circuit_window_seconds,
+      10,
+      86400,
+      "cascade_delete",
+      "熔断滑动时间窗（秒）",
+      { expandAdv: false },
+    );
+    payload.cascade_delete.max_batch_delete = assertRange(
+      payload.cascade_delete.max_batch_delete,
+      1,
+      1000,
+      "cascade_delete",
+      "窗口最大删除数",
+      { expandAdv: false },
+    );
+    payload.cascade_delete.poll_interval_seconds = assertRange(
+      payload.cascade_delete.poll_interval_seconds,
+      3,
+      600,
+      "cascade_delete",
+      "降级轮询间隔（秒）",
+      { expandAdv: true },
+    );
+    payload.cascade_delete.hardlink_roots = Array.isArray(payload.cascade_delete.hardlink_roots)
+      ? Array.from(
+          new Set(
+            payload.cascade_delete.hardlink_roots
+              .map((p) => String(p || "").trim())
+              .filter(Boolean),
+          ),
+        )
+      : [];
+    payload.cascade_delete.protected_roots = Array.isArray(payload.cascade_delete.protected_roots)
+      ? Array.from(
+          new Set(
+            payload.cascade_delete.protected_roots
+              .map((p) => String(p || "").trim())
+              .filter(Boolean),
+          ),
+        )
+      : [];
+    payload.cascade_delete.sidecar_extensions = Array.isArray(
+      payload.cascade_delete.sidecar_extensions,
+    )
+      ? Array.from(
+          new Set(
+            payload.cascade_delete.sidecar_extensions
+              .map((ext) => String(ext || "").trim().toLowerCase())
+              .filter(Boolean)
+              .map((ext) => (ext.startsWith(".") ? ext : `.${ext}`)),
+          ),
+        )
+      : [...DEFAULT_SIDECAR_EXTENSIONS];
+    payload.cascade_delete.emby_path_prefix_map = String(
+      payload.cascade_delete.emby_path_prefix_map || "",
+    ).trim();
+    payload.cascade_delete.webhook_secret = String(
+      payload.cascade_delete.webhook_secret || "",
+    ).trim();
+  }
+
   return payload;
+}
+
+// ==================== 级联删除状态、保护与安全演练 ====================
+
+const cascadeBannerMode = computed(() => {
+  const st = cascadeStatus.value || {};
+  if (st.circuit_open) return "circuit_open";
+  const enabled = cascadeStatusLoaded.value ? Boolean(st.enabled) : Boolean(form.cascade_delete.enabled);
+  if (!enabled) return "disabled";
+  const dryRun = cascadeStatusLoaded.value ? Boolean(st.dry_run) : Boolean(form.cascade_delete.dry_run);
+  return dryRun ? "dry_run" : "live";
+});
+
+const cascadeBannerRecycle = computed(() => {
+  const st = cascadeStatus.value || {};
+  return cascadeStatusLoaded.value ? Boolean(st.to_recycle) : Boolean(form.cascade_delete.to_recycle);
+});
+
+const cascadeWatcherLabel = computed(() => {
+  const st = cascadeStatus.value || {};
+  const backend = String(st.watcher_backend || "").trim();
+  if (!st.watchdog_enabled) return "未启用文件监听";
+  if (st.watcher_running) {
+    return backend ? `${backend}（运行中）` : "运行中";
+  }
+  return backend ? `${backend}（待机）` : "未启动";
+});
+
+const strmMappingLocalPaths = computed(() => {
+  const seen = new Set();
+  const list = [];
+  for (const m of form.strm_mappings || []) {
+    const p = String(m?.local_path || "").trim();
+    if (p && !seen.has(p)) {
+      seen.add(p);
+      list.push(p);
+    }
+  }
+  return list;
+});
+
+const autoProtectedRoots = computed(() => {
+  const map = new Map();
+  map.set("/", { path: "/", tag: "系统根", reason: "系统根目录永久禁止清理" });
+  const userCustomSet = new Set(
+    (form.cascade_delete.protected_roots || []).map((p) => String(p || "").trim()),
+  );
+  for (const p of strmMappingLocalPaths.value) {
+    if (!map.has(p)) {
+      map.set(p, { path: p, tag: "STRM 映射根", reason: "当前 STRM 映射根目录自动受保护" });
+    }
+  }
+  const backendProtected = Array.isArray(cascadeStatus.value?.protected_roots)
+    ? cascadeStatus.value.protected_roots
+    : [];
+  for (const rawP of backendProtected) {
+    const p = String(rawP || "").trim();
+    if (p && !map.has(p) && !userCustomSet.has(p)) {
+      map.set(p, { path: p, tag: "后端内置保护", reason: "由后端安全策略自动保护" });
+    }
+  }
+  return Array.from(map.values());
+});
+
+const cascadeWebhookUrl = computed(() => {
+  const pluginId = props.pluginId || "PanHub";
+  const rawPath = String(cascadeStatus.value?.webhook_path || "").trim();
+  const path =
+    rawPath || `/api/v1/plugin/${pluginId}/cascade-delete/webhook/emby`;
+  if (/^https?:\/\//i.test(path)) return path;
+  let normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  if (!normalizedPath.startsWith("/api/")) {
+    if (normalizedPath.startsWith("/plugin/")) {
+      normalizedPath = `/api/v1${normalizedPath}`;
+    } else {
+      normalizedPath = `/api/v1/plugin/${pluginId}${normalizedPath}`;
+    }
+  }
+  if (normalizedPublicBaseUrl.value) {
+    return `${normalizedPublicBaseUrl.value}${normalizedPath}`;
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return `${window.location.origin.replace(/\/+$/, "")}${normalizedPath}`;
+  }
+  return normalizedPath;
+});
+
+const dryRunMappedPath = computed(() => {
+  const res = cascadeDryRun.result;
+  if (!res) return "";
+  return String(res.mapped_local_path || res.normalized_path || "").trim();
+});
+
+const dryRunMatchedAsset = computed(() => {
+  const res = cascadeDryRun.result;
+  if (!res) return null;
+  const asset = res.matched_asset ?? res.asset;
+  if (!asset) return null;
+  if (typeof asset === "object" && Object.keys(asset).length === 0) return null;
+  return asset;
+});
+
+const dryRunBlockedReasons = computed(() => {
+  const res = cascadeDryRun.result;
+  if (!res) return [];
+  const list = Array.isArray(res.blocked_reasons) ? res.blocked_reasons.filter(Boolean) : [];
+  if (list.length > 0) return list;
+  if (res.status === "blocked" || res.status === "circuit_open") {
+    const fallback = [];
+    if (res.circuit_open) fallback.push("已触发批量删除熔断保护");
+    if (res.protected_root) fallback.push("目标路径命中保护根目录白名单");
+    if (res.within_managed_roots === false) fallback.push("目标路径不在受管根目录范围内");
+    if (!fallback.length && res.message) fallback.push(String(res.message));
+    return fallback;
+  }
+  return [];
+});
+
+const dryRunHardlinks = computed(() => {
+  const list = cascadeDryRun.result?.hardlinks;
+  return Array.isArray(list) ? list.filter(Boolean) : [];
+});
+
+const dryRunSidecars = computed(() => {
+  const list = cascadeDryRun.result?.sidecars;
+  return Array.isArray(list) ? list.filter(Boolean) : [];
+});
+
+const dryRunEmptyDirs = computed(() => {
+  const res = cascadeDryRun.result;
+  const list = Array.isArray(res?.empty_dirs)
+    ? res.empty_dirs
+    : Array.isArray(res?.dirs)
+      ? res.dirs
+      : [];
+  return list.filter(Boolean);
+});
+
+const dryRunOrphanMeta = computed(() => {
+  const list = cascadeDryRun.result?.orphan_metadata;
+  return Array.isArray(list) ? list.filter(Boolean) : [];
+});
+
+const dryRunCloudFile = computed(() => {
+  const res = cascadeDryRun.result;
+  const cf = res?.cloud_file ?? res?.cloud_delete;
+  if (!cf) return null;
+  if (typeof cf === "string") return { remote_path: cf };
+  if (typeof cf === "object" && Object.keys(cf).length > 0) return cf;
+  return null;
+});
+
+const dryRunCloudToRecycle = computed(() => {
+  if (typeof dryRunCloudFile.value?.to_recycle === "boolean") {
+    return dryRunCloudFile.value.to_recycle;
+  }
+  return Boolean(form.cascade_delete.to_recycle);
+});
+
+const dryRunSummaryBadge = computed(() => {
+  const res = cascadeDryRun.result;
+  if (!res) return { label: "未演练", color: "default", icon: "mdi-flask-outline" };
+  if (dryRunBlockedReasons.value.length > 0 || res.status === "blocked" || res.status === "circuit_open") {
+    return { label: "已拦截（安全护栏生效）", color: "warning", icon: "mdi-shield-alert-outline" };
+  }
+  const hasAnyTarget =
+    Boolean(dryRunMatchedAsset.value) ||
+    Boolean(dryRunCloudFile.value) ||
+    dryRunHardlinks.value.length > 0 ||
+    dryRunSidecars.value.length > 0 ||
+    dryRunEmptyDirs.value.length > 0 ||
+    dryRunOrphanMeta.value.length > 0;
+  const wouldExecute =
+    typeof res.would_execute === "boolean"
+      ? res.would_execute
+      : res.status === "planned" && hasAnyTarget;
+  if (wouldExecute) {
+    return { label: "将执行级联清理", color: "info", icon: "mdi-check-decagram-outline" };
+  }
+  if (!hasAnyTarget) {
+    return { label: "未命中可清理目标", color: "default", icon: "mdi-minus-circle-outline" };
+  }
+  return { label: "演练完成（无实际动作）", color: "default", icon: "mdi-information-outline" };
+});
+
+async function fetchCascadeStatus({ silent = false } = {}) {
+  loadingCascadeStatus.value = true;
+  try {
+    const client = createPanHubClient(props.api, props.pluginId);
+    const data = await client.getCascadeDeleteStatus();
+    if (data && typeof data === "object") {
+      cascadeStatus.value = {
+        ...cascadeStatus.value,
+        ...data,
+        stats: {
+          ...cascadeStatus.value.stats,
+          ...(data.stats || {}),
+        },
+      };
+      cascadeStatusLoaded.value = true;
+    }
+  } catch (err) {
+    if (!silent) {
+      showError(extractErrorMessage(err, "获取级联删除状态失败"));
+    }
+  } finally {
+    loadingCascadeStatus.value = false;
+  }
+}
+
+function handleResetCascadeBreaker() {
+  openConfirm({
+    title: "确认解除级联删除熔断？",
+    message: "解除熔断后，级联删除将重新开始响应 Emby 与文件系统删除事件。",
+    warningText: "请先确认触发熔断的原因已排查完毕（如媒体库误挂载、误批量移动等），避免恢复后继续误删。",
+    confirmText: "确认解除熔断",
+    cancelText: "暂不解除",
+    color: "error",
+    alertType: "warning",
+    icon: "mdi-shield-refresh-outline",
+    onConfirm: async () => {
+      resettingBreaker.value = true;
+      try {
+        const client = createPanHubClient(props.api, props.pluginId);
+        const data = await client.resetCascadeBreaker();
+        if (data && typeof data === "object") {
+          cascadeStatus.value = {
+            ...cascadeStatus.value,
+            ...data,
+            stats: {
+              ...cascadeStatus.value.stats,
+              ...(data.stats || {}),
+            },
+          };
+          cascadeStatusLoaded.value = true;
+        } else {
+          await fetchCascadeStatus({ silent: true });
+        }
+        success("已解除批量熔断暂停状态");
+      } catch (err) {
+        showError(extractErrorMessage(err, "解除熔断失败"));
+      } finally {
+        resettingBreaker.value = false;
+      }
+    },
+  });
+}
+
+function onToggleCascadeRecycle(val) {
+  const next = Boolean(val);
+  if (next) {
+    form.cascade_delete.to_recycle = true;
+    return;
+  }
+  openConfirm({
+    title: "确认关闭网盘回收站保护？",
+    message: "关闭「网盘删除优先移入回收站」后，实删模式下触发级联删除将直接永久删除 115 网盘源文件！",
+    warningText: "永久删除的网盘文件无法从 115 回收站恢复，强烈建议保持开启回收站保护。",
+    details: [
+      "如确需永久删除以立即释放网盘空间，请确保已配置根目录保护白名单与合理的熔断阈值。",
+      "点击「取消」将保持回收站保护开启。",
+    ],
+    confirmText: "我已知晓风险，确认关闭",
+    cancelText: "取消（保持开启）",
+    color: "error",
+    alertType: "error",
+    icon: "mdi-delete-alert-outline",
+    onConfirm: () => {
+      form.cascade_delete.to_recycle = false;
+      warning("已关闭网盘回收站保护，请谨慎启用实删模式");
+    },
+  });
+}
+
+function appendUniqueLocalRoot(targetList, rawPath, label) {
+  const cleaned = String(rawPath || "").trim();
+  if (!cleaned) return false;
+  if (!cleaned.startsWith("/")) {
+    showError(`${label}必须以 / 开头`);
+    return false;
+  }
+  if (targetList.includes(cleaned)) {
+    info(`该${label}已在列表中：${cleaned}`);
+    return false;
+  }
+  targetList.push(cleaned);
+  return true;
+}
+
+function addCascadeHardlinkRoot() {
+  if (appendUniqueLocalRoot(form.cascade_delete.hardlink_roots, cascadeHardlinkInput.value, "硬链接根目录")) {
+    cascadeHardlinkInput.value = "";
+  }
+}
+
+function removeCascadeHardlinkRoot(idx) {
+  form.cascade_delete.hardlink_roots.splice(idx, 1);
+}
+
+function addCascadeProtectedRoot() {
+  if (appendUniqueLocalRoot(form.cascade_delete.protected_roots, cascadeProtectedInput.value, "保护根目录")) {
+    cascadeProtectedInput.value = "";
+  }
+}
+
+function removeCascadeProtectedRoot(idx) {
+  form.cascade_delete.protected_roots.splice(idx, 1);
+}
+
+function fillDryRunPrefix(prefix) {
+  const clean = String(prefix || "").replace(/\/+$/, "");
+  cascadeDryRun.path = `${clean}/`;
+}
+
+async function runCascadeDryRun() {
+  const targetPath = String(cascadeDryRun.path || "").trim();
+  if (!targetPath) {
+    showError("请先输入待演练的本地 .strm 或硬链文件路径");
+    return;
+  }
+  cascadeDryRun.loading = true;
+  try {
+    const client = createPanHubClient(props.api, props.pluginId);
+    const data = await client.dryRunCascadeDelete(targetPath);
+    cascadeDryRun.result = data || {};
+    success("安全演练完成（未执行任何真实删除）");
+  } catch (err) {
+    showError(extractErrorMessage(err, "执行安全演练失败"));
+  } finally {
+    cascadeDryRun.loading = false;
+  }
+}
+
+async function copyCascadeWebhookUrl() {
+  const ok = await copyToClipboard(cascadeWebhookUrl.value);
+  if (ok) success("已复制 Emby Webhook 接收地址");
+  else showError("复制失败，请手动选中复制");
+}
+
+function generateCascadeWebhookSecret() {
+  let hex = "";
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  } else {
+    hex = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  }
+  form.cascade_delete.webhook_secret = hex;
+  secretVisible.cascade_webhook_secret = true;
+  success("已生成随机 Webhook 密钥（记得保存配置生效）");
+}
+
+async function copyCascadeWebhookSecret() {
+  const val = String(form.cascade_delete.webhook_secret || "").trim();
+  if (!val || val === "***") {
+    warning("当前密钥处于脱敏状态，无法直接复制");
+    return;
+  }
+  const ok = await copyToClipboard(val);
+  if (ok) success("已复制 Webhook 密钥");
+  else showError("复制失败，请手动复制");
 }
 
 async function handleSave() {
@@ -4166,10 +5619,17 @@ watch(
   (val) => {
     if (val && typeof val === "object") {
       syncFromInitialConfig(val);
+      fetchCascadeStatus({ silent: true });
     }
   },
   { deep: true },
 );
+
+watch(activeTab, (tab) => {
+  if (tab === "cascade_delete") {
+    fetchCascadeStatus({ silent: true });
+  }
+});
 
 onMounted(() => {
   syncMaskedAndJsonFromConfig(props.initialConfig);
@@ -4177,6 +5637,7 @@ onMounted(() => {
   emit("layout", { maxWidth: "1080px" });
   fetchAccounts().catch(() => {});
   fetchConfigMeta();
+  fetchCascadeStatus({ silent: true });
 });
 </script>
 
@@ -4314,5 +5775,65 @@ onMounted(() => {
 .ph-mapping-sub {
   font-size: 12.5px;
   line-height: 1.4;
+}
+
+:deep(.panhub-modal-tabs .v-tab) {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0 12px;
+  min-width: auto;
+}
+
+.ph-protected-readonly {
+  padding: 8px 12px;
+  border-radius: 9px;
+  background-color: rgba(var(--v-theme-success), 0.05);
+  border: 1px dashed rgba(var(--v-theme-success), 0.28);
+}
+
+.ph-dryrun-result {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background-color: rgba(var(--v-theme-on-surface), 0.025);
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
+.ph-dryrun-group {
+  height: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background-color: rgb(var(--v-theme-surface));
+  border: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * 0.85));
+}
+
+.ph-dryrun-group__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.ph-dryrun-list {
+  margin: 0;
+  padding-left: 16px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.ph-mono-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.cursor-pointer {
+  cursor: pointer;
 }
 </style>

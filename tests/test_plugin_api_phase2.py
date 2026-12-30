@@ -185,13 +185,15 @@ def test_phase2_routes_all_registered_and_auth_bear(monkeypatch, tmp_path):
         )
         assert sub_run_idx < sub_dynamic_idx
         none_routes = [r for r in routes if r["auth"] == "none"]
-        assert sorted(r["path"] for r in none_routes) == ["/direct-link/{token}", "/poster-proxy"]
+        assert sorted(r["path"] for r in none_routes) == [
+            "/cascade-delete/webhook/emby", "/direct-link/{token}", "/poster-proxy",
+        ]
         poster_route = [r for r in routes if r["path"] == "/poster-proxy"][0]
         assert poster_route.get("allow_anonymous") is True
         assert all(
             r["auth"] == "bear"
             for r in routes
-            if r["path"] not in {"/direct-link/{token}", "/poster-proxy"}
+            if r["path"] not in {"/direct-link/{token}", "/poster-proxy", "/cascade-delete/webhook/emby"}
         )
         # 图表启用时追加榜单同步定时任务
         service_ids = [item["id"] for item in instance.get_service()]
@@ -515,7 +517,7 @@ def test_phase2_search_transfer_subscriptions_charts_overview_e2e(monkeypatch, t
         overview = instance.api_overview()
         assert overview["code"] == 0
         data = overview["data"]
-        assert data["version"] == "0.5.0"
+        assert data["version"] == "0.6.0"
         assert {"assets", "gateway", "mediawarp", "media_refresh"}.issubset(data)
         phase2 = data["phase2"]
         assert phase2["transfer_history_total"] >= 2

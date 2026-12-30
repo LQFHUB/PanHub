@@ -56,6 +56,77 @@ export const LIFE_EVENT_OPTIONS = [
 
 export const DEFAULT_MEDIA_EXTENSIONS = [".mkv", ".mp4", ".ts", ".iso", ".mov", ".avi", ".m2ts"];
 
+export const DEFAULT_SIDECAR_EXTENSIONS = [
+  ".nfo",
+  ".srt",
+  ".ass",
+  ".ssa",
+  ".sub",
+  ".idx",
+  ".vtt",
+  ".sup",
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+];
+
+export const CASCADE_DELETE_STATUS_OPTIONS = [
+  { title: "全部状态", value: "" },
+  { title: "演练计划", value: "planned", color: "info", icon: "mdi-flask-outline" },
+  { title: "已成功", value: "succeeded", color: "success", icon: "mdi-check-circle-outline" },
+  { title: "已跳过", value: "skipped", color: "default", icon: "mdi-skip-next-circle-outline" },
+  { title: "已拦截", value: "blocked", color: "warning", icon: "mdi-shield-alert-outline" },
+  { title: "已熔断", value: "circuit_open", color: "error", icon: "mdi-flash-alert-outline" },
+  { title: "失败", value: "failed", color: "error", icon: "mdi-close-circle-outline" },
+];
+
+export const CASCADE_TRIGGER_SOURCE_OPTIONS = [
+  { title: "全部来源", value: "" },
+  { title: "Emby 事件", value: "emby_webhook", color: "primary", icon: "mdi-television-classic" },
+  { title: "文件监听", value: "fs_watcher", color: "info", icon: "mdi-folder-eye-outline" },
+  { title: "安全演练", value: "manual_dry_run", color: "secondary", icon: "mdi-flask-outline" },
+];
+
+export const CASCADE_DELETE_SOURCE_OPTIONS = CASCADE_TRIGGER_SOURCE_OPTIONS;
+
+export function getCascadeStatusMeta(status) {
+  const key = String(status || "").toLowerCase();
+  const matched = CASCADE_DELETE_STATUS_OPTIONS.find((item) => item.value && item.value === key);
+  if (matched) {
+    return {
+      label: matched.title,
+      color: matched.color || "default",
+      icon: matched.icon || "mdi-information-outline",
+    };
+  }
+  return {
+    label: status || "未知",
+    color: "default",
+    icon: "mdi-help-circle-outline",
+  };
+}
+
+export function getCascadeSourceMeta(source) {
+  const key = String(source || "").toLowerCase();
+  if (key === "emby_webhook" || key === "emby" || key === "webhook") {
+    return { label: "Emby 事件", color: "primary", icon: "mdi-television-classic" };
+  }
+  if (
+    key === "fs_watcher" ||
+    key === "watchdog" ||
+    key === "polling" ||
+    key === "fs" ||
+    key === "watcher"
+  ) {
+    return { label: "文件监听", color: "info", icon: "mdi-folder-eye-outline" };
+  }
+  if (key === "manual_dry_run" || key === "dry_run" || key === "manual") {
+    return { label: "安全演练", color: "secondary", icon: "mdi-flask-outline" };
+  }
+  return { label: source || "未知来源", color: "default", icon: "mdi-source-branch" };
+}
+
 export const SEARCH_SOURCE_OPTIONS = [
   { title: "PanSou 聚合搜索", value: "pansou" },
   { title: "Telegram 公开频道", value: "tg_channel" },
@@ -314,6 +385,26 @@ export function createDefaultConfig() {
       webhook_url: "",
       webhook_token: "",
     },
+    cascade_delete: {
+      enabled: false,
+      dry_run: true,
+      to_recycle: true,
+      emby_enabled: true,
+      watchdog_enabled: true,
+      hardlink_roots: [],
+      protected_roots: [],
+      emby_path_prefix_map: "",
+      webhook_secret: "",
+      cooldown_seconds: 60,
+      circuit_window_seconds: 300,
+      max_batch_delete: 10,
+      delete_sidecars: true,
+      sidecar_extensions: [...DEFAULT_SIDECAR_EXTENSIONS],
+      delete_empty_dirs: true,
+      clean_orphan_metadata: false,
+      poll_interval_seconds: 15,
+      notify: true,
+    },
   };
 }
 
@@ -359,6 +450,22 @@ export function normalizeConfig(raw) {
       : null;
   delete chartsRaw.min_vote;
   delete chartsRaw.min_year;
+
+  const cdRaw =
+    raw.cascade_delete && typeof raw.cascade_delete === "object" ? raw.cascade_delete : {};
+  const clampInt = (val, fallback, min, max = null) => {
+    if (val === undefined || val === null || val === "") return fallback;
+    const num = Number(val);
+    if (Number.isNaN(num)) return fallback;
+    const rounded = Math.round(num);
+    if (rounded < min) return min;
+    if (max !== null && rounded > max) return max;
+    return rounded;
+  };
+  const normalizeStringList = (list) =>
+    Array.isArray(list)
+      ? list.map((item) => String(item || "").trim()).filter(Boolean)
+      : [];
 
   return {
     enabled: raw.enabled ?? base.enabled,
@@ -515,6 +622,43 @@ export function normalizeConfig(raw) {
     notify: {
       ...base.notify,
       ...(raw.notify || {}),
+    },
+    cascade_delete: {
+      ...base.cascade_delete,
+      ...cdRaw,
+      enabled: Boolean(cdRaw.enabled ?? base.cascade_delete.enabled),
+      dry_run: Boolean(cdRaw.dry_run ?? base.cascade_delete.dry_run),
+      to_recycle: Boolean(cdRaw.to_recycle ?? base.cascade_delete.to_recycle),
+      emby_enabled: Boolean(cdRaw.emby_enabled ?? base.cascade_delete.emby_enabled),
+      watchdog_enabled: Boolean(cdRaw.watchdog_enabled ?? base.cascade_delete.watchdog_enabled),
+      hardlink_roots: normalizeStringList(cdRaw.hardlink_roots),
+      protected_roots: normalizeStringList(cdRaw.protected_roots),
+      emby_path_prefix_map:
+        typeof cdRaw.emby_path_prefix_map === "string" ? cdRaw.emby_path_prefix_map : "",
+      webhook_secret: typeof cdRaw.webhook_secret === "string" ? cdRaw.webhook_secret : "",
+      cooldown_seconds: clampInt(cdRaw.cooldown_seconds, base.cascade_delete.cooldown_seconds, 0, 3600),
+      circuit_window_seconds: clampInt(
+        cdRaw.circuit_window_seconds,
+        base.cascade_delete.circuit_window_seconds,
+        10,
+        86400,
+      ),
+      max_batch_delete: clampInt(cdRaw.max_batch_delete, base.cascade_delete.max_batch_delete, 1, 1000),
+      delete_sidecars: Boolean(cdRaw.delete_sidecars ?? base.cascade_delete.delete_sidecars),
+      sidecar_extensions: Array.isArray(cdRaw.sidecar_extensions)
+        ? normalizeStringList(cdRaw.sidecar_extensions)
+        : [...DEFAULT_SIDECAR_EXTENSIONS],
+      delete_empty_dirs: Boolean(cdRaw.delete_empty_dirs ?? base.cascade_delete.delete_empty_dirs),
+      clean_orphan_metadata: Boolean(
+        cdRaw.clean_orphan_metadata ?? base.cascade_delete.clean_orphan_metadata,
+      ),
+      poll_interval_seconds: clampInt(
+        cdRaw.poll_interval_seconds,
+        base.cascade_delete.poll_interval_seconds,
+        3,
+        600,
+      ),
+      notify: Boolean(cdRaw.notify ?? base.cascade_delete.notify),
     },
   };
 }

@@ -172,9 +172,19 @@ class CloudProvider(ABC):
     ) -> ChangePage:
         """拉取增量变更 / 生活事件。"""
 
-    # ---- Phase 2 / 3 预留 ----
+    # ---- Phase 2 / 3 ----
     def transfer(self, session: AuthSession, source: TransferRequest) -> TransferResult:
         raise NotImplementedError("transfer is reserved for Phase 2")
+
+    def delete_files(
+        self,
+        account: Any,
+        file_ids: Sequence[str],
+        *,
+        to_recycle: bool = True,
+    ) -> dict[str, Any]:
+        """批量删除网盘文件（默认移入回收站）；默认实现声明不支持。"""
+        raise ProviderNotSupportedError("当前驱动不支持文件删除")
 
     def delete_to_recycle(
         self,

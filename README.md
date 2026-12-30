@@ -1,13 +1,13 @@
 # PanHub（网盘影视中枢）
 
-PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分）；v0.3.0 彻底修复 115 免依赖多终端扫码登录，新增侧边栏「影视榜单大厅」，并全面重构配置页、概览页与侧边栏信息架构；v0.4.x 修复 115 签到、目录选择器、宿主日志桥接与 Emby 复用；v0.5.0 完成全量实机端到端协议根治（115 路径解析 / 加密直链流式代理 / 签到数字 UID / 生活事件 `behavior/detail`、MediaWarp 0.1.12 真实 Schema 与 `-config`、PanSou 与宿主 Emby 私网放行、豆瓣/TMDB 多维筛选与连续分页）及 MoviePilot「探索」风格 5–7 列紧凑海报墙与全站 UX 重构。
+PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分）；v0.3.0 彻底修复 115 免依赖多终端扫码登录，新增侧边栏「影视榜单大厅」，并全面重构配置页、概览页与侧边栏信息架构；v0.4.x 修复 115 签到、目录选择器、宿主日志桥接与 Emby 复用；v0.5.0 完成全量实机端到端协议根治（115 路径解析 / 加密直链流式代理 / 签到数字 UID / 生活事件 `behavior/detail`、MediaWarp 0.1.12 真实 Schema 与 `-config`、PanSou 与宿主 Emby 私网放行、豆瓣/TMDB 多维筛选与连续分页）及 MoviePilot「探索」风格 5–7 列紧凑海报墙与全站 UX 重构；v0.6.0 修复 115 路径分隔符清洗与重名消歧，并落地 Phase 3 多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。
 
 - 许可证：**GPL-3.0-or-later**（完整文本见 [`LICENSE`](LICENSE)，第三方致谢见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）
 - Phase 1 架构与接口契约：[`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md)
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.5.0`
+- 插件版本：`0.6.0`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -64,7 +64,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
     ├── __init__.py                  # PanHub(_PluginBase)：生命周期、API、服务、导航、命令
     ├── pyproject.toml               # 插件工程与可选依赖声明
     ├── requirements.txt             # pydantic / httpx / PyYAML 等运行时依赖
-    ├── core/                        # 配置/领域模型、CloudProvider 契约、注册表、SQLite 资产库（Schema v4）
+    ├── core/                        # 配置/领域模型、CloudProvider 契约、注册表、SQLite 资产库（Schema v5）
     ├── search/                      # Phase 2：PanSou / Telegram 搜索、链接解析、匹配与榜单客户端
     ├── providers/p115/             # 115 驱动：限流客户端、认证/扫码、签到、分享预览与转存
     ├── gateway/                    # 302 直链网关、MediaWarp 托管与 YAML 渲染
@@ -229,7 +229,14 @@ print('PanHub self-check OK')
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 
-### v0.5.0 全量实机协议根治与体验重构（当前版本 0.5.0）
+### v0.6.0 路径分隔符修复与 Phase 3 安全级联同步删除（当前版本 0.6.0）
+
+- **115 路径分隔符修复**：保留原始 `cloud_path` 用于资产追踪与 302 直链，逐段将云端合法名称中的 `/` 清洗为全角 `／`、`\` 清洗为 `_` 并移除控制字符；清洗后重名在同映射内追加 ` [{file_id[:8]}]` 消歧；`..` 穿越、绝对路径、空字节与符号链接逃逸仍然严格拦截
+- **115 回收站删除协议**：`P115Provider.delete_files` 分批调用 `POST rb/delete`（`fid[...]` + `ignore_warn=1`），经限流客户端重试并正确映射风控/Cookie 失效/业务错误；`delete_to_recycle` 支持 Dry-Run 零网络校验
+- **Phase 3 安全级联删除引擎**：默认 `enabled=False` / `dry_run=True` / `to_recycle=True`；Protected Roots 自动合并系统与托管根目录白名单；`StrmSyncService` 清理 `.strm` 前写入同步抑制令牌，确保同步绝不反删网盘；主动删除冷却防死循环；滑动窗口批量熔断与 `reset-breaker` 手动解除；四重级联清理（硬链 → 网盘源文件 → 同 stem 多段后缀副文件 → 严格判空目录）；Emby Webhook 解析与强制共享密钥鉴权；`StrmFsWatcher` 优先 watchdog、缺失时自动降级低开销轮询；SQLite Schema v5 `cascade_delete_logs` 审计日志与统计
+- **插件集成**：新增 5 个级联删除 REST API（`/cascade-delete/status`、`/logs`、`/dry-run`、`/reset-breaker`、`/webhook/emby`），配置页支持 `cascade_delete` 与 `webhook_secret` 脱敏保留，并接入宿主 `EventType.WebhookMessage` 事件
+
+### v0.5.0 全量实机协议根治与体验重构
 
 - **115 协议与 STRM/转存全链路修复**：`find_by_path` 改用 `files/getid` + 逐级列举兜底，消除非根目录全量同步 0 文件假成功与按路径转存失败；签到 token 提取纯数字 UID；账号资料接入 `nav` / `user_info` 读取真实昵称与 VIP；增量与生活事件迁移至 `behavior/detail` 并实现数字事件类型映射与过滤；`share/snap` 读取 `shareinfo.share_title` 并为 `share/receive` 上游瞬态错误增加退避重试
 - **302 直链网关与 MediaWarp 真实规范对齐**：`/direct-link/{token}` 补充 `allow_anonymous: True`；115 直链接入 RSA/XOR 加密下载协议支持 >200MB 大文件，并通过服务端流式代理透传 `Range` 与下载 Cookie/UA 解决 CDN 403；MediaWarp 重写为 `0.1.12` 真实 YAML Schema 与 `-config` 启动参数，新增秒退诊断、`/mediawarp/config/preview` 别名及应用配置自动持久化
@@ -252,10 +259,9 @@ print('PanHub self-check OK')
 - TMDB API Key 等凭据直接复用 MoviePilot 系统设置（`TMDB_API_KEY` / `TMDB_API_DOMAIN` / `PROXY_HOST`），无需在插件内重复填写
 - 详细设计见 [`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
 
-### Phase 3（规划）
+### 后续规划
 
-- 回收站与级联清理中心（Dry-Run 预览、冷却期二次确认；默认不启用远端删除）
-- 多用户/权限隔离与更细粒度审计
+- 多用户 / 权限隔离与更细粒度审计
 - 运维指标导出与更完善的告警通知
 
 ## 许可与致谢

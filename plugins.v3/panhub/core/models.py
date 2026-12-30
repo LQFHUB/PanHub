@@ -237,6 +237,7 @@ class CloudFile:
     pickcode: Optional[str] = None
     path: Optional[str] = None
     mtime: Optional[int] = None
+    path_segments: Optional[list[str]] = None
 
     @property
     def file_name(self) -> str:
@@ -611,6 +612,39 @@ class MediaWarpConfig(_PanHubModel):
         return data
 
 
+class CascadeDeleteConfig(_PanHubModel):
+    """Phase 3 多网盘安全级联删除配置（默认关闭、默认 Dry-Run、默认回收站）。"""
+
+    enabled: bool = False
+    dry_run: bool = True
+    to_recycle: bool = True
+    emby_enabled: bool = True
+    watchdog_enabled: bool = True
+    hardlink_roots: list[str] = Field(default_factory=list)
+    protected_roots: list[str] = Field(default_factory=list)
+    emby_path_prefix_map: str = ""
+    webhook_secret: str = ""
+    cooldown_seconds: int = Field(default=60, ge=0, le=3600)
+    circuit_window_seconds: int = Field(default=300, ge=10, le=86400)
+    max_batch_delete: int = Field(default=10, ge=1, le=1000)
+    delete_sidecars: bool = True
+    sidecar_extensions: list[str] = Field(
+        default_factory=lambda: [
+            ".nfo", ".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup",
+            ".jpg", ".jpeg", ".png", ".webp",
+        ]
+    )
+    delete_empty_dirs: bool = True
+    clean_orphan_metadata: bool = False
+    poll_interval_seconds: int = Field(default=15, ge=3, le=600)
+    notify: bool = True
+
+    def public_dict(self) -> dict[str, Any]:
+        data = self.model_dump()
+        _apply_secret_mask(data, "webhook_secret")
+        return data
+
+
 class MediaRefreshConfig(_PanHubModel):
     enabled: bool = False
     mode: Literal["partial", "full"] = "partial"
@@ -832,6 +866,7 @@ class PanHubConfig(_PanHubModel):
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     mediawarp: MediaWarpConfig = Field(default_factory=MediaWarpConfig)
     media_refresh: MediaRefreshConfig = Field(default_factory=MediaRefreshConfig)
+    cascade_delete: CascadeDeleteConfig = Field(default_factory=CascadeDeleteConfig)
     search: SearchConfig = Field(default_factory=SearchConfig)
     transfer: TransferConfig = Field(default_factory=TransferConfig)
     subscriptions: SubscriptionsConfig = Field(default_factory=SubscriptionsConfig)
@@ -857,6 +892,7 @@ class PanHubConfig(_PanHubModel):
             "gateway": self.gateway.public_dict(),
             "mediawarp": self._public_section(self.mediawarp, MediaWarpConfig),
             "media_refresh": self.media_refresh.public_dict(),
+            "cascade_delete": self._public_section(self.cascade_delete, CascadeDeleteConfig),
             "search": self._public_section(self.search, SearchConfig),
             "transfer": self._public_section(self.transfer, TransferConfig),
             "subscriptions": self._public_section(self.subscriptions, SubscriptionsConfig),
