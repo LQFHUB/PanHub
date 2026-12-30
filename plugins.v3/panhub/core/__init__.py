@@ -45,6 +45,12 @@ from .registry import (
     register_provider,
 )
 from .asset_store import AssetStore
+from .host_emby import (
+    host_emby_status,
+    list_host_emby_servers,
+    list_host_emby_servers_public,
+    resolve_effective_emby,
+)
 
 __all__ = [
     "AccountConfig",
@@ -81,6 +87,10 @@ __all__ = [
     "TransferRequest",
     "TransferResult",
     "default_registry",
+    "host_emby_status",
+    "list_host_emby_servers",
+    "list_host_emby_servers_public",
+    "resolve_effective_emby",
     "get_provider",
     "mask_credential",
     "mask_secret_dict",

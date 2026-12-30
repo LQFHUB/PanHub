@@ -9,8 +9,10 @@ from collections import OrderedDict
 from typing import Any, Callable, Iterable, Optional, Union
 
 try:  # pragma: no cover - 取决于导入方式
+    from ..core.logging import logger as _DEFAULT_LOGGER
     from ..core.models import ChangeEvent, LifeEventConfig
 except ImportError:  # pragma: no cover
+    from core.logging import logger as _DEFAULT_LOGGER
     from core.models import ChangeEvent, LifeEventConfig
 
 
@@ -69,7 +71,7 @@ class LifeEventWatcher:
         self.store = store if store is not None else getattr(self.strm_sync, "store", None)
         self.providers = providers if providers is not None else {}
         self.session_resolver = session_resolver
-        self.logger = logger
+        self.logger = logger if logger is not None else _DEFAULT_LOGGER
 
         if config is None:
             self.enabled = True

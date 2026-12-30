@@ -3,8 +3,8 @@
     <!-- 统一固定高度顶栏（与 Config.vue 完全对齐） -->
     <div class="panhub-modal-header">
       <div class="d-flex align-center ga-3 ph-min-w-0">
-        <v-avatar color="primary" variant="tonal" size="34">
-          <v-icon icon="mdi-hub-outline" size="19" />
+        <v-avatar color="primary" variant="tonal" size="36">
+          <v-icon icon="mdi-hub-outline" size="20" />
         </v-avatar>
         <div class="ph-min-w-0">
           <div class="d-flex align-center ga-2">
@@ -125,13 +125,16 @@
                 density="compact"
                 :color="mediaWarpBadge.color"
                 variant="tonal"
+                :title="mediaWarpTooltip"
               >
                 MW {{ mediaWarpBadge.label }}
               </v-chip>
             </div>
-            <div class="ph-compact-metric__foot text-truncate">
-              缓存 {{ gatewayStatus.cache_size ?? gatewayStatus.cached_entries ?? 0 }} 条 · 命中率
-              {{ formatHitRate(gatewayStatus.hit_rate) }}
+            <div
+              class="ph-compact-metric__foot text-truncate"
+              :title="mediaWarpFooterTooltip"
+            >
+              {{ mediaWarpFooterText }}
             </div>
           </div>
         </v-col>
@@ -452,6 +455,61 @@ const mediaWarpBadge = computed(() => {
   return { label: s.state || "已停止", color: "error" };
 });
 
+const mediaWarpLocalEndpoint = computed(() => {
+  const s = mediaWarpStatus.value || {};
+  const port = Number(s.listen_port);
+  const validPort = !Number.isNaN(port) && port >= 1 && port <= 65535 ? Math.round(port) : 9099;
+  return `127.0.0.1:${validPort}`;
+});
+
+const mediaWarpEmbyInfo = computed(() => {
+  const s = mediaWarpStatus.value || {};
+  const emby = s.emby || overview.value?.host_emby || {};
+  const source = s.emby_source || emby.source || "none";
+  const host = s.active_host || emby.active_host || "";
+  const name = s.active_server_name || emby.active_server_name || "";
+  if (source === "host") {
+    return {
+      sourceLabel: "宿主 Emby",
+      detail: host || name || "已复用",
+    };
+  }
+  if (source === "custom") {
+    return {
+      sourceLabel: "自定义 Emby",
+      detail: host || "已配置",
+    };
+  }
+  return {
+    sourceLabel: "Emby 未配置",
+    detail: "",
+  };
+});
+
+const mediaWarpTooltip = computed(() => {
+  const s = mediaWarpStatus.value || {};
+  const emby = mediaWarpEmbyInfo.value;
+  const embyPart = emby.detail ? `${emby.sourceLabel} (${emby.detail})` : emby.sourceLabel;
+  return s.enabled
+    ? `内置托管 ${mediaWarpLocalEndpoint.value} · ${embyPart}`
+    : `未启用 · ${embyPart}`;
+});
+
+const mediaWarpFooterText = computed(() => {
+  const s = mediaWarpStatus.value || {};
+  if (s.enabled) {
+    const emby = mediaWarpEmbyInfo.value;
+    const embyPart = emby.detail ? `${emby.sourceLabel} ${emby.detail}` : emby.sourceLabel;
+    return `${mediaWarpLocalEndpoint.value} · ${embyPart}`;
+  }
+  return `缓存 ${gatewayStatus.value.cache_size ?? gatewayStatus.value.cached_entries ?? 0} 条 · 命中率 ${formatHitRate(gatewayStatus.value.hit_rate)}`;
+});
+
+const mediaWarpFooterTooltip = computed(() => {
+  const cachePart = `302 缓存 ${gatewayStatus.value.cache_size ?? gatewayStatus.value.cached_entries ?? 0} 条 · 命中率 ${formatHitRate(gatewayStatus.value.hit_rate)}`;
+  return `${mediaWarpTooltip.value} | ${cachePart}`;
+});
+
 const recentActivity = computed(() => {
   const items = [];
   const syncList = [];
@@ -595,23 +653,23 @@ function onOpenDiscover() {
 }
 
 onMounted(() => {
-  emit("layout", { maxWidth: 1120 });
+  emit("layout", { maxWidth: "1080px" });
   refreshAll();
 });
 </script>
 
 <style scoped>
 .ph-modal-title {
-  font-size: 14.5px;
+  font-size: 18px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.3;
   color: rgb(var(--v-theme-on-surface));
 }
 
 .ph-modal-subtitle {
-  font-size: 11.5px;
-  line-height: 1.3;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: rgba(var(--v-theme-on-surface), 0.62);
 }
 
 .ph-compact-metric {
@@ -619,9 +677,9 @@ onMounted(() => {
   flex-direction: column;
   justify-content: space-between;
   height: 100%;
-  min-height: 92px;
-  padding: 11px 13px;
-  border-radius: 10px;
+  min-height: 110px;
+  padding: 16px 18px;
+  border-radius: 12px;
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background-color: rgb(var(--v-theme-surface));
   transition: border-color 0.16s ease;
@@ -632,14 +690,14 @@ onMounted(() => {
 }
 
 .ph-compact-metric__label {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  color: rgba(var(--v-theme-on-surface), 0.66);
+  color: rgba(var(--v-theme-on-surface), 0.68);
 }
 
 .ph-compact-metric__value {
-  margin: 4px 0;
-  font-size: 21px;
+  margin: 6px 0;
+  font-size: 26px;
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.02em;
@@ -647,15 +705,15 @@ onMounted(() => {
 }
 
 .ph-compact-metric__sub {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 400;
   color: rgba(var(--v-theme-on-surface), 0.56);
 }
 
 .ph-compact-metric__foot {
-  font-size: 11.5px;
-  color: rgba(var(--v-theme-on-surface), 0.6);
-  line-height: 1.3;
+  font-size: 12.5px;
+  color: rgba(var(--v-theme-on-surface), 0.62);
+  line-height: 1.35;
 }
 
 .ph-quick-bar {
@@ -663,8 +721,8 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 10px;
+  padding: 12px 16px;
 }
 
 .ph-empty-state {
@@ -673,24 +731,24 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 28px 12px;
-  font-size: 12px;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  padding: 32px 16px;
+  font-size: 13.5px;
+  color: rgba(var(--v-theme-on-surface), 0.62);
 }
 
 .ph-list-title {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.4;
 }
 
 .ph-list-sub {
-  font-size: 11.5px;
-  line-height: 1.35;
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 .ph-list-time {
-  font-size: 11px;
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  font-size: 12px;
+  color: rgba(var(--v-theme-on-surface), 0.58);
 }
 </style>

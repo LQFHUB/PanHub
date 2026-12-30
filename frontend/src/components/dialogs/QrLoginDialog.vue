@@ -1,12 +1,12 @@
 <template>
   <v-dialog
     :model-value="modelValue"
-    max-width="460"
+    max-width="500"
     persistent
     @update:model-value="onDialogToggle"
   >
     <v-card rounded="lg" class="panhub-ui qr-dialog-card">
-      <v-card-item class="py-2 px-4">
+      <v-card-item class="py-3 px-5">
         <template #prepend>
           <v-avatar color="primary" variant="tonal" size="34">
             <v-icon icon="mdi-qrcode-scan" size="18" />
@@ -25,7 +25,7 @@
 
       <v-divider />
 
-      <v-card-text class="px-4 pt-3 pb-3">
+      <v-card-text class="px-5 pt-4 pb-4">
         <!-- 简明 3 步提示 -->
         <div class="qr-steps mb-4">
           <div class="qr-step" :class="{ 'qr-step--active': currentStep >= 1 }">
@@ -485,17 +485,17 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 10px;
+  padding: 10px 14px;
   border-radius: 10px;
   background: rgba(var(--v-theme-on-surface), 0.04);
-  font-size: 0.78rem;
+  font-size: 0.85rem;
 }
 
 .qr-step {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   color: rgba(var(--v-theme-on-surface), 0.56);
   font-weight: 500;
 }
@@ -509,10 +509,10 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 999px;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 700;
   background: rgba(var(--v-theme-on-surface), 0.12);
   color: rgb(var(--v-theme-on-surface));
@@ -526,7 +526,7 @@ onUnmounted(() => {
 /* 强制纯白容器，深浅色主题下均保证 115 App 秒扫 */
 .qr-white-box {
   background: #ffffff !important;
-  padding: 16px;
+  padding: 18px;
   border-radius: 12px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
   border: 1px solid rgba(0, 0, 0, 0.06);
@@ -539,7 +539,7 @@ onUnmounted(() => {
 }
 
 .qr-box-hint {
-  font-size: 0.78rem;
+  font-size: 0.84rem;
   color: #52525b;
 }
 
@@ -573,7 +573,7 @@ onUnmounted(() => {
 }
 
 .qr-overlay-title {
-  font-size: 0.9rem;
+  font-size: 0.96rem;
   font-weight: 700;
   color: #18181b;
 }

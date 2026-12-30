@@ -364,7 +364,7 @@
     />
 
     <!-- 存为自动榜单确认弹窗 -->
-    <v-dialog v-model="saveChartDialog.open" max-width="480">
+    <v-dialog v-model="saveChartDialog.open" max-width="540">
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <div class="d-flex align-center ga-2">

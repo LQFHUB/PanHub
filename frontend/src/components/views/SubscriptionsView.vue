@@ -12,7 +12,7 @@
             variant="outlined"
             clearable
             hide-details="auto"
-            style="min-width: 200px; max-width: 300px;"
+            style="min-width: 220px; max-width: 340px;"
             @keyup.enter="fetchSubscriptions(1)"
           />
 
@@ -208,7 +208,7 @@
     </div>
 
     <!-- ==================== 弹窗：新建 / 编辑订阅 ==================== -->
-    <v-dialog v-model="editorDialog.open" max-width="680" scrollable>
+    <v-dialog v-model="editorDialog.open" max-width="740" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>{{ editorDialog.isEdit ? "编辑追更订阅" : "新建追更订阅" }}</span>
@@ -488,7 +488,7 @@
     />
 
     <!-- ==================== 弹窗：命中记录 ==================== -->
-    <v-dialog v-model="hitsDialog.open" max-width="760" scrollable>
+    <v-dialog v-model="hitsDialog.open" max-width="820" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span class="text-truncate">命中记录 · {{ hitsDialog.sub?.title }}</span>
@@ -925,8 +925,8 @@ onMounted(() => {
 
 <style scoped>
 .ph-sub-poster {
-  width: 52px;
-  height: 76px;
+  width: 56px;
+  height: 82px;
   border-radius: 8px;
   overflow: hidden;
   display: flex;

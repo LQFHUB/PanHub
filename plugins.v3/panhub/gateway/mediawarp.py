@@ -22,11 +22,16 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
 try:  # pragma: no cover - 取决于导入方式
+    from ..core.host_emby import resolve_effective_emby
+    from ..core.logging import logger as _DEFAULT_LOGGER
     from ..core.models import MediaWarpConfig
 except ImportError:  # pragma: no cover
+    from core.host_emby import resolve_effective_emby
+    from core.logging import logger as _DEFAULT_LOGGER
     from core.models import MediaWarpConfig
 
 _SENSITIVE_KEY_HINTS = ("password", "secret", "token", "api_key", "apikey", "cookie", "authorization")
+_UNSET = object()
 
 
 def _cfg_value(config: Any, name: str, default: Any = None) -> Any:
@@ -38,6 +43,19 @@ def _cfg_value(config: Any, name: str, default: Any = None) -> Any:
     else:
         value = getattr(config, name, default)
     return default if value is None else value
+
+
+def _cfg_bool(config: Any, name: str, default: bool = False) -> bool:
+    """兼容字符串 / 布尔值读取配置开关。"""
+    value = _cfg_value(config, name, default)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("", "0", "false", "no", "off", "disabled"):
+            return False
+        if text in ("1", "true", "yes", "on", "enabled"):
+            return True
+        return default
+    return bool(value)
 
 
 def _deep_merge(base: dict[str, Any], override: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -123,18 +141,60 @@ def _render_yaml_lines(data: Any, indent: int = 0, *, mask_sensitive: bool = Fal
 class MediaWarpConfigRenderer:
     """MediaWarp 通用 ``config.yaml`` 纯文本渲染器（无 PyYAML 也可工作）。"""
 
-    def __init__(self, config: Optional[Union[MediaWarpConfig, dict[str, Any]]] = None) -> None:
-        """保存配置对象并初始化默认通用模板。"""
+    def __init__(
+        self,
+        config: Optional[Union[MediaWarpConfig, dict[str, Any]]] = None,
+        *,
+        host_servers: Any = _UNSET,
+        emby_resolver: Optional[Callable[[Any], dict[str, Any]]] = None,
+    ) -> None:
+        """保存配置对象并初始化宿主 Emby 解析能力。"""
         self.config = config
+        self.host_servers = host_servers
+        self.emby_resolver = emby_resolver
+
+    def resolve_emby(self) -> dict[str, Any]:
+        """解析当前生效的 Emby 配置（默认复用宿主，可被自定义覆盖）。"""
+        if callable(self.emby_resolver):
+            try:
+                resolved = self.emby_resolver(self.config)
+                if isinstance(resolved, dict):
+                    return resolved
+            except Exception:
+                pass
+        servers = None if self.host_servers is _UNSET else self.host_servers
+        try:
+            return resolve_effective_emby(self.config, servers)
+        except Exception:
+            return {
+                "source": "none",
+                "server_name": "",
+                "host": "",
+                "apikey": "",
+                "play_host": "",
+                "configured": False,
+                "has_api_key": False,
+            }
+
+    def _listen_port(self) -> int:
+        """读取配置的监听端口（非法值回退 9099）。"""
+        try:
+            port = int(_cfg_value(self.config, "listen_port", 9099) or 9099)
+        except (TypeError, ValueError):
+            port = 9099
+        if port < 1 or port > 65535:
+            port = 9099
+        return port
 
     def default_config(self) -> dict[str, Any]:
         """构造不包含任何个人信息的通用默认配置结构。"""
         base_url = str(_cfg_value(self.config, "base_url", "") or "").strip()
         config_dir = str(_cfg_value(self.config, "config_dir", "") or "").strip()
+        listen_port = self._listen_port()
         return {
             "server": {
                 "host": "0.0.0.0",
-                "port": 9099,
+                "port": listen_port,
                 "base_url": base_url,
                 "config_dir": config_dir,
                 "emby_url": "",
@@ -150,7 +210,7 @@ class MediaWarpConfigRenderer:
                 "enable": True,
                 "direct_link": True,
                 "url_mode": "302",
-                "listen_port": 9099,
+                "listen_port": listen_port,
                 "gateway_prefix": "/api/v1/plugin/PanHub/direct-link",
             },
             "custom": {
@@ -195,6 +255,19 @@ class MediaWarpConfigRenderer:
                 merged["custom"].setdefault("video_together", {})["enable"] = bool(
                     overrides["video_together_enable"]
                 )
+        effective = self.resolve_emby()
+        if effective.get("source") in ("host", "custom") and effective.get("host"):
+            emby_host = str(effective.get("host") or "").strip().rstrip("/")
+            emby_key = str(effective.get("apikey") or "").strip()
+            play_host = str(effective.get("play_host") or "").strip().rstrip("/")
+            server_section = merged.setdefault("server", {})
+            proxy_section = merged.setdefault("proxy", {})
+            server_section["emby_url"] = emby_host
+            proxy_section["emby_url"] = emby_host
+            proxy_section["emby_api_key"] = emby_key
+            if play_host:
+                server_section["emby_proxy_url"] = play_host
+                proxy_section["emby_proxy_url"] = play_host
         return merged
 
     def render(
@@ -246,6 +319,8 @@ class MediaWarpManager:
         config: Optional[Union[MediaWarpConfig, dict[str, Any]]] = None,
         *,
         renderer: Optional[MediaWarpConfigRenderer] = None,
+        host_servers: Any = _UNSET,
+        emby_resolver: Optional[Callable[[Any], dict[str, Any]]] = None,
         http_probe: Optional[Callable[..., Any]] = None,
         process_factory: Optional[Callable[..., Any]] = None,
         health_timeout: float = 2.0,
@@ -258,10 +333,13 @@ class MediaWarpManager:
     ) -> None:
         """初始化托管器配置、探测函数与进程管理状态。"""
         self.config = config
-        self.renderer = renderer or MediaWarpConfigRenderer(config)
-        self.enabled = bool(_cfg_value(config, "enabled", False))
-        self.managed = bool(_cfg_value(config, "managed", False))
-        self.base_url = str(_cfg_value(config, "base_url", "") or "").strip().rstrip("/")
+        self.renderer = renderer or MediaWarpConfigRenderer(
+            config, host_servers=host_servers, emby_resolver=emby_resolver
+        )
+        self.enabled = _cfg_bool(config, "enabled", False)
+        # 统一内置托管：缺失 managed 时默认 True，显式 false 仍向后兼容不自动拉起进程。
+        self.managed = _cfg_bool(config, "managed", True)
+        self.legacy_base_url = str(_cfg_value(config, "base_url", "") or "").strip().rstrip("/")
         self.config_dir = str(_cfg_value(config, "config_dir", "") or "").strip()
         self.binary_path = str(_cfg_value(config, "binary_path", "") or "").strip()
         self.overrides: dict[str, Any] = {}
@@ -276,7 +354,7 @@ class MediaWarpManager:
         self.auto_restart = bool(auto_restart)
         self.restart_backoff_base = max(0.01, float(restart_backoff_base))
         self.restart_backoff_max = max(self.restart_backoff_base, float(restart_backoff_max))
-        self.logger = logger
+        self.logger = logger if logger is not None else _DEFAULT_LOGGER
 
         self._lock = threading.RLock()
         self._process: Any = None
@@ -291,6 +369,33 @@ class MediaWarpManager:
         self._last_health: Optional[bool] = None
         self._last_health_at: Optional[int] = None
         self._version: Optional[str] = None
+
+    def _listen_port(self) -> int:
+        """读取渲染后生效的本机监听端口。"""
+        try:
+            rendered = self.renderer.build_config(dict(self.overrides))
+            port = int(((rendered.get("server") or {}).get("port", 9099)) or 9099)
+            if 1 <= port <= 65535:
+                return port
+        except Exception:
+            pass
+        try:
+            port = int(_cfg_value(self.config, "listen_port", 9099) or 9099)
+            if 1 <= port <= 65535:
+                return port
+        except (TypeError, ValueError):
+            pass
+        return 9099
+
+    @property
+    def base_url(self) -> str:
+        """本机 MediaWarp 监听地址（不再使用外部 base_url）。"""
+        return f"http://127.0.0.1:{self._listen_port()}"
+
+    @base_url.setter
+    def base_url(self, value: Any) -> None:
+        """兼容旧赋值：仅记录为历史 base_url，不参与健康检查。"""
+        self.legacy_base_url = str(value or "").strip().rstrip("/")
 
     # ------------------------------------------------------------------
     # 平台与二进制校验
@@ -473,19 +578,7 @@ class MediaWarpManager:
         return bool(raw)
 
     def health_check(self) -> bool:
-        """执行健康检查，支持注入离线探测函数。"""
-        if not self.base_url:
-            with self._lock:
-                process = self._process
-            running = False
-            if process is not None:
-                try:
-                    running = process.poll() is None
-                except Exception:
-                    running = False
-            self._last_health = running
-            self._last_health_at = int(time.time())
-            return running
+        """执行健康检查：统一探测本机 ``127.0.0.1:<listen_port>``。"""
         url = self._probe_url()
         probe = self.http_probe or self._default_http_probe
         try:
@@ -498,6 +591,14 @@ class MediaWarpManager:
             healthy = False
             with self._lock:
                 self._last_error = f"health check failed: {type(exc).__name__}: {exc}"
+        if not healthy and self.http_probe is None:
+            # 离线/未注入探测器时，本机进程存活作为回退信号（保持原托管兼容）。
+            with self._lock:
+                process = self._process
+            try:
+                healthy = bool(process is not None and process.poll() is None)
+            except Exception:
+                healthy = False
         self._last_health = healthy
         self._last_health_at = int(time.time())
         return healthy
@@ -743,6 +844,7 @@ class MediaWarpManager:
         else:
             state = "stopped"
         info = self.binary_info()
+        listen_port = self._listen_port()
         return {
             "enabled": enabled,
             "managed": managed,
@@ -750,6 +852,9 @@ class MediaWarpManager:
             "pid": pid,
             "state": state,
             "base_url": self.base_url,
+            "listen_port": listen_port,
+            "health_url": self._probe_url(),
+            "legacy_base_url": self.legacy_base_url,
             "reachable": reachable,
             "healthy": reachable,
             "health_check": reachable,

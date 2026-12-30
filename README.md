@@ -1,13 +1,13 @@
 # PanHub（网盘影视中枢）
 
-PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分）；v0.3.0 彻底修复 115 免依赖多终端扫码登录，新增侧边栏「影视榜单大厅」，并全面重构配置页、概览页与侧边栏信息架构；v0.4.0 修复 115 签到协议并补齐账号空间信息与生活事件热同步，新增网盘 / 本地可视化目录选择器，统一固定宽高零跳动模态壳层与紧凑精致表单，TMDB 配置直接复用 MoviePilot 系统设置。
+PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分）；v0.3.0 彻底修复 115 免依赖多终端扫码登录，新增侧边栏「影视榜单大厅」，并全面重构配置页、概览页与侧边栏信息架构；v0.4.0 修复 115 签到协议并补齐账号空间信息与生活事件热同步，新增网盘 / 本地可视化目录选择器，统一固定宽高零跳动模态壳层与紧凑精致表单，TMDB 配置直接复用 MoviePilot 系统设置；v0.4.1 修复 MoviePilot v3 插件日志连接并统一宿主日志桥接，重构配置 / 概览弹窗宽度与大气精致 UI 比例，MediaWarp 升级为内置托管模式并自动复用 MoviePilot 已配置 Emby 服务。
 
 - 许可证：**GPL-3.0-or-later**（完整文本见 [`LICENSE`](LICENSE)，第三方致谢见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）
 - Phase 1 架构与接口契约：[`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md)
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.4.0`
+- 插件版本：`0.4.1`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -229,7 +229,13 @@ print('PanHub self-check OK')
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 
-### v0.4.0 稳定性与交互精修（当前版本 0.4.0）
+### v0.4.1 日志与界面精修（当前版本 0.4.1）
+
+- 修复 MoviePilot v3 插件日志连接失败问题：统一桥接宿主 `app.sdk.logging`，补齐插件初始化及核心业务脱敏日志
+- 修复插件配置 / 概览弹窗宽度并重构大气精致 UI 比例：统一弹窗固定尺寸与表单控件黄金比例
+- MediaWarp 升级为内置托管模式：移除外部服务器地址，默认自动复用 MoviePilot 已配置 Emby 服务
+
+### v0.4.0 稳定性与交互精修
 
 - 115 签到改用 `points_sign` 真实协议（状态查询 + token 签名 + 幂等防重 + 60 秒执行超时），账号信息与空间配额改由 `user/info` + `files/index_info` 获取
 - 新增 / 导入 / 扫码 / 删除账号后热同步 `LifeEventWatcher` 监听账号列表，不丢失游标与去重窗口

@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-import logging
 import time
 from typing import Any, Callable, Optional
 
@@ -22,7 +21,11 @@ from ..search.aggregator import CLOUD_TYPE_VALUES
 from ..search.matching import infer_media_type, parse_quality_info, parse_size_bytes, title_matches
 from ..search.types import SearchRequest
 
-logger = logging.getLogger(__name__)
+try:  # 相对导入（作为插件包加载）
+    from ..core.logging import logger
+except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.path
+    from core.logging import logger
+
 
 VALID_MEDIA_TYPES = {"movie", "tv", "mixed"}
 VALID_STATUSES = {"active", "paused", "completed"}
@@ -863,6 +866,13 @@ class SubscriptionService:
                 return result
             result = self._run_one(sub, force=force, auto_transfer=auto_transfer)
             self._notify_run_summary(result)
+            logger.info(
+                "PanHub 订阅执行完成: rules=1 success=%d failed=%d matched=%d transferred=%d",
+                0 if result.get("status") == "failed" else 1,
+                1 if result.get("status") == "failed" else 0,
+                int(result.get("matched") or 0),
+                int(result.get("transferred") or 0),
+            )
             return result
 
         # 指定 ids 或全部启用订阅
@@ -927,6 +937,20 @@ class SubscriptionService:
             "errors": all_errors,
         }
         self._notify_aggregate(aggregate)
+        failed_runs = sum(1 for item in runs if item.get("status") == "failed") + len(pre_errors)
+        success_runs = sum(
+            1
+            for item in runs
+            if item.get("status") not in ("failed", "skipped")
+        )
+        logger.info(
+            "PanHub 订阅执行汇总: rules=%d success=%d failed=%d matched=%d transferred=%d",
+            len(runs),
+            success_runs,
+            failed_runs,
+            aggregate["total_matched"],
+            aggregate["total_transferred"],
+        )
         return aggregate
 
     def run_all(self, *, force: bool = False) -> dict[str, Any]:

@@ -14,7 +14,6 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
-import logging
 import os
 import threading
 import time
@@ -98,6 +97,12 @@ try:  # 相对导入（作为插件包加载）
         mask_credential,
         now_ts,
     )
+    from .core.host_emby import (
+        host_emby_status,
+        list_host_emby_servers,
+        list_host_emby_servers_public,
+        resolve_effective_emby,
+    )
     from .core.models import ChartsConfig, NotifyConfig, SearchConfig, SubscriptionsConfig, TransferConfig
     from .gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed
     from .providers.p115 import (
@@ -155,6 +160,12 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         SyncConfig,
         mask_credential,
         now_ts,
+    )
+    from core.host_emby import (
+        host_emby_status,
+        list_host_emby_servers,
+        list_host_emby_servers_public,
+        resolve_effective_emby,
     )
     from core.models import ChartsConfig, NotifyConfig, SearchConfig, SubscriptionsConfig, TransferConfig
     from gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed
@@ -324,7 +335,11 @@ try:  # 可选 APScheduler 依赖
 except Exception:  # pragma: no cover - 无 APScheduler 时优雅降级
     _CronTrigger = None  # type: ignore[assignment]
 
-_LOGGER = logging.getLogger("panhub")
+try:  # 相对导入（作为插件包加载）
+    from .core.logging import logger as _LOGGER
+except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.path
+    from core.logging import logger as _LOGGER
+
 _DEFAULT_FULL_CRON = "0 4 * * *"
 _DEFAULT_INCREMENTAL_CRON = "*/30 * * * *"
 _DEFAULT_CHECKIN_CRON = "10 8 * * *"
@@ -341,6 +356,37 @@ def _is_masked_secret(value: Any) -> bool:
     if text in {"***", "******"}:
         return True
     return "***" in text
+
+
+def _restore_masked_placeholders(old_value: Any, new_value: Any) -> Any:
+    """递归用旧配置真实值回填脱敏占位符，支持 dict 与 list（列表按索引对齐）。
+
+    用于 ``mediawarp.overrides`` 等嵌套配置段：前端回传 ``GET /config`` 的脱敏结果
+    时，避免 ``"***"`` 覆盖真实旧凭据。
+    """
+    if isinstance(new_value, dict):
+        old_mapping = old_value if isinstance(old_value, dict) else {}
+        restored: Dict[str, Any] = {}
+        for key, item in new_value.items():
+            old_item = old_mapping.get(key)
+            if isinstance(item, str) and _is_masked_secret(item) and isinstance(old_item, str) and old_item:
+                restored[key] = old_item
+            else:
+                restored[key] = _restore_masked_placeholders(old_item, item)
+        return restored
+    if isinstance(new_value, list):
+        old_items = old_value if isinstance(old_value, list) else []
+        restored_items: List[Any] = []
+        for index, item in enumerate(new_value):
+            old_item = old_items[index] if index < len(old_items) else None
+            if isinstance(item, str) and _is_masked_secret(item) and isinstance(old_item, str) and old_item:
+                restored_items.append(old_item)
+            else:
+                restored_items.append(_restore_masked_placeholders(old_item, item))
+        return restored_items
+    if isinstance(new_value, str) and _is_masked_secret(new_value) and isinstance(old_value, str) and old_value:
+        return old_value
+    return copy.deepcopy(new_value)
 
 
 def _field(obj: Any, name: str, default: Any = None) -> Any:
@@ -410,7 +456,7 @@ class PanHub(_PluginBase):
         "Phase 2 新增跨源（PanSou/Telegram）资源搜索、115 转存、独立洗版订阅与豆瓣/TMDB 榜单订阅。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.4.0"
+    plugin_version = "0.4.1"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -522,8 +568,15 @@ class PanHub(_PluginBase):
             except Exception:
                 pass
 
-            self._media_refresh = MediaRefreshService(_field(self._config, "media_refresh", None))
-            self._mediawarp = MediaWarpManager(_field(self._config, "mediawarp", None))
+            self._media_refresh = MediaRefreshService(
+                _field(self._config, "media_refresh", None),
+                mediawarp_config=_field(self._config, "mediawarp", None),
+                logger=_LOGGER,
+            )
+            self._mediawarp = MediaWarpManager(
+                _field(self._config, "mediawarp", None),
+                logger=_LOGGER,
+            )
             self._strm_sync = StrmSyncService(
                 self._config,
                 store=self._store,
@@ -532,6 +585,7 @@ class PanHub(_PluginBase):
                 media_refresh=self._media_refresh,
                 providers=self._providers,
                 session_resolver=self._resolve_session,
+                logger=_LOGGER,
             )
             self._qr_manager = P115QRLoginManager()
             self._qr_context = {}
@@ -550,6 +604,7 @@ class PanHub(_PluginBase):
                 store=self._store,
                 providers=self._providers,
                 session_resolver=self._resolve_session,
+                logger=_LOGGER,
             )
             self._search_service = SearchService(self._config)
             self._transfer_service = TransferService(
@@ -577,6 +632,13 @@ class PanHub(_PluginBase):
                 notification=self._send_notification,
             )
             self._initialized = True
+            _LOGGER.info(
+                "PanHub 插件初始化完成: version=%s enabled=%s accounts=%d mappings=%d",
+                getattr(self, "plugin_version", "") or "",
+                self._enabled,
+                len(list(_field(self._config, "accounts", []) or [])),
+                len(list(_field(self._config, "strm_mappings", []) or [])),
+            )
 
             if self._enabled and bool(_field(_field(self._config, "life_events", None), "enabled", True)):
                 try:
@@ -993,6 +1055,24 @@ class PanHub(_PluginBase):
             elif section_name == "notify":
                 keep_secret("notify", incoming, "webhook_token")
             data[section_name] = incoming
+
+        old_mediawarp = section_dict("mediawarp")
+        incoming_mw = data.get("mediawarp")
+        if not isinstance(incoming_mw, dict):
+            data["mediawarp"] = old_mediawarp
+        else:
+            keep_secret("mediawarp", incoming_mw, "emby_api_key")
+            for legacy_key in ("base_url",):
+                if legacy_key not in incoming_mw and legacy_key in old_mediawarp:
+                    incoming_mw[legacy_key] = old_mediawarp[legacy_key]
+            old_overrides = old_mediawarp.get("overrides")
+            if isinstance(old_overrides, dict):
+                new_overrides = incoming_mw.get("overrides")
+                if not isinstance(new_overrides, dict):
+                    incoming_mw["overrides"] = copy.deepcopy(old_overrides)
+                else:
+                    incoming_mw["overrides"] = _restore_masked_placeholders(old_overrides, new_overrides)
+            data["mediawarp"] = incoming_mw
         return data
 
     def _persist_config(self) -> None:
@@ -1433,6 +1513,7 @@ class PanHub(_PluginBase):
         life_status = self._life_events_status_data()
         refresh_status = self._media_refresh_status_data()
         sync_status = self._sync_status_data()
+        host_emby_status_payload = self._host_emby_status_data()
         return self._ok(
             {
                 "enabled": bool(self._enabled),
@@ -1453,6 +1534,7 @@ class PanHub(_PluginBase):
                 "gateway": gateway_status,
                 "mediawarp": mediawarp_status,
                 "media_refresh": refresh_status,
+                "host_emby": host_emby_status_payload,
                 "phase2": self._phase2_status_data(),
             }
         )
@@ -1852,9 +1934,15 @@ class PanHub(_PluginBase):
                 if bool(_field(acc, "enabled", True))
                 and self._provider_supports(str(_field(acc, "provider", "p115") or "p115"), "checkin")
             ]
+        _LOGGER.info(
+            "PanHub 签到任务开始: account_id=%s 目标账号数=%d",
+            account_id or "all",
+            len(targets),
+        )
         results: List[Dict[str, Any]] = []
         for account in targets:
             acc_id = str(_field(account, "id", "") or "")
+            acc_name = str(_field(account, "name", "") or acc_id or "unknown")
             provider, session = self._get_provider_status(account)
             if provider is None or session is None or not session.authenticated:
                 result_dict = {
@@ -1866,6 +1954,11 @@ class PanHub(_PluginBase):
                     "checked_at": int(time.time()),
                 }
                 results.append(result_dict)
+                _LOGGER.info(
+                    "PanHub 签到结果: account=%s account_id=%s status=skipped reward=-",
+                    acc_name,
+                    acc_id,
+                )
                 continue
             success, result = self._run_with_timeout(provider.checkin, session, timeout=90.0)
             if success and result is not None:
@@ -1885,7 +1978,34 @@ class PanHub(_PluginBase):
             result_dict.setdefault("checked_at", int(time.time()))
             results.append(result_dict)
             self._account_meta_save(acc_id, last_checkin=result_dict)
+            if result_dict.get("success"):
+                status_label = "skipped" if "跳过" in str(result_dict.get("message") or "") else "success"
+            else:
+                status_label = "failed"
+            reward = result_dict.get("reward")
+            if reward in (None, ""):
+                points_delta = result_dict.get("points_delta")
+                reward = f"points+{points_delta}" if points_delta not in (None, "") else "-"
+            _LOGGER.info(
+                "PanHub 签到结果: account=%s account_id=%s status=%s reward=%s",
+                acc_name,
+                acc_id,
+                status_label,
+                reward,
+            )
         success_count = sum(1 for item in results if item.get("success"))
+        skipped_count = sum(
+            1
+            for item in results
+            if item.get("success") and "跳过" in str(item.get("message") or "")
+        )
+        _LOGGER.info(
+            "PanHub 签到汇总: total=%d success=%d skipped=%d failed=%d",
+            len(results),
+            success_count,
+            skipped_count,
+            len(results) - success_count,
+        )
         message = "签到任务执行完成" if results else "没有可签到的账号"
         return self._ok(
             {"results": results, "total": len(results), "success_count": success_count, "message": message},
@@ -2020,6 +2140,24 @@ class PanHub(_PluginBase):
         summary = self._normalize_sync_summary(result, run_id, mode, started_at, canceled=canceled)
         if exception_text and not summary.get("error"):
             summary["error"] = exception_text
+        if exception_text:
+            _LOGGER.warning(
+                "PanHub STRM 同步异常: run_id=%s mode=%s error=%s",
+                run_id,
+                mode,
+                exception_text[:200],
+            )
+        _LOGGER.info(
+            "PanHub STRM 同步完成: run_id=%s mode=%s status=%s total=%d created=%d updated=%d skipped=%d failed=%d",
+            summary.get("run_id"),
+            summary.get("mode"),
+            summary.get("status"),
+            summary.get("total", 0),
+            summary.get("created", 0),
+            summary.get("updated", 0),
+            summary.get("skipped", 0),
+            summary.get("failed", 0),
+        )
         with self._sync_state_lock:
             self._sync_current = dict(summary)
             if not self._sync_recent or self._sync_recent[0].get("run_id") != run_id:
@@ -2061,6 +2199,14 @@ class PanHub(_PluginBase):
                     del self._sync_recent[10:]
             self._sync_current = dict(initial)
             self._sync_cancel_event = threading.Event()
+        _LOGGER.info(
+            "PanHub STRM 同步触发: mode=%s run_id=%s mapping_ids=%d mappings=%d dry_run=%s",
+            mode,
+            run_id,
+            len(mapping_ids),
+            len(list(_field(self._config, "strm_mappings", []) or [])),
+            bool(dry_run),
+        )
         worker = threading.Thread(
             target=self._run_sync_worker,
             args=(run_id, mode, account_ids, mapping_ids, dry_run, force, started_at),
@@ -2451,6 +2597,9 @@ class PanHub(_PluginBase):
         request = payload if isinstance(payload, dict) else {}
         server_type = str(request.get("server_type") or "webhook").strip().lower()
         webhook_url = str(request.get("webhook_url") or "").strip()
+        effective_emby = self._resolve_effective_emby_safe()
+        if not webhook_url and server_type in ("emby", "jellyfin") and effective_emby.get("host"):
+            webhook_url = str(effective_emby.get("host") or "").strip()
         if not webhook_url:
             return self._err("未配置媒体服务器或 Webhook 地址", 4006)
         try:
@@ -2475,6 +2624,12 @@ class PanHub(_PluginBase):
             )
             # 仅在请求目标与已保存配置同源时才自动附带已保存的 api_key，防止凭据外泄
             api_key = saved_api_key if same_origin else ""
+            if not api_key and server_type in ("emby", "jellyfin"):
+                host_url = str(effective_emby.get("host") or "").strip()
+                host_key = str(effective_emby.get("apikey") or "").strip()
+                host_origin = _url_origin(host_url) if host_url else None
+                if host_key and host_origin is not None and host_origin == _url_origin(webhook_url):
+                    api_key = host_key
         headers = {"User-Agent": "PanHub-Connectivity-Test"}
         token_sent = False
         if api_key and server_type in ("emby", "jellyfin"):
@@ -2703,38 +2858,90 @@ class PanHub(_PluginBase):
     # ------------------------------------------------------------------
     # MediaWarp 托管 API
     # ------------------------------------------------------------------
+    def _resolve_effective_emby_safe(self) -> Dict[str, Any]:
+        """内部解析当前生效 Emby 配置（失败时安全返回未配置结构）。"""
+        mediawarp_cfg = _field(self._config, "mediawarp", None)
+        try:
+            return resolve_effective_emby(mediawarp_cfg)
+        except Exception:
+            return {
+                "source": "none",
+                "server_name": "",
+                "host": "",
+                "apikey": "",
+                "play_host": "",
+                "configured": False,
+                "has_api_key": False,
+            }
+
+    def _host_emby_status_data(self) -> Dict[str, Any]:
+        """返回脱敏后的宿主 Emby 列表与当前解析状态（绝不包含明文密钥）。"""
+        mediawarp_cfg = _field(self._config, "mediawarp", None)
+        try:
+            return host_emby_status(mediawarp_cfg)
+        except Exception:
+            return {
+                "servers": [],
+                "host_servers": [],
+                "source": "none",
+                "active_server_name": "",
+                "active_host": "",
+                "active_play_host": "",
+                "has_api_key": False,
+                "configured": False,
+                "available": False,
+                "host_emby_available": False,
+                "emby_server_name": "",
+                "use_custom_emby": False,
+                "message": "未检测到已启用的 MoviePilot 宿主 Emby 服务",
+            }
+
+    def api_get_host_emby(self) -> Dict[str, Any]:
+        """获取脱敏后的 MoviePilot 宿主 Emby 列表与当前生效解析状态。"""
+        return self._ok(self._host_emby_status_data())
+
     def _mediawarp_status_data(self) -> Dict[str, Any]:
-        """汇总 MediaWarp 托管状态并补全默认字段。"""
+        """汇总 MediaWarp 托管状态并补全默认字段与宿主 Emby 解析状态。"""
         manager = getattr(self, "_mediawarp", None)
         if manager is None:
-            return {
+            status = {
                 "enabled": False,
                 "managed": False,
                 "reachable": False,
+                "healthy": False,
+                "running": False,
                 "state": "stopped",
                 "pid": None,
                 "base_url": "",
                 "config_hash": "",
                 "last_applied_at": None,
             }
-        try:
-            status = dict(manager.status())
-        except Exception:
-            status = {"enabled": False, "managed": False, "state": "stopped"}
-        defaults = {
-            "enabled": False,
-            "managed": False,
-            "reachable": False,
-            "healthy": False,
-            "running": False,
-            "state": "stopped",
-            "pid": None,
-            "base_url": "",
-            "config_hash": "",
-            "last_applied_at": None,
-        }
-        for key, value in defaults.items():
-            status.setdefault(key, value)
+        else:
+            try:
+                status = dict(manager.status())
+            except Exception:
+                status = {"enabled": False, "managed": False, "state": "stopped"}
+            defaults = {
+                "enabled": False,
+                "managed": False,
+                "reachable": False,
+                "healthy": False,
+                "running": False,
+                "state": "stopped",
+                "pid": None,
+                "base_url": "",
+                "config_hash": "",
+                "last_applied_at": None,
+            }
+            for key, value in defaults.items():
+                status.setdefault(key, value)
+        emby = self._host_emby_status_data()
+        status["emby"] = emby
+        status["emby_source"] = emby.get("source", "none")
+        status["active_server_name"] = emby.get("active_server_name", "")
+        status["active_host"] = emby.get("active_host", "")
+        status["has_api_key"] = bool(emby.get("has_api_key"))
+        status["emby_available"] = bool(emby.get("available"))
         return status
 
     def api_mediawarp_status(self) -> Dict[str, Any]:
@@ -2825,7 +3032,16 @@ class PanHub(_PluginBase):
         if manager is None:
             return self._err("MediaWarp 托管器未初始化", 5010)
         request = payload if isinstance(payload, dict) else {}
-        overrides = request.get("overrides") if isinstance(request.get("overrides"), dict) else None
+        overrides_raw = request.get("overrides")
+        if isinstance(overrides_raw, dict):
+            old_mediawarp = _field(self._config, "mediawarp", None)
+            old_overrides = _field(old_mediawarp, "overrides", None)
+            overrides = _restore_masked_placeholders(
+                old_overrides if isinstance(old_overrides, dict) else {},
+                overrides_raw,
+            )
+        else:
+            overrides = None
         write_file = bool(request.get("write_file", True))
         restart = bool(request.get("restart", False))
         try:
@@ -3410,6 +3626,12 @@ class PanHub(_PluginBase):
             resolved_parent_id = "0"
         data["current_id"] = current_id_val
         data["parent_id"] = resolved_parent_id or "0"
+        _LOGGER.info(
+            "PanHub 目录浏览: op=cloud_browse provider=%s account_id=%s items=%d",
+            str(data.get("provider") or account_provider),
+            account_id_str,
+            len(data.get("dirs") or []),
+        )
         return self._ok(data)
 
     def api_browse_local(self, path: Any = "/") -> Dict[str, Any]:
@@ -3483,6 +3705,7 @@ class PanHub(_PluginBase):
                 continue
         dirs.sort(key=lambda item: item["name"].lower())
         parent_path = "/" if current == "/" else (os.path.dirname(current) or "/")
+        _LOGGER.info("PanHub 目录浏览: op=local_browse provider=local items=%d", len(dirs))
         return self._ok({
             "current_path": current,
             "parent_path": parent_path,
@@ -3807,6 +4030,7 @@ class PanHub(_PluginBase):
             "config": self._public_config(),
             "enabled": bool(self._enabled),
             "tmdb_host_status": status,
+            "host_emby": self._host_emby_status_data(),
         })
 
     def api_save_config(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -3856,6 +4080,13 @@ class PanHub(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "获取脱敏插件配置",
+            },
+            {
+                "path": "/host/emby",
+                "endpoint": self.api_get_host_emby,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取脱敏后的 MoviePilot 宿主 Emby 列表与当前解析状态",
             },
             {
                 "path": "/config",

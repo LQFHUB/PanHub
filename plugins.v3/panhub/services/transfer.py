@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import inspect
-import logging
 import re
 import threading
 import time
@@ -33,7 +32,11 @@ from ..search.link_parser import (
     provider_from_resource_type,
 )
 
-logger = logging.getLogger(__name__)
+try:  # 相对导入（作为插件包加载）
+    from ..core.logging import logger
+except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.path
+    from core.logging import logger
+
 
 _TRANSFER_CFG_DEFAULT = {
     "enabled": True,
@@ -59,6 +62,22 @@ class TransferServiceError(RuntimeError):
         super().__init__(str(message))
         self.message = str(message)
         self.code = int(code)
+
+
+def _safe_log_fragment(value: Any, *, limit: int = 120) -> str:
+    """脱敏并截断日志片段，避免泄露凭据与换行注入。"""
+    text = str(value if value is not None else "")
+    text = re.sub(
+        r"(?i)(cookie|token|password|passwd|pwd|receive_code|sign_secret|api_key)\s*[=:]\s*[^\s&;]+",
+        r"\1=***",
+        text,
+    )
+    text = re.sub(r"[\r\n\t]+", " ", text).strip()
+    if not text:
+        return "-"
+    if len(text) > limit:
+        return text[:limit] + "..."
+    return text
 
 
 def _now() -> int:
@@ -672,6 +691,11 @@ class TransferService:
                         str(data["hit_id"]), status="skipped_duplicate", transfer_id=record_id
                     )
                 saved = self.store.get_transfer_history(record_id) or {**record, "id": record_id}
+                logger.info(
+                    "PanHub 转存结果: status=skipped duplicate=true title=%s target=%s files=0",
+                    _safe_log_fragment(data.get("title") or "-"),
+                    _safe_log_fragment(data.get("target_dir_id") or effective_path or "-"),
+                )
                 return {"record": saved, "duplicate": True, "skipped": True}
 
         # 2) 插入 running 记录
@@ -744,6 +768,14 @@ class TransferService:
                 self.store.update_subscription_hit(
                     str(data["hit_id"]), status="failed", transfer_id=record_id
                 )
+            logger.warning(
+                "PanHub 转存失败: error_code=%s title=%s target=%s files=%d reason=%s",
+                getattr(err, "code", None),
+                _safe_log_fragment(data.get("title") or "-"),
+                _safe_log_fragment(data.get("target_dir_id") or effective_path or "-"),
+                len(partial_files),
+                _safe_log_fragment(getattr(err, "message", "") or str(err)),
+            )
             raise err from exc
 
         files = [self._cloud_file_to_dict(item) for item in transferred_raw]
@@ -774,6 +806,15 @@ class TransferService:
             "total_size": total_size, "finished_at": finished,
         }
 
+        logger.info(
+            "PanHub 转存结果: status=success duplicate=false title=%s target=%s files=%d",
+            _safe_log_fragment(data.get("title") or "-"),
+            _safe_log_fragment(
+                saved.get("target_dir_id") or data.get("target_dir_id") or effective_path or "-"
+            ),
+            file_count,
+        )
+
         # 4) 通知（不抛出）
         title = str(data.get("title") or parsed.share_code or "").strip()
         self._notify(
@@ -795,6 +836,11 @@ class TransferService:
         record = self.store.get_transfer_history(str(record_id))
         if record is None:
             raise TransferServiceError("转存记录不存在", 4404)
+        logger.info(
+            "PanHub 转存重试开始: record_id=%s title=%s",
+            _safe_log_fragment(record_id),
+            _safe_log_fragment(record.get("title") or "-"),
+        )
         overrides = dict(payload or {})
         url = str(overrides.get("url") or record.get("original_url") or record.get("share_url") or "")
         data: dict[str, Any] = {

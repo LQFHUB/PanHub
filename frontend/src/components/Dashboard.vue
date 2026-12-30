@@ -3,8 +3,8 @@
     <v-card :flat="cardFlat" :loading="loading" rounded="lg" class="h-100 d-flex flex-column ph-card">
       <div class="ph-dash-header">
         <div class="d-flex align-center ga-2 ph-min-w-0">
-          <v-avatar color="primary" variant="tonal" size="30">
-            <v-icon icon="mdi-hub-outline" size="17" />
+          <v-avatar color="primary" variant="tonal" size="34">
+            <v-icon icon="mdi-hub-outline" size="18" />
           </v-avatar>
           <div class="ph-min-w-0">
             <div class="ph-dash-title text-truncate">{{ cardTitle }}</div>
@@ -22,7 +22,7 @@
         </v-chip>
       </div>
 
-      <v-card-text class="flex-grow-1 pt-3 pb-3 px-3">
+      <v-card-text class="flex-grow-1 pt-4 pb-4 px-4">
         <div v-if="loading && !loaded" class="d-flex justify-center align-center py-6">
           <v-progress-circular indeterminate color="primary" size="24" width="2" />
         </div>
@@ -267,74 +267,74 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: 12px;
+  padding: 13px 16px;
   border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
 }
 
 .ph-dash-title {
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.35;
   color: rgb(var(--v-theme-on-surface));
 }
 
 .ph-dash-subtitle {
-  font-size: 11.5px;
-  line-height: 1.3;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: rgba(var(--v-theme-on-surface), 0.62);
 }
 
 .ph-dash-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .ph-dash-cell {
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background: rgba(var(--v-theme-on-surface), 0.025);
 }
 
 .ph-dash-cell__label {
-  font-size: 11.5px;
-  color: rgba(var(--v-theme-on-surface), 0.62);
-  line-height: 1.3;
+  font-size: 12.5px;
+  color: rgba(var(--v-theme-on-surface), 0.64);
+  line-height: 1.35;
 }
 
 .ph-dash-cell__value {
-  margin-top: 2px;
-  font-size: 18px;
+  margin-top: 4px;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1.25;
   letter-spacing: -0.02em;
 }
 
 .ph-dash-cell__sub {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   color: rgba(var(--v-theme-on-surface), 0.56);
 }
 
 .ph-dash-sync {
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background: rgba(var(--v-theme-on-surface), 0.025);
 }
 
 .ph-dash-sync__title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.4;
 }
 
 .ph-dash-sync__time {
-  font-size: 11px;
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  line-height: 1.3;
+  font-size: 12px;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+  line-height: 1.35;
 }
 
 .ph-dash-footer {
@@ -342,12 +342,12 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px;
-  min-height: 34px;
+  padding: 8px 16px;
+  min-height: 40px;
 }
 
 .ph-dash-footer__time {
-  font-size: 11.5px;
-  color: rgba(var(--v-theme-on-surface), 0.58);
+  font-size: 12.5px;
+  color: rgba(var(--v-theme-on-surface), 0.6);
 }
 </style>

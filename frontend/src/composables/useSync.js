@@ -13,11 +13,19 @@ export function useSync(getApi) {
   const gatewayStatus = ref({ enabled: false, cache_size: 0, hit_rate: 0 });
   const mediaWarpStatus = ref({
     enabled: false,
-    managed: false,
+    managed: true,
     reachable: false,
     state: "stopped",
     pid: null,
+    listen_port: 9099,
     base_url: "",
+    health_url: "",
+    emby_source: "none",
+    active_server_name: "",
+    active_host: "",
+    has_api_key: false,
+    emby_available: false,
+    emby: null,
     config_hash: "",
     last_applied_at: null,
   });

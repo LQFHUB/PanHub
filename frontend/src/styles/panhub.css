@@ -3,23 +3,23 @@
 
 :root {
   --ph-radius-card: 12px;
-  --ph-radius-sm: 8px;
+  --ph-radius-sm: 9px;
   --ph-radius-pill: 999px;
   --ph-gap-xs: 8px;
-  --ph-gap-sm: 12px;
-  --ph-gap-md: 16px;
-  --ph-gap-lg: 20px;
+  --ph-gap-sm: 14px;
+  --ph-gap-md: 18px;
+  --ph-gap-lg: 22px;
 }
 
 .ph-page {
   width: 100%;
-  padding: 16px 20px 28px;
+  padding: 20px 24px 32px;
   box-sizing: border-box;
 }
 
 @media (max-width: 600px) {
   .ph-page {
-    padding: 12px 12px 24px;
+    padding: 14px 14px 24px;
   }
 }
 
@@ -34,7 +34,7 @@
 }
 
 .ph-page-title {
-  font-size: 1.15rem;
+  font-size: 1.3rem;
   font-weight: 700;
   letter-spacing: -0.01em;
   color: rgb(var(--v-theme-on-surface));
@@ -53,14 +53,14 @@
   border-radius: var(--ph-radius-card);
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background-color: rgb(var(--v-theme-surface));
-  padding: 14px 16px;
+  padding: 16px 20px;
 }
 
 .ph-filter-row {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 5px 0;
+  gap: 12px;
+  padding: 7px 0;
 }
 
 .ph-filter-row + .ph-filter-row {
@@ -68,10 +68,10 @@
 }
 
 .ph-filter-label {
-  flex: 0 0 44px;
-  font-size: 0.78rem;
+  flex: 0 0 50px;
+  font-size: 0.85rem;
   font-weight: 600;
-  line-height: 28px;
+  line-height: 32px;
   color: rgba(var(--v-theme-on-surface), 0.58);
   user-select: none;
 }
@@ -80,7 +80,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -89,10 +89,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0 11px;
+  height: 32px;
+  padding: 0 13px;
   border-radius: var(--ph-radius-pill);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   font-weight: 500;
   line-height: 1;
   color: rgba(var(--v-theme-on-surface), 0.78);
@@ -124,8 +124,8 @@
 /* 2:3 响应式海报墙网格 */
 .ph-poster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  gap: 18px;
 }
 
 @media (max-width: 600px) {
@@ -197,9 +197,9 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border-radius: 6px;
-  font-size: 0.74rem;
+  font-size: 0.78rem;
   font-weight: 700;
   line-height: 1.3;
   color: #fff;
@@ -221,9 +221,9 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border-radius: 6px;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.3;
   color: #fff;
@@ -277,7 +277,7 @@
   flex-direction: column;
   justify-content: space-between;
   height: 100%;
-  padding: 16px;
+  padding: 18px 20px;
   border-radius: var(--ph-radius-card);
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background-color: rgb(var(--v-theme-surface));
@@ -289,7 +289,7 @@
 }
 
 .ph-metric-value {
-  font-size: 1.55rem;
+  font-size: 1.75rem;
   font-weight: 700;
   line-height: 1.25;
   letter-spacing: -0.02em;
@@ -305,7 +305,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--ph-gap-sm);
-  padding: 12px 16px;
+  padding: 14px 20px;
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background-color: rgb(var(--v-theme-surface));
   border-bottom-left-radius: var(--ph-radius-card);
@@ -319,39 +319,53 @@
 }
 
 /* ============================================================================
- * PanHub v0.4.0 固定宽高模态壳层与精致紧凑表单体系
+ * PanHub v0.4.1 大气精致固定宽高模态壳层与黄金比例表单体系
  * 严格限定于 .panhub-modal-shell / .panhub-ui 命名空间，零污染宿主全局样式
  * ============================================================================ */
 
 /* 1. 统一固定宽高插件模态壳层（Config.vue 与 Page.vue 共用） */
+@media (min-width: 960px) {
+  .v-dialog > .v-overlay__content:has(.panhub-modal-shell) {
+    width: min(92vw, 1080px) !important;
+    max-width: 1080px !important;
+  }
+}
+
 .panhub-modal-shell {
   width: 100%;
-  height: min(76vh, 680px);
-  min-height: 620px;
-  max-height: 76vh;
+  min-width: 0;
+  height: min(82vh, 760px);
+  min-height: min(680px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   box-sizing: border-box;
 }
 
-@media (max-width: 768px) {
+.panhub-modal-shell.ph-card {
+  border-color: rgba(var(--v-border-color), calc(var(--v-border-opacity) * 0.45));
+}
+
+@media (max-width: 959px) {
   .panhub-modal-shell {
-    height: 85vh;
-    min-height: 480px;
-    max-height: 85vh;
+    width: 100%;
+    min-width: 0;
+    height: 88vh;
+    min-height: 0;
+    max-height: 100dvh;
   }
 }
 
 .panhub-modal-header {
   flex: 0 0 auto;
-  min-height: 54px;
-  padding: 10px 16px;
+  min-height: 62px;
+  padding: 14px 22px;
   border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   box-sizing: border-box;
 }
 
@@ -366,51 +380,51 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 14px 16px;
+  padding: 18px 22px;
   box-sizing: border-box;
 }
 
 .panhub-modal-footer {
   flex: 0 0 auto;
-  min-height: 52px;
-  padding: 10px 16px;
+  min-height: 58px;
+  padding: 12px 22px;
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   box-sizing: border-box;
 }
 
-/* 2. 全站紧凑精致表单控件规范（严格限定 .panhub-ui 作用域） */
+/* 2. 全站黄金比例表单控件规范（严格限定 .panhub-ui 作用域） */
 .panhub-ui {
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.5;
   box-sizing: border-box;
 }
 
 /* 2.1 输入框 / 下拉框 / 自动完成 / 文本域 */
 .panhub-ui .v-input {
-  --v-input-control-height: 34px;
-  --v-input-padding-top: 6px;
+  --v-input-control-height: 40px;
+  --v-input-padding-top: 8px;
 }
 
 .panhub-ui .v-field {
-  --v-field-padding-top: 4px;
-  --v-field-padding-bottom: 4px;
-  --v-field-input-padding-top: 5px;
-  --v-field-input-padding-bottom: 5px;
-  --v-field-padding-start: 10px;
-  --v-field-padding-end: 10px;
-  min-height: 34px;
-  font-size: 13px;
-  border-radius: 8px;
+  --v-field-padding-top: 6px;
+  --v-field-padding-bottom: 6px;
+  --v-field-input-padding-top: 7px;
+  --v-field-input-padding-bottom: 7px;
+  --v-field-padding-start: 12px;
+  --v-field-padding-end: 12px;
+  min-height: 40px;
+  font-size: 14px;
+  border-radius: 9px;
 }
 
 .panhub-ui .v-field__input {
-  min-height: 34px;
-  font-size: 13px;
-  line-height: 1.35;
+  min-height: 40px;
+  font-size: 14px;
+  line-height: 1.45;
 }
 
 .panhub-ui .v-field__prepend-inner,
@@ -421,11 +435,11 @@
 }
 
 .panhub-ui .v-field .v-label.v-field-label {
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .panhub-ui .v-field .v-label.v-field-label--floating {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .panhub-ui .v-field--variant-outlined .v-field__outline__start,
@@ -451,58 +465,58 @@
 }
 
 .panhub-ui .v-field--variant-outlined .v-field__outline__start {
-  border-top-left-radius: 8px;
-  border-bottom-left-radius: 8px;
+  border-top-left-radius: 9px;
+  border-bottom-left-radius: 9px;
 }
 
 .panhub-ui .v-field--variant-outlined .v-field__outline__end {
-  border-top-right-radius: 8px;
-  border-bottom-right-radius: 8px;
+  border-top-right-radius: 9px;
+  border-bottom-right-radius: 9px;
 }
 
 .panhub-ui .v-textarea .v-field {
-  min-height: 68px;
-  font-size: 13px;
-  border-radius: 8px;
+  min-height: 84px;
+  font-size: 14px;
+  border-radius: 9px;
 }
 
 .panhub-ui .v-textarea .v-field__input {
-  min-height: 58px;
-  padding-top: 7px;
-  padding-bottom: 7px;
-  font-size: 13px;
-  line-height: 1.45;
+  min-height: 72px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 .panhub-ui .v-input__details {
-  min-height: 16px;
-  padding-top: 3px;
+  min-height: 18px;
+  padding-top: 4px;
 }
 
 .panhub-ui .v-messages {
-  font-size: 11.5px;
-  line-height: 1.3;
+  font-size: 12px;
+  line-height: 1.35;
 }
 
-/* 2.2 精致小型化开关（Switch） */
+/* 2.2 精致饱满开关（Switch：42×22 轨道 + 16px 滑块） */
 .panhub-ui .v-switch {
-  --v-input-control-height: 28px;
-  --v-selection-control-size: 24px;
+  --v-input-control-height: 32px;
+  --v-selection-control-size: 28px;
 }
 
 .panhub-ui .v-switch .v-selection-control {
-  min-height: 28px;
+  min-height: 32px;
 }
 
 .panhub-ui .v-switch .v-selection-control__wrapper {
-  width: 38px;
-  height: 24px;
+  width: 46px;
+  height: 28px;
 }
 
 .panhub-ui .v-switch .v-switch__track {
-  width: 34px;
-  height: 18px;
-  min-width: 34px;
+  width: 42px;
+  height: 22px;
+  min-width: 42px;
   border-radius: 999px;
   opacity: 0.34;
   transition: background-color 0.18s ease, opacity 0.18s ease;
@@ -513,36 +527,36 @@
 }
 
 .panhub-ui .v-switch .v-switch__thumb {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   transform: none;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
 }
 
 .panhub-ui .v-switch .v-selection-control__input {
-  width: 24px;
-  height: 24px;
-  transform: translateX(-8px);
+  width: 28px;
+  height: 28px;
+  transform: translateX(-10px);
 }
 
 .panhub-ui .v-switch .v-selection-control--dirty .v-selection-control__input {
-  transform: translateX(8px);
+  transform: translateX(10px);
 }
 
 .panhub-ui .v-switch .v-label {
-  font-size: 13px;
-  line-height: 1.35;
+  font-size: 14px;
+  line-height: 1.4;
   opacity: 0.92;
 }
 
-/* 紧凑设置开关行 */
+/* 设置开关行 */
 .panhub-ui .ph-switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 7px 10px;
-  border-radius: 8px;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
   transition: background-color 0.15s ease;
 }
 
@@ -560,16 +574,16 @@
 }
 
 .panhub-ui .ph-switch-row__title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 1.35;
+  line-height: 1.4;
   color: rgb(var(--v-theme-on-surface));
 }
 
 .panhub-ui .ph-switch-row__desc {
-  margin-top: 2px;
-  font-size: 11.5px;
-  line-height: 1.35;
+  margin-top: 3px;
+  font-size: 12.5px;
+  line-height: 1.4;
   color: rgb(var(--v-theme-on-surface));
   opacity: 0.65;
 }
@@ -582,17 +596,17 @@
 
 /* 2.3 Tab、按钮、Chip 与分组卡片 */
 .panhub-ui .v-tabs {
-  --v-tabs-height: 36px;
+  --v-tabs-height: 42px;
 }
 
 .panhub-ui .v-tab {
-  min-height: 36px;
-  height: 36px;
-  font-size: 13px;
+  min-height: 42px;
+  height: 42px;
+  font-size: 14px;
   font-weight: 500;
   letter-spacing: 0;
   text-transform: none;
-  padding: 0 12px;
+  padding: 0 16px;
 }
 
 .panhub-ui .v-btn {
@@ -600,32 +614,47 @@
   text-transform: none;
 }
 
+.panhub-ui .v-btn.v-btn--size-default {
+  --v-btn-height: 36px;
+  font-size: 14px;
+}
+
+.panhub-ui .v-btn.v-btn--size-small:not(.v-btn--icon) {
+  min-height: 34px;
+  font-size: 13.5px;
+}
+
 .panhub-ui .v-chip {
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .panhub-ui .ph-section-card {
-  padding: 12px 14px;
-  border-radius: 10px;
+  padding: 16px 20px;
+  border-radius: 12px;
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background-color: rgb(var(--v-theme-surface));
 }
 
 .panhub-ui .ph-section-card + .ph-section-card {
-  margin-top: 12px;
+  margin-top: 16px;
+}
+
+.panhub-ui .ph-section-card .v-row--dense > .v-col,
+.panhub-ui .ph-section-card .v-row--dense > [class*="v-col-"] {
+  padding: 7px 8px;
 }
 
 .panhub-ui .ph-section-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
+  gap: 10px;
+  font-size: 15px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
   color: rgb(var(--v-theme-on-surface));
-  margin-bottom: 10px;
-  padding-bottom: 8px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
   border-bottom: 1px solid rgba(var(--v-border-color), calc(var(--v-border-opacity) * 0.7));
 }
 
@@ -633,10 +662,10 @@
 .panhub-ui .ph-dir-picker-field {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 3px 4px 3px 10px;
-  border-radius: 8px;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 6px 4px 12px;
+  border-radius: 9px;
   border: 1px solid rgba(var(--v-border-color), 0.24);
   background-color: rgba(var(--v-theme-on-surface), 0.02);
   transition: border-color 0.16s ease, background-color 0.16s ease;
@@ -656,8 +685,8 @@
 .panhub-ui .ph-dir-picker-field__path {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13px;
-  line-height: 1.35;
+  font-size: 14px;
+  line-height: 1.4;
   color: rgb(var(--v-theme-on-surface));
   overflow: hidden;
   text-overflow: ellipsis;
@@ -670,8 +699,8 @@
 
 .panhub-ui .ph-dir-picker-field__meta {
   flex: 0 0 auto;
-  font-size: 11px;
-  padding: 1px 6px;
+  font-size: 12px;
+  padding: 2px 7px;
   border-radius: 6px;
   color: rgba(var(--v-theme-on-surface), 0.68);
   background-color: rgba(var(--v-theme-on-surface), 0.06);
@@ -682,19 +711,19 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 
 /* 2.5 轻量只读状态提示条 */
 .panhub-ui .ph-readonly-notice {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 6px 11px;
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.35;
+  gap: 10px;
+  min-height: 38px;
+  padding: 8px 13px;
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.4;
   color: rgba(var(--v-theme-on-surface), 0.82);
   background-color: rgba(var(--v-theme-on-surface), 0.035);
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
@@ -703,8 +732,8 @@
 
 .panhub-ui .ph-readonly-notice__dot {
   flex: 0 0 auto;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 999px;
   background-color: rgb(var(--v-theme-info));
 }

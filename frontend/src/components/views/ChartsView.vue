@@ -231,7 +231,7 @@
     </v-row>
 
     <!-- ==================== 弹窗：同步日志 ==================== -->
-    <v-dialog v-model="logsDialogOpen" max-width="800" scrollable>
+    <v-dialog v-model="logsDialogOpen" max-width="880" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="d-flex align-center justify-space-between px-4 py-2">
           <span class="text-subtitle-1 font-weight-bold">自动榜单同步日志</span>
@@ -292,7 +292,7 @@
     </v-dialog>
 
     <!-- ==================== 弹窗：新建 / 编辑榜单规则 ==================== -->
-    <v-dialog v-model="editorDialog.open" max-width="700" scrollable>
+    <v-dialog v-model="editorDialog.open" max-width="760" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>{{ editorDialog.isEdit ? "编辑自动榜单" : "新建自动榜单" }}</span>
@@ -545,7 +545,7 @@
     </v-dialog>
 
     <!-- ==================== 弹窗：榜单预览 ==================== -->
-    <v-dialog v-model="previewDialog.open" max-width="860" scrollable>
+    <v-dialog v-model="previewDialog.open" max-width="920" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>榜单预览 · {{ previewDialog.title }}</span>
@@ -1094,9 +1094,9 @@ onMounted(() => {
 
 <style scoped>
 .ph-preview-poster {
-  width: 52px;
-  height: 76px;
-  border-radius: 6px;
+  width: 56px;
+  height: 82px;
+  border-radius: 7px;
   overflow: hidden;
   display: flex;
   align-items: center;

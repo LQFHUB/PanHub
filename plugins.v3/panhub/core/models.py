@@ -510,14 +510,89 @@ class GatewayConfig(_PanHubModel):
         return data
 
 
+_MEDIAWARP_PUBLIC_SECRET_TOKENS = (
+    "authorization",
+    "cookie",
+    "token",
+    "secret",
+    "api-key",
+    "apikey",
+    "password",
+    "api_key",
+    "key",
+)
+
+
+def _mask_public_mapping(value: Any) -> Any:
+    """递归脱敏配置嵌套映射中的敏感字段（供 MediaWarp overrides 使用）。"""
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            lowered = str(key).lower()
+            if (
+                isinstance(item, (str, int, float))
+                and not isinstance(item, bool)
+                and item not in ("", None, 0)
+                and any(token in lowered for token in _MEDIAWARP_PUBLIC_SECRET_TOKENS)
+            ):
+                result[key] = "***"
+            else:
+                result[key] = _mask_public_mapping(item)
+        return result
+    if isinstance(value, list):
+        return [_mask_public_mapping(item) for item in value]
+    return value
+
+
 class MediaWarpConfig(_PanHubModel):
     enabled: bool = False
-    managed: bool = False
+    # 统一为内置托管模式：兼容旧配置中的 managed/base_url 字段，默认视为托管。
+    managed: bool = True
     base_url: str = ""
     config_dir: str = ""
     binary_path: str = ""
     template: Literal["config.yaml"] = "config.yaml"
+    emby_server_name: str = ""
+    use_custom_emby: bool = False
+    emby_host: str = ""
+    emby_api_key: str = ""
+    listen_port: int = Field(default=9099, ge=1, le=65535)
     overrides: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compat_legacy_mediawarp(cls, data: Any) -> Any:
+        """兼容历史 base_url / managed 与空值端口，避免旧配置加载失败。"""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        raw_port = data.get("listen_port")
+        if raw_port in (None, ""):
+            data["listen_port"] = 9099
+        else:
+            try:
+                data["listen_port"] = int(raw_port)
+            except (TypeError, ValueError):
+                data["listen_port"] = 9099
+        raw_managed = data.get("managed")
+        if raw_managed in (None, ""):
+            data["managed"] = True
+        elif isinstance(raw_managed, str):
+            data["managed"] = raw_managed.strip().lower() not in (
+                "", "0", "false", "no", "off", "disabled",
+            )
+        else:
+            data["managed"] = bool(raw_managed)
+        return data
+
+    def public_dict(self) -> dict[str, Any]:
+        """返回脱敏配置：只暴露是否已配置密钥，绝不回传明文 Emby API Key。"""
+        data = self.model_dump()
+        _apply_secret_mask(data, "emby_api_key")
+        overrides = data.get("overrides")
+        if isinstance(overrides, dict):
+            data["overrides"] = _mask_public_mapping(overrides)
+        return data
 
 
 class MediaRefreshConfig(_PanHubModel):
@@ -761,7 +836,7 @@ class PanHubConfig(_PanHubModel):
             "sync": self.sync.model_dump(),
             "life_events": self.life_events.model_dump(),
             "gateway": self.gateway.public_dict(),
-            "mediawarp": self.mediawarp.model_dump(),
+            "mediawarp": self._public_section(self.mediawarp, MediaWarpConfig),
             "media_refresh": self.media_refresh.public_dict(),
             "search": self._public_section(self.search, SearchConfig),
             "transfer": self._public_section(self.transfer, TransferConfig),

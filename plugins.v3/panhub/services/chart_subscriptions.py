@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-import logging
 import time
 from typing import Any, Callable, Optional
 
@@ -42,7 +41,11 @@ from .subscriptions import (
     subscription_dedupe_key,
 )
 
-logger = logging.getLogger(__name__)
+try:  # 相对导入（作为插件包加载）
+    from ..core.logging import logger
+except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.path
+    from core.logging import logger
+
 
 VALID_MEDIA_TYPES = {"all", "movie", "tv"}
 VALID_SOURCES = {"douban", "tmdb"}
@@ -1160,6 +1163,15 @@ class ChartSubscriptionService:
             ),
             "missing_ids": missing_ids,
         }
+        logger.info(
+            "PanHub 榜单同步汇总: rules=%d success=%d partial=%d failed=%d subscriptions_created=%d missing=%d",
+            summary["total"],
+            success,
+            partial,
+            failed_count,
+            summary["subscriptions_created"],
+            len(missing_ids),
+        )
         if logs and (summary["subscriptions_created"] or failed_count):
             self._notify(
                 "PanHub 榜单同步完成",

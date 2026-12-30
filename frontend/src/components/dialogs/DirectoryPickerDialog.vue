@@ -1,7 +1,7 @@
 <template>
   <v-dialog
     :model-value="modelValue"
-    width="640"
+    width="720"
     max-width="94vw"
     @update:model-value="onDialogToggle"
   >
@@ -12,11 +12,11 @@
           <v-avatar
             :color="isCloud ? 'primary' : 'secondary'"
             variant="tonal"
-            size="30"
+            size="34"
           >
             <v-icon
               :icon="isCloud ? 'mdi-cloud-outline' : 'mdi-folder-outline'"
-              size="17"
+              size="18"
             />
           </v-avatar>
           <span class="ph-dir-dialog__title text-truncate">{{ dialogTitle }}</span>
@@ -815,7 +815,7 @@ watch(
 
 <style scoped>
 .ph-dir-dialog {
-  height: min(70vh, 560px);
+  height: min(76vh, 640px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -823,27 +823,27 @@ watch(
 
 .ph-dir-dialog__header {
   flex: 0 0 auto;
-  min-height: 50px;
-  padding: 10px 14px;
+  min-height: 58px;
+  padding: 12px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
 }
 
 .ph-dir-dialog__title {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   color: rgb(var(--v-theme-on-surface));
 }
 
 .ph-dir-dialog__toolbar {
   flex: 0 0 auto;
-  padding: 10px 14px;
+  padding: 12px 18px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background-color: rgba(var(--v-theme-on-surface), 0.018);
 }
@@ -851,7 +851,7 @@ watch(
 .ph-dir-dialog__nav-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -863,9 +863,9 @@ watch(
   gap: 2px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 3px 8px;
-  min-height: 28px;
-  border-radius: 7px;
+  padding: 4px 10px;
+  min-height: 34px;
+  border-radius: 8px;
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background-color: rgb(var(--v-theme-surface));
 }
@@ -883,11 +883,11 @@ watch(
   flex: 0 0 auto;
   border: none;
   background: transparent;
-  padding: 2px 5px;
-  border-radius: 5px;
-  font-size: 12px;
-  line-height: 1.3;
-  color: rgba(var(--v-theme-on-surface), 0.72);
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: rgba(var(--v-theme-on-surface), 0.74);
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 0.14s ease, color 0.14s ease;
@@ -913,8 +913,8 @@ watch(
 
 .ph-dir-quick-roots__label {
   flex: 0 0 auto;
-  font-size: 11.5px;
-  color: rgba(var(--v-theme-on-surface), 0.56);
+  font-size: 12.5px;
+  color: rgba(var(--v-theme-on-surface), 0.58);
   white-space: nowrap;
 }
 
@@ -946,7 +946,7 @@ watch(
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 6px 10px;
+  padding: 8px 14px;
 }
 
 .ph-dir-skeleton-list {
@@ -960,8 +960,8 @@ watch(
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 34px;
-  padding: 0 8px;
+  height: 40px;
+  padding: 0 10px;
 }
 
 .ph-dir-skeleton-icon {
@@ -996,10 +996,10 @@ watch(
 .ph-dir-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 35px;
-  padding: 0 6px 0 10px;
-  border-radius: 7px;
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px 0 12px;
+  border-radius: 8px;
   border: 1px solid transparent;
   cursor: pointer;
   user-select: none;
@@ -1027,7 +1027,7 @@ watch(
 .ph-dir-row__name {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
   color: rgb(var(--v-theme-on-surface));
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1052,13 +1052,13 @@ watch(
 
 .ph-dir-dialog__footer {
   flex: 0 0 auto;
-  min-height: 54px;
-  padding: 9px 14px;
+  min-height: 60px;
+  padding: 11px 18px;
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   background-color: rgb(var(--v-theme-surface));
 }
 
@@ -1071,15 +1071,15 @@ watch(
 }
 
 .ph-dir-dialog__preview-label {
-  font-size: 11px;
-  line-height: 1.2;
-  color: rgba(var(--v-theme-on-surface), 0.54);
+  font-size: 12px;
+  line-height: 1.25;
+  color: rgba(var(--v-theme-on-surface), 0.56);
 }
 
 .ph-dir-dialog__preview-path {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 500;
   color: rgb(var(--v-theme-on-surface));
   overflow: hidden;
@@ -1089,10 +1089,10 @@ watch(
 
 .ph-dir-dialog__cid-badge {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.3;
-  padding: 1px 6px;
-  border-radius: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
   color: rgb(var(--v-theme-primary));
   background-color: rgba(var(--v-theme-primary), 0.1);
   white-space: nowrap;

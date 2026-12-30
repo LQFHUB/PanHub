@@ -112,7 +112,7 @@
               variant="outlined"
               hide-details="auto"
               placeholder="全部网盘"
-              style="min-width: 150px; max-width: 240px;"
+              style="min-width: 180px; max-width: 280px;"
             >
               <template #selection="{ item, index }">
                 <span v-if="index === 0" class="text-caption">{{ item.title }}</span>
@@ -291,7 +291,7 @@
     </template>
 
     <!-- ==================== 弹窗：转存历史 ==================== -->
-    <v-dialog v-model="historyDialogOpen" max-width="860" scrollable>
+    <v-dialog v-model="historyDialogOpen" max-width="920" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="d-flex align-center justify-space-between px-4 py-2">
           <div class="d-flex align-center ga-2">
@@ -445,7 +445,7 @@
     </v-dialog>
 
     <!-- ==================== 弹窗：分享文件预览 ==================== -->
-    <v-dialog v-model="previewDialog.open" max-width="640">
+    <v-dialog v-model="previewDialog.open" max-width="700">
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>分享文件预览</span>
@@ -516,7 +516,7 @@
     </v-dialog>
 
     <!-- ==================== 弹窗：一键转存 ==================== -->
-    <v-dialog v-model="transferDialog.open" max-width="560">
+    <v-dialog v-model="transferDialog.open" max-width="620">
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <div class="d-flex align-center ga-2">

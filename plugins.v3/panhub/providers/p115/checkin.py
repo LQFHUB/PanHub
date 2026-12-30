@@ -9,11 +9,13 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 try:
+    from ...core.logging import logger
     from ...core.models import AuthSession, CheckinResult
     from ...core.provider import ProviderAuthError, ProviderError, ProviderRiskControlError
     from .auth import normalize_cookie_fields
     from .client import map_p115_error
 except ImportError:  # pragma: no cover
+    from core.logging import logger
     from core.models import AuthSession, CheckinResult
     from core.provider import ProviderAuthError, ProviderError, ProviderRiskControlError
     from providers.p115.auth import normalize_cookie_fields
@@ -256,6 +258,11 @@ class P115CheckinService:
         """执行签到；若当日已成功则直接返回缓存结果，不重复请求。"""
         day = self._today(today)
         now = int(self._clock())
+        logger.info(
+            "PanHub 115 签到开始: account=%s account_id=%s",
+            account_name or account_id,
+            account_id,
+        )
         existing = self._get_existing(account_id, day)
         if existing and existing.get("success"):
             cached = existing.get("result") or {}
@@ -267,6 +274,7 @@ class P115CheckinService:
                 message="今日已签到，跳过重复执行",
                 checked_at=int(existing.get("checked_at") or now),
             )
+            _log_checkin_result(result, account_id, account_name)
             return result
 
         if session is not None and not session.authenticated and client is None:
@@ -278,6 +286,7 @@ class P115CheckinService:
             )
             self._save_result(account_id, day, result)
             self._maybe_notify(result, account_name, notify)
+            _log_checkin_result(result, account_id, account_name)
             return result
 
         resolved_client = client
@@ -293,6 +302,7 @@ class P115CheckinService:
             )
             self._save_result(account_id, day, result)
             self._maybe_notify(result, account_name, notify)
+            _log_checkin_result(result, account_id, account_name)
             return result
 
         result: CheckinResult
@@ -323,6 +333,7 @@ class P115CheckinService:
             )
         self._save_result(account_id, day, result)
         self._maybe_notify(result, account_name, notify)
+        _log_checkin_result(result, account_id, account_name)
         return result
 
     def _maybe_notify(self, result: CheckinResult, account_name: Optional[str], notify: Optional[bool]) -> None:
@@ -338,6 +349,28 @@ class P115CheckinService:
     def reset_memory(self) -> None:
         with self._lock:
             self._memory_state.clear()
+
+
+def _log_checkin_result(result: CheckinResult, account_id: str, account_name: Optional[str]) -> None:
+    """输出单账号签到结果摘要，仅包含账号标识、状态与奖励，绝不包含凭据。"""
+    if result.success:
+        skipped = "跳过" in str(result.message or "") or "已签到" in str(result.message or "")
+        status = "skipped" if skipped else "success"
+    else:
+        status = "failed"
+    reward = result.reward if result.reward not in (None, "") else "-"
+    if reward == "-" and result.points_delta not in (None, ""):
+        reward = f"points+{result.points_delta}"
+    try:
+        logger.info(
+            "PanHub 115 签到结果: account=%s account_id=%s status=%s reward=%s",
+            account_name or account_id,
+            account_id,
+            status,
+            reward,
+        )
+    except Exception:
+        pass
 
 
 def _is_timeout_error(exc: BaseException) -> bool:

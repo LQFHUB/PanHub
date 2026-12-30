@@ -197,11 +197,16 @@ export function createDefaultConfig() {
     },
     mediawarp: {
       enabled: false,
-      managed: false,
+      managed: true,
       base_url: "",
       config_dir: "",
       binary_path: "",
       template: "config.yaml",
+      emby_server_name: "",
+      use_custom_emby: false,
+      emby_host: "",
+      emby_api_key: "",
+      listen_port: 9099,
       overrides: {
         server: {
           port: 9099,
@@ -323,6 +328,18 @@ export function normalizeConfig(raw) {
 
   const mwRaw = raw.mediawarp || {};
   const mwOverridesRaw = mwRaw.overrides || {};
+  const rawListenPort =
+    mwRaw.listen_port !== undefined && mwRaw.listen_port !== null && mwRaw.listen_port !== ""
+      ? Number(mwRaw.listen_port)
+      : mwOverridesRaw.server?.port !== undefined &&
+          mwOverridesRaw.server?.port !== null &&
+          mwOverridesRaw.server?.port !== ""
+        ? Number(mwOverridesRaw.server.port)
+        : base.mediawarp.listen_port;
+  const resolvedListenPort =
+    !Number.isNaN(rawListenPort) && rawListenPort >= 1 && rawListenPort <= 65535
+      ? Math.round(rawListenPort)
+      : base.mediawarp.listen_port;
   const chartsRaw = raw.charts && typeof raw.charts === "object" ? { ...raw.charts } : {};
   const resolvedMinRating =
     chartsRaw.min_rating !== undefined && chartsRaw.min_rating !== null && chartsRaw.min_rating !== ""
@@ -399,11 +416,20 @@ export function normalizeConfig(raw) {
     mediawarp: {
       ...base.mediawarp,
       ...mwRaw,
+      managed: mwRaw.managed ?? true,
+      base_url: typeof mwRaw.base_url === "string" ? mwRaw.base_url : "",
+      emby_server_name:
+        typeof mwRaw.emby_server_name === "string" ? mwRaw.emby_server_name : "",
+      use_custom_emby: Boolean(mwRaw.use_custom_emby),
+      emby_host: typeof mwRaw.emby_host === "string" ? mwRaw.emby_host : "",
+      emby_api_key: typeof mwRaw.emby_api_key === "string" ? mwRaw.emby_api_key : "",
+      listen_port: resolvedListenPort,
       overrides: {
         ...mwOverridesRaw,
         server: {
           ...base.mediawarp.overrides.server,
           ...(mwOverridesRaw.server || {}),
+          port: resolvedListenPort,
         },
         proxy: {
           ...base.mediawarp.overrides.proxy,

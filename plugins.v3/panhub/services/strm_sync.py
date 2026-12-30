@@ -18,6 +18,7 @@ from typing import Any, Iterable, Optional, Union
 
 try:  # pragma: no cover - 取决于导入方式
     from ..core.asset_store import AssetStore
+    from ..core.logging import logger as _DEFAULT_LOGGER
     from ..core.models import (
         AssetRecord,
         AuthCredential,
@@ -30,6 +31,7 @@ try:  # pragma: no cover - 取决于导入方式
     from ..gateway.direct_link import DirectLinkGateway
 except ImportError:  # pragma: no cover
     from core.asset_store import AssetStore
+    from core.logging import logger as _DEFAULT_LOGGER
     from core.models import (
         AssetRecord,
         AuthCredential,
@@ -154,7 +156,7 @@ class StrmSyncService:
         self.sessions = sessions if sessions is not None else {}
         self.session_resolver = session_resolver
         self.provider_factory = provider_factory
-        self.logger = logger
+        self.logger = logger if logger is not None else _DEFAULT_LOGGER
         self._session_cache: dict[tuple[str, str], AuthSession] = {}
         self._last_result: Optional[dict[str, Any]] = None
         self._sync_lock = __import__("threading").RLock()
@@ -467,6 +469,27 @@ class StrmSyncService:
         summary["changed_paths"] = sorted(set(summary.get("changed_paths", [])))
         self._last_result = dict(summary)
         try:
+            if error:
+                self.logger.warning(
+                    "PanHub STRM 同步异常: mode=%s run_id=%s error=%s",
+                    summary.get("mode"),
+                    summary.get("run_id"),
+                    str(error)[:200],
+                )
+            self.logger.info(
+                "PanHub STRM 同步完成: mode=%s run_id=%s status=%s total=%d created=%d updated=%d skipped=%d failed=%d",
+                summary.get("mode"),
+                summary.get("run_id"),
+                summary.get("status"),
+                int(summary.get("total", 0) or 0),
+                int(summary.get("created", 0) or 0),
+                int(summary.get("updated", 0) or 0),
+                int(summary.get("skipped", 0) or 0),
+                int(summary.get("failed", 0) or 0),
+            )
+        except Exception:
+            pass
+        try:
             self.store.record_sync_run(
                 {
                     "id": summary["run_id"],
@@ -767,6 +790,12 @@ class StrmSyncService:
         errors: list[str] = summary["errors"]
         try:
             info_list = self._select_mappings(mapping_ids, account_ids, mappings)
+            self.logger.info(
+                "PanHub STRM 同步开始: mode=full run_id=%s mappings=%d dry_run=%s",
+                summary.get("run_id"),
+                len(info_list),
+                bool(dry_run),
+            )
             version = self._next_sync_version()
             include_hidden = bool(_get(_get(self.config, "sync", None), "include_hidden", False))
             changed_paths: list[str] = summary["changed_paths"]
@@ -1391,6 +1420,12 @@ class StrmSyncService:
         errors: list[str] = summary["errors"]
         try:
             info_list = self._select_mappings(mapping_ids, account_ids, mappings)
+            self.logger.info(
+                "PanHub STRM 同步开始: mode=incremental run_id=%s mappings=%d dry_run=%s",
+                summary.get("run_id"),
+                len(info_list),
+                bool(dry_run),
+            )
             groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for info in info_list:
                 groups.setdefault((info["provider"], info["account_id"]), []).append(info)

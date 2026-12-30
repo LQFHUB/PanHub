@@ -10,8 +10,12 @@ import urllib.request
 from typing import Any, Callable, Iterable, Optional, Union
 
 try:  # pragma: no cover - 取决于导入方式
+    from ..core.host_emby import resolve_effective_emby
+    from ..core.logging import logger as _DEFAULT_LOGGER
     from ..core.models import MediaRefreshConfig
 except ImportError:  # pragma: no cover
+    from core.host_emby import resolve_effective_emby
+    from core.logging import logger as _DEFAULT_LOGGER
     from core.models import MediaRefreshConfig
 
 
@@ -85,13 +89,14 @@ class MediaRefreshService:
         mode: Optional[str] = None,
         enabled: Optional[bool] = None,
         batch_size: Optional[int] = None,
+        mediawarp_config: Optional[Any] = None,
         logger: Any = None,
     ) -> None:
         """初始化防抖队列、路径映射与通知通道。"""
         self.config = config
         self.refresh_callback = refresh_callback or callback
         self.http_post = http_post
-        self.logger = logger
+        self.logger = logger if logger is not None else _DEFAULT_LOGGER
 
         if config is None:
             default_enabled = bool(
@@ -107,13 +112,35 @@ class MediaRefreshService:
         self.mode = str(mode or _cfg_value(config, "mode", "partial"))
         self.server_type = str(server_type or _cfg_value(config, "server_type", "webhook"))
         self.webhook_url = str(webhook_url or _cfg_value(config, "webhook_url", "") or "").strip()
-        resolved_emby = emby_url
-        if not resolved_emby and isinstance(config, dict):
-            resolved_emby = config.get("emby_url")
+        configured_emby_url = str(emby_url or "").strip()
+        if not configured_emby_url and isinstance(config, dict):
+            configured_emby_url = str(config.get("emby_url") or "").strip()
+        elif not configured_emby_url and config is not None:
+            configured_emby_url = str(_cfg_value(config, "emby_url", "") or "").strip()
+        resolved_api_key = str(
+            api_key if api_key is not None else _cfg_value(config, "api_key", "") or ""
+        ).strip()
+        self.emby_source = "none" if not (configured_emby_url or self.webhook_url) else "custom"
+        self.host_emby_reused = False
+        resolved_emby = configured_emby_url
         if not resolved_emby and self.server_type in ("emby", "jellyfin") and self.webhook_url:
             resolved_emby = self.webhook_url
+        if not resolved_emby and not self.webhook_url:
+            # 默认复用 MediaWarp 解析出的宿主 Emby（无显式自定义刷新渠道时）。
+            try:
+                effective = resolve_effective_emby(mediawarp_config)
+            except Exception:
+                effective = {}
+            if effective.get("source") in ("host", "custom") and effective.get("host"):
+                resolved_emby = str(effective.get("host") or "")
+                if not resolved_api_key:
+                    resolved_api_key = str(effective.get("apikey") or "")
+                self.emby_source = str(effective.get("source") or "host")
+                self.host_emby_reused = self.emby_source == "host"
+                if self.server_type == "webhook":
+                    self.server_type = "emby"
         self.emby_url = str(resolved_emby or "").strip().rstrip("/")
-        self.api_key = str(api_key if api_key is not None else _cfg_value(config, "api_key", "") or "").strip()
+        self.api_key = resolved_api_key
         self.libraries = list(_cfg_value(config, "libraries", []) or [])
         self.roots = list(_cfg_value(config, "roots", []) or [])
         self.batch_size = max(1, int(batch_size or _cfg_value(config, "batch_size", 50)))
@@ -485,6 +512,8 @@ class MediaRefreshService:
                 "last_result": dict(self._last_result),
                 "has_callback": self.refresh_callback is not None,
                 "emby_configured": bool(self.emby_url),
+                "emby_source": self.emby_source,
+                "host_emby_reused": bool(self.host_emby_reused),
                 "webhook_configured": bool(self.webhook_url),
                 "path_mappings": [list(pair) for pair in self.path_mappings],
                 "library_ids": list(self._request_library_ids),

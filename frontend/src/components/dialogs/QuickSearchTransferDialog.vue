@@ -1,7 +1,7 @@
 <template>
   <v-dialog
     :model-value="modelValue"
-    max-width="820"
+    max-width="900"
     scrollable
     @update:model-value="emit('update:modelValue', $event)"
   >
@@ -131,7 +131,7 @@
       <v-divider />
 
       <!-- 结果主体 -->
-      <v-card-text class="pa-4" style="min-height: 300px; max-height: 58vh;">
+      <v-card-text class="pa-5" style="min-height: 340px; max-height: 62vh;">
         <div v-if="searching" class="py-12 text-center">
           <v-progress-circular indeterminate color="primary" size="38" />
           <div class="text-body-2 text-medium-emphasis mt-3">
@@ -508,9 +508,9 @@ watch(
 
 <style scoped>
 .ph-quick-thumb {
-  width: 36px;
-  height: 52px;
-  border-radius: 6px;
+  width: 44px;
+  height: 64px;
+  border-radius: 7px;
   overflow: hidden;
   display: flex;
   align-items: center;

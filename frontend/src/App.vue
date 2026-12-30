@@ -30,22 +30,34 @@
       plugin-id="PanHub"
       nav-key="subscribe"
     />
-    <Page
+    <div
       v-else-if="view === 'page'"
-      :api="mockApi"
-      @switch="view = 'config'"
-      @close="view = 'dashboard'"
-    />
-    <Config
+      class="mx-auto"
+      :style="{ width: '100%', maxWidth: previewMaxWidth }"
+    >
+      <Page
+        :api="mockApi"
+        @layout="onLayout"
+        @switch="view = 'config'"
+        @close="view = 'dashboard'"
+      />
+    </div>
+    <div
       v-else-if="view === 'config'"
-      :api="mockApi"
-      :initial-config="devConfig"
-      plugin-id="PanHub"
-      :show-switch="true"
-      @save="onSave"
-      @switch="view = 'page'"
-      @close="view = 'page'"
-    />
+      class="mx-auto"
+      :style="{ width: '100%', maxWidth: previewMaxWidth }"
+    >
+      <Config
+        :api="mockApi"
+        :initial-config="devConfig"
+        plugin-id="PanHub"
+        :show-switch="true"
+        @layout="onLayout"
+        @save="onSave"
+        @switch="view = 'page'"
+        @close="view = 'page'"
+      />
+    </div>
     <Dashboard
       v-else
       :api="mockApi"
@@ -68,6 +80,13 @@ import { createDefaultConfig } from "./config/fields.js";
 
 const view = ref("app-main");
 const devConfig = ref(createDefaultConfig());
+const previewMaxWidth = ref("1080px");
+
+function onLayout(payload) {
+  if (typeof payload?.maxWidth === "string" && payload.maxWidth.trim()) {
+    previewMaxWidth.value = payload.maxWidth.trim();
+  }
+}
 
 const mockApi = {
   async get(url) {
