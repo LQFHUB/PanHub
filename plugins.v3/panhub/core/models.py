@@ -13,7 +13,7 @@ from typing import Any, Literal, Optional
 try:  # pragma: no cover - 取决于运行环境
     from pydantic import BaseModel, ConfigDict, Field
     from pydantic import ValidationError as PydanticValidationError
-    from pydantic import field_validator
+    from pydantic import field_validator, model_validator
 
     PYDANTIC_AVAILABLE = True
 except Exception:  # pragma: no cover - 无 pydantic 的降级路径
@@ -40,6 +40,19 @@ except Exception:  # pragma: no cover - 无 pydantic 的降级路径
 
         return decorator
 
+    def model_validator(*args: Any, **kwargs: Any):  # type: ignore[no-redef]
+        mode = kwargs.get("mode", "after")
+
+        def _tag(func: Any) -> Any:
+            target = func.__func__ if isinstance(func, (classmethod, staticmethod)) else func
+            target._panhub_validator_mode = mode
+            return func
+
+        if args and callable(args[0]) and not kwargs:
+            return _tag(args[0])
+
+        return _tag
+
     class BaseModel:  # type: ignore[no-redef]
         """极简 Pydantic 兼容垫片，仅覆盖本模块使用的特性。"""
 
@@ -48,7 +61,21 @@ except Exception:  # pragma: no cover - 无 pydantic 的降级路径
         def __init_subclass__(cls, **kwargs: Any) -> None:
             super().__init_subclass__(**kwargs)
 
+        @classmethod
+        def _run_before_validators(cls, data: Any) -> Any:
+            for base in reversed(cls.__mro__):
+                for attr in base.__dict__.values():
+                    target = attr.__func__ if isinstance(attr, (classmethod, staticmethod)) else attr
+                    if getattr(target, "_panhub_validator_mode", None) == "before":
+                        result = target(cls, data)
+                        if result is not None:
+                            data = result
+            return data
+
         def __init__(self, **data: Any) -> None:
+            data = self._run_before_validators(data)
+            if not isinstance(data, dict):
+                raise PydanticValidationError(f"cannot validate {type(data).__name__} as {type(self).__name__}")
             annotations: dict[str, Any] = {}
             for base in reversed(type(self).__mro__):
                 annotations.update(getattr(base, "__annotations__", {}))
@@ -276,6 +303,11 @@ class TransferRequest:
     target_dir_id: Optional[str] = None
     target_path: Optional[str] = None
     file_ids: list[str] = field(default_factory=list)
+    receive_code: str = ""
+    title: str = ""
+    create_subdir: bool = False
+    subdir_name: str = ""
+    conflict_policy: str = "skip"
 
 
 @dataclass(slots=True)
@@ -508,6 +540,189 @@ class MediaRefreshConfig(_PanHubModel):
         return data
 
 
+# ---------------------------------------------------------------------------
+# Phase 2 配置模型
+# ---------------------------------------------------------------------------
+
+_SENSITIVE_HEADER_TOKENS = (
+    "authorization",
+    "cookie",
+    "token",
+    "secret",
+    "api-key",
+    "apikey",
+    "password",
+    "key",
+)
+
+
+def _apply_secret_mask(data: dict[str, Any], field_name: str) -> None:
+    """将非空敏感字段统一置为 ``***`` 并附 ``*_masked`` 标记。"""
+    value = str(data.get(field_name) or "")
+    data[f"{field_name}_masked"] = bool(value)
+    data[field_name] = "***" if value else ""
+
+
+class SearchConfig(_PanHubModel):
+    pansou_enabled: bool = False
+    pansou_url: str = ""
+    pansou_auth_enabled: bool = False
+    pansou_username: str = ""
+    pansou_password: str = ""
+    pansou_token: str = ""
+    pansou_headers: dict[str, str] = Field(default_factory=dict)
+    pansou_extra_params: dict[str, Any] = Field(default_factory=dict)
+    pansou_channels: list[str] = Field(default_factory=list)
+    pansou_plugins: list[str] = Field(default_factory=list)
+    pansou_cloud_types: list[str] = Field(default_factory=lambda: ["115"])
+    pansou_filter_include: list[str] = Field(default_factory=list)
+    pansou_filter_exclude: list[str] = Field(default_factory=list)
+    pansou_refresh: bool = True
+    pansou_result_limit: int = Field(default=50, ge=1, le=200)
+    pansou_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    tg_enabled: bool = True
+    tg_channels: list[str] = Field(default_factory=list)
+    tg_max_messages: int = Field(default=40, ge=1, le=200)
+    tg_request_interval: float = Field(default=1.0, ge=0, le=10)
+    tg_timeout_seconds: int = Field(default=15, ge=5, le=60)
+    cache_ttl_seconds: int = Field(default=900, ge=0)
+    max_results: int = Field(default=100, ge=1, le=500)
+    http_proxy: str = ""
+
+    def public_dict(self) -> dict[str, Any]:
+        data = self.model_dump()
+        _apply_secret_mask(data, "pansou_password")
+        _apply_secret_mask(data, "pansou_token")
+        raw_headers = data.get("pansou_headers") or {}
+        masked_headers: dict[str, Any] = {}
+        if isinstance(raw_headers, dict):
+            for key, value in raw_headers.items():
+                lowered = str(key).lower()
+                if isinstance(value, str) and value and any(t in lowered for t in _SENSITIVE_HEADER_TOKENS):
+                    masked_headers[key] = "***"
+                else:
+                    masked_headers[key] = "" if value is None else value
+        data["pansou_headers"] = masked_headers
+        return data
+
+
+class TransferConfig(_PanHubModel):
+    enabled: bool = True
+    default_account_id: str = ""
+    default_target_path: str = "/"
+    movie_target_path: str = ""
+    tv_target_path: str = ""
+    create_subdir: bool = False
+    conflict_policy: Literal["skip", "overwrite", "allow"] = "skip"
+    skip_existing: bool = True
+    auto_strm_sync: bool = False
+    max_concurrent: int = Field(default=2, ge=1, le=4)
+    timeout_seconds: int = Field(default=120, ge=1)
+    notify: bool = True
+
+    def public_dict(self) -> dict[str, Any]:
+        return self.model_dump()
+
+
+class SubscriptionsConfig(_PanHubModel):
+    enabled: bool = True
+    cron: str = "0 * * * *"
+    max_per_run: int = Field(default=20, ge=1)
+    auto_transfer: bool = True
+    cloud_types: list[str] = Field(default_factory=lambda: ["115"])
+    sources: list[str] = Field(default_factory=lambda: ["pansou", "tg_channel"])
+    min_size_mb: int = Field(default=0, ge=0)
+    max_size_mb: int = Field(default=0, ge=0)
+    keep_days: int = Field(default=90, ge=0)
+    notify: bool = True
+
+    def public_dict(self) -> dict[str, Any]:
+        return self.model_dump()
+
+
+class ChartsConfig(_PanHubModel):
+    enabled: bool = False
+    cron: str = "0 8 * * *"
+    tmdb_api_key: str = ""
+    tmdb_bearer_token: str = ""
+    tmdb_api_base: str = "https://api.themoviedb.org/3"
+    tmdb_language: str = "zh-CN"
+    tmdb_region: str = "CN"
+    douban_mode: Literal["search_subjects", "frodo"] = "search_subjects"
+    douban_frodo_api_key: str = ""
+    douban_rsshub_base: str = ""
+    http_proxy: str = ""
+    auto_subscribe: bool = True
+    auto_transfer: bool = True
+    run_after_sync: bool = False
+    min_rating: float = 0.0
+    year_min: Optional[int] = None
+    year_max: Optional[int] = None
+    limit: int = Field(default=20, ge=1, le=50)
+    media_type: Literal["all", "movie", "tv"] = "all"
+    notify: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compat_min_vote(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if data.get("min_rating") in (None, "") and data.get("min_vote") is not None:
+            data["min_rating"] = data["min_vote"]
+        if data.get("year_min") is None and data.get("min_year") not in (None, ""):
+            try:
+                min_year_value = int(data["min_year"])
+            except (TypeError, ValueError):
+                min_year_value = 0
+            if min_year_value > 0:
+                data["year_min"] = min_year_value
+        if data.get("year_max") is None and data.get("max_year") not in (None, ""):
+            try:
+                max_year_value = int(data["max_year"])
+            except (TypeError, ValueError):
+                max_year_value = 0
+            if max_year_value > 0:
+                data["year_max"] = max_year_value
+        for year_key in ("year_min", "year_max"):
+            raw_year = data.get(year_key)
+            if raw_year not in (None, ""):
+                try:
+                    year_value = int(raw_year)
+                except (TypeError, ValueError):
+                    year_value = None
+                if year_value is not None and year_value <= 0:
+                    data[year_key] = None
+        data.pop("min_vote", None)
+        data.pop("min_year", None)
+        data.pop("max_year", None)
+        return data
+
+    @property
+    def min_vote(self) -> float:
+        """兼容 Phase 2 早期字段名 ``min_vote``。"""
+        return float(self.min_rating or 0.0)
+
+    def public_dict(self) -> dict[str, Any]:
+        data = self.model_dump()
+        _apply_secret_mask(data, "tmdb_api_key")
+        _apply_secret_mask(data, "tmdb_bearer_token")
+        _apply_secret_mask(data, "douban_frodo_api_key")
+        return data
+
+
+class NotifyConfig(_PanHubModel):
+    enabled: bool = True
+    mtype: str = "Plugin"
+    webhook_url: str = ""
+    webhook_token: str = ""
+
+    def public_dict(self) -> dict[str, Any]:
+        data = self.model_dump()
+        _apply_secret_mask(data, "webhook_token")
+        return data
+
+
 class PanHubConfig(_PanHubModel):
     enabled: bool = True
     accounts: list[AccountConfig] = Field(default_factory=list)
@@ -517,6 +732,19 @@ class PanHubConfig(_PanHubModel):
     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
     mediawarp: MediaWarpConfig = Field(default_factory=MediaWarpConfig)
     media_refresh: MediaRefreshConfig = Field(default_factory=MediaRefreshConfig)
+    search: SearchConfig = Field(default_factory=SearchConfig)
+    transfer: TransferConfig = Field(default_factory=TransferConfig)
+    subscriptions: SubscriptionsConfig = Field(default_factory=SubscriptionsConfig)
+    charts: ChartsConfig = Field(default_factory=ChartsConfig)
+    notify: NotifyConfig = Field(default_factory=NotifyConfig)
+
+    @staticmethod
+    def _public_section(value: Any, model_cls: Any) -> dict[str, Any]:
+        if hasattr(value, "public_dict"):
+            return value.public_dict()
+        if isinstance(value, dict):
+            return model_cls(**value).public_dict()
+        return model_cls().public_dict()
 
     def public_dict(self) -> dict[str, Any]:
         """整体脱敏输出，供 GET API 使用。"""
@@ -529,6 +757,11 @@ class PanHubConfig(_PanHubModel):
             "gateway": self.gateway.public_dict(),
             "mediawarp": self.mediawarp.model_dump(),
             "media_refresh": self.media_refresh.public_dict(),
+            "search": self._public_section(self.search, SearchConfig),
+            "transfer": self._public_section(self.transfer, TransferConfig),
+            "subscriptions": self._public_section(self.subscriptions, SubscriptionsConfig),
+            "charts": self._public_section(self.charts, ChartsConfig),
+            "notify": self._public_section(self.notify, NotifyConfig),
         }
 
     def get_account(self, account_id: str) -> Optional[AccountConfig]:

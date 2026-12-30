@@ -5,9 +5,23 @@ export const API_PREFIX = "plugin/PanHub";
 /**
  * 拼接插件相对 API 路径（不自行附带认证 Token，由 MoviePilot 宿主 props.api 注入）
  */
-export function buildPluginPath(path = "") {
+export function buildPluginPath(path = "", pluginId = "PanHub") {
+  const prefix = pluginId ? `plugin/${pluginId}` : API_PREFIX;
   const clean = String(path || "").replace(/^\/+/, "");
-  return clean ? `${API_PREFIX}/${clean}` : API_PREFIX;
+  return clean ? `${prefix}/${clean}` : prefix;
+}
+
+/**
+ * 构造 MoviePilot 宿主同源图片代理 URL（避免豆瓣/TMDB 防盗链或跨域问题）
+ */
+export function proxyImageUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("/api/v1/system/img/")) return raw;
+  if (/^https?:\/\//i.test(raw)) {
+    return `/api/v1/system/img/false?imgurl=${encodeURIComponent(raw)}`;
+  }
+  return raw;
 }
 
 /**
@@ -55,7 +69,7 @@ export function extractErrorMessage(err, fallback = "请求失败，请稍后重
 /**
  * 基于宿主注入的 props.api 创建 PanHub 客户端
  */
-export function createPanHubClient(api) {
+export function createPanHubClient(api, pluginId = "PanHub") {
   const ensureApi = () => {
     if (!api || (typeof api.get !== "function" && typeof api.post !== "function")) {
       throw new Error("宿主 API 实例不可用");
@@ -65,21 +79,21 @@ export function createPanHubClient(api) {
   return {
     async get(path, params) {
       ensureApi();
-      const url = buildPluginPath(path);
+      const url = buildPluginPath(path, pluginId);
       const res = params ? await api.get(url, { params }) : await api.get(url);
       return unwrapResponse(res);
     },
 
     async post(path, body = {}) {
       ensureApi();
-      const url = buildPluginPath(path);
+      const url = buildPluginPath(path, pluginId);
       const res = await api.post(url, body);
       return unwrapResponse(res);
     },
 
     async del(path, params) {
       ensureApi();
-      const url = buildPluginPath(path);
+      const url = buildPluginPath(path, pluginId);
       if (typeof api.delete === "function") {
         const res = params ? await api.delete(url, { params }) : await api.delete(url);
         return unwrapResponse(res);

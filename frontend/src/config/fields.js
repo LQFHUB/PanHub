@@ -42,6 +42,60 @@ export const LIFE_EVENT_OPTIONS = [
 
 export const DEFAULT_MEDIA_EXTENSIONS = [".mkv", ".mp4", ".ts", ".iso", ".mov", ".avi", ".m2ts"];
 
+export const SEARCH_SOURCE_OPTIONS = [
+  { title: "PanSou 聚合搜索", value: "pansou" },
+  { title: "Telegram 公开频道", value: "tg_channel" },
+];
+
+export const CLOUD_TYPE_OPTIONS = [
+  { title: "115 网盘", value: "115" },
+  { title: "夸克网盘", value: "quark" },
+  { title: "阿里云盘", value: "aliyun" },
+  { title: "天翼云盘", value: "tianyi" },
+  { title: "123 云盘", value: "123" },
+  { title: "UC 网盘", value: "uc" },
+  { title: "迅雷云盘", value: "xunlei" },
+  { title: "百度网盘", value: "baidu" },
+  { title: "磁力链接", value: "magnet" },
+  { title: "电驴链接", value: "ed2k" },
+];
+
+export const TRANSFER_CONFLICT_OPTIONS = [
+  { title: "已存在则跳过 (skip)", value: "skip" },
+  { title: "覆盖更新 (overwrite)", value: "overwrite" },
+  { title: "允许重复转存 (allow)", value: "allow" },
+];
+
+export const SUBSCRIPTION_STATUS_OPTIONS = [
+  { title: "追更中", value: "active", color: "success" },
+  { title: "已暂停", value: "paused", color: "warning" },
+  { title: "已完成", value: "completed", color: "info" },
+];
+
+export const QUALITY_LEVEL_OPTIONS = [
+  { title: "不限画质", value: "" },
+  { title: "至少 720p", value: "720p" },
+  { title: "至少 1080p", value: "1080p" },
+  { title: "至少 4K / 2160p", value: "4k" },
+];
+
+export const DOUBAN_MODE_OPTIONS = [
+  { title: "公开榜单接口 (search_subjects，推荐)", value: "search_subjects" },
+  { title: "Frodo 客户端接口 (需 API Key)", value: "frodo" },
+];
+
+export const CHART_MEDIA_TYPE_OPTIONS = [
+  { title: "全部类型", value: "all" },
+  { title: "仅电影", value: "movie" },
+  { title: "仅剧集", value: "tv" },
+];
+
+export const NOTIFY_MTYPE_OPTIONS = [
+  { title: "插件消息 (Plugin)", value: "Plugin" },
+  { title: "订阅消息 (Subscribe)", value: "Subscribe" },
+  { title: "站点/系统消息 (SiteMessage)", value: "SiteMessage" },
+];
+
 /**
  * 生成 RFC 4122 v4 风格 UUID
  */
@@ -163,6 +217,86 @@ export function createDefaultConfig() {
       debounce_seconds: 20,
       batch_size: 50,
     },
+    search: {
+      pansou_enabled: false,
+      pansou_url: "",
+      pansou_auth_enabled: false,
+      pansou_username: "",
+      pansou_password: "",
+      pansou_token: "",
+      pansou_headers: {},
+      pansou_extra_params: {},
+      pansou_channels: [],
+      pansou_plugins: [],
+      pansou_cloud_types: ["115"],
+      pansou_filter_include: [],
+      pansou_filter_exclude: [],
+      pansou_refresh: true,
+      pansou_result_limit: 50,
+      pansou_timeout_seconds: 30,
+      tg_enabled: true,
+      tg_channels: [],
+      tg_max_messages: 40,
+      tg_request_interval: 1.0,
+      tg_timeout_seconds: 15,
+      cache_ttl_seconds: 900,
+      max_results: 100,
+      http_proxy: "",
+    },
+    transfer: {
+      enabled: true,
+      default_account_id: "",
+      default_target_path: "/",
+      movie_target_path: "",
+      tv_target_path: "",
+      create_subdir: false,
+      conflict_policy: "skip",
+      skip_existing: true,
+      auto_strm_sync: false,
+      max_concurrent: 2,
+      timeout_seconds: 120,
+      notify: true,
+    },
+    subscriptions: {
+      enabled: true,
+      cron: "0 * * * *",
+      max_per_run: 20,
+      auto_transfer: true,
+      cloud_types: ["115"],
+      sources: ["pansou", "tg_channel"],
+      min_size_mb: 0,
+      max_size_mb: 0,
+      keep_days: 90,
+      notify: true,
+    },
+    charts: {
+      enabled: false,
+      cron: "0 8 * * *",
+      tmdb_api_key: "",
+      tmdb_bearer_token: "",
+      tmdb_api_base: "https://api.themoviedb.org/3",
+      tmdb_language: "zh-CN",
+      tmdb_region: "CN",
+      douban_mode: "search_subjects",
+      douban_frodo_api_key: "",
+      douban_rsshub_base: "",
+      http_proxy: "",
+      auto_subscribe: true,
+      auto_transfer: true,
+      run_after_sync: false,
+      min_rating: 0.0,
+      year_min: null,
+      year_max: null,
+      limit: 20,
+      media_type: "all",
+      notify: true,
+    },
+    notify: {
+      enabled: true,
+      mtype: "Plugin",
+      webhook_url: "",
+      webhook_token: "",
+    },
   };
 }
 
@@ -177,6 +311,25 @@ export function normalizeConfig(raw) {
 
   const mwRaw = raw.mediawarp || {};
   const mwOverridesRaw = mwRaw.overrides || {};
+  const chartsRaw = raw.charts && typeof raw.charts === "object" ? { ...raw.charts } : {};
+  const resolvedMinRating =
+    chartsRaw.min_rating !== undefined && chartsRaw.min_rating !== null && chartsRaw.min_rating !== ""
+      ? Number(chartsRaw.min_rating)
+      : chartsRaw.min_vote !== undefined && chartsRaw.min_vote !== null && chartsRaw.min_vote !== ""
+        ? Number(chartsRaw.min_vote)
+        : base.charts.min_rating;
+  const resolvedYearMin =
+    chartsRaw.year_min !== undefined && chartsRaw.year_min !== null && chartsRaw.year_min !== ""
+      ? Number(chartsRaw.year_min)
+      : chartsRaw.min_year !== undefined && chartsRaw.min_year !== null && Number(chartsRaw.min_year) > 0
+        ? Number(chartsRaw.min_year)
+        : null;
+  const resolvedYearMax =
+    chartsRaw.year_max !== undefined && chartsRaw.year_max !== null && chartsRaw.year_max !== ""
+      ? Number(chartsRaw.year_max)
+      : null;
+  delete chartsRaw.min_vote;
+  delete chartsRaw.min_year;
 
   return {
     enabled: raw.enabled ?? base.enabled,
@@ -263,6 +416,67 @@ export function normalizeConfig(raw) {
       roots: Array.isArray(raw.media_refresh?.roots)
         ? [...raw.media_refresh.roots]
         : [],
+    },
+    search: {
+      ...base.search,
+      ...(raw.search || {}),
+      pansou_headers:
+        raw.search?.pansou_headers && typeof raw.search.pansou_headers === "object"
+          ? { ...raw.search.pansou_headers }
+          : {},
+      pansou_extra_params:
+        raw.search?.pansou_extra_params && typeof raw.search.pansou_extra_params === "object"
+          ? { ...raw.search.pansou_extra_params }
+          : {},
+      pansou_channels: Array.isArray(raw.search?.pansou_channels)
+        ? [...raw.search.pansou_channels]
+        : [],
+      pansou_plugins: Array.isArray(raw.search?.pansou_plugins)
+        ? [...raw.search.pansou_plugins]
+        : [],
+      pansou_cloud_types: Array.isArray(raw.search?.pansou_cloud_types)
+        ? [...raw.search.pansou_cloud_types]
+        : [...base.search.pansou_cloud_types],
+      pansou_filter_include: Array.isArray(raw.search?.pansou_filter_include)
+        ? [...raw.search.pansou_filter_include]
+        : [],
+      pansou_filter_exclude: Array.isArray(raw.search?.pansou_filter_exclude)
+        ? [...raw.search.pansou_filter_exclude]
+        : [],
+      tg_channels: Array.isArray(raw.search?.tg_channels)
+        ? [...raw.search.tg_channels]
+        : [],
+    },
+    transfer: {
+      ...base.transfer,
+      ...(raw.transfer || {}),
+    },
+    subscriptions: {
+      ...base.subscriptions,
+      ...(raw.subscriptions || {}),
+      cloud_types: Array.isArray(raw.subscriptions?.cloud_types)
+        ? [...raw.subscriptions.cloud_types]
+        : [...base.subscriptions.cloud_types],
+      sources: Array.isArray(raw.subscriptions?.sources)
+        ? [...raw.subscriptions.sources]
+        : [...base.subscriptions.sources],
+    },
+    charts: {
+      ...base.charts,
+      ...chartsRaw,
+      min_rating: Number.isNaN(resolvedMinRating) ? base.charts.min_rating : resolvedMinRating,
+      year_min:
+        resolvedYearMin !== null && !Number.isNaN(resolvedYearMin) && resolvedYearMin > 0
+          ? resolvedYearMin
+          : null,
+      year_max:
+        resolvedYearMax !== null && !Number.isNaN(resolvedYearMax) && resolvedYearMax > 0
+          ? resolvedYearMax
+          : null,
+    },
+    notify: {
+      ...base.notify,
+      ...(raw.notify || {}),
     },
   };
 }

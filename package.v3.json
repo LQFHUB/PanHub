@@ -1,16 +1,17 @@
 {
   "PanHub": {
     "name": "PanHub 网盘影视中枢",
-    "description": "开源多网盘一体化插件：内置 115 网盘驱动，支持多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管。",
-    "labels": "网盘,115,STRM,302,媒体库,签到,工具",
-    "version": "0.1.0",
+    "description": "开源多网盘一体化插件：Phase 1 提供多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou/Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣/TMDB 榜单订阅（年份区间与最低评分过滤）。",
+    "labels": "网盘,115,STRM,302,媒体库,签到,搜索,转存,订阅,榜单,工具",
+    "version": "0.2.0",
     "icon": "panhub.png",
     "author": "PanHub Contributors",
     "level": 1,
     "release": false,
     "system_version": ">=3.1.0",
     "history": {
-      "v0.1.0": "首个 MVP 版本：CloudProvider 抽象与 115 驱动、SQLite 资产库、STRM 全量/增量同步、生活事件监听、媒体库局部刷新、302 直链网关、MediaWarp 托管、Vue3 模块联邦前端"
+      "v0.1.0": "首个 MVP 版本：CloudProvider 抽象与 115 驱动、SQLite 资产库、STRM 全量/增量同步、生活事件监听、媒体库局部刷新、302 直链网关、MediaWarp 托管、Vue3 模块联邦前端",
+      "v0.2.0": "Phase 2：PanSou（关键词不拼年份）/Telegram 公开频道搜索聚合与链接解析、115 分享预览与转存（去重/子目录/可选增量 STRM）、独立订阅与画质/集数洗版、豆瓣与 TMDB 榜单订阅（年份闭区间 + 最低评分 + 自动建订阅）、Schema v4 迁移、侧栏三入口独立页与 28 个 REST API"
     }
   }
 }

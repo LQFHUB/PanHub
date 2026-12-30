@@ -18,6 +18,7 @@ PanHub 基于开源社区生态构建，采用 **GPL-3.0-or-later** 许可（完
 - 用途：插件形态、独立数据库资产存储思路、Vue3 模块联邦前端结构（`Page` / `Config` / `Dashboard` 暴露约定与 props/emits 约定）参考
 - 许可证：GPL-3.0（上游仓库 README 声明源自 GPL-3.0 项目；本地调研副本未附独立 LICENSE 文件）
 - 说明：PanHub 的插件布局、配置与前端组件契约参考了 PanBox 的公开实现形态；因同属 GPL-3.0 生态，PanHub 采用 GPL-3.0-or-later 以保持许可兼容。
+- Phase 2 声明：搜索/转存/榜单能力仅参考其公开接口事实与 PanBox 协议形态，**未复制任何 PanBox 源码**；**CloudSaver 未被参考或复用，也未接入 PanHub**。
 
 ## 3. P115StrmHelper
 
@@ -40,7 +41,17 @@ PanHub 基于开源社区生态构建，采用 **GPL-3.0-or-later** 许可（完
 - 许可证：MIT
 - 说明：MIT 与 GPL-3.0-or-later 兼容，按原许可保留其版权与许可声明。
 
-## 6. 运行时依赖
+## 6. 外部协议与服务对接（Phase 2）
+
+以下服务仅在运行时通过公开 HTTP 协议对接，PanHub 不复制、不内嵌、不再分发其任何源码，通常不引入新的许可证义务：
+
+- **PanSou**：对接其公开搜索 HTTP API（`/api/search`、可选 `/api/auth/login`、`/api/health`）与自定义 Header/Token 能力；仅按公开请求/响应字段调用，未复制源码。
+- **Telegram 公开频道**：抓取 `t.me/s/<channel>` 公开网页并解析消息与 115 分享链接；仅作公开协议对接。
+- **豆瓣公开榜单**：使用 `movie.douban.com/j/search_subjects` 公开榜单接口与可选 frodo 接口/自定义 RSSHub 兜底地址；仅作公开协议对接，不复制其解析实现。
+- **TMDB v3 API**：使用 `api.themoviedb.org/3` 公开 REST API（支持自定义镜像基址）获取榜单数据；仅作公开协议对接。
+- **CloudSaver**：**未参考、未复用、未接入**。
+
+## 7. 运行时依赖
 
 PanHub 的 Python 依赖（如 `pydantic`、`httpx`、`p115client` 等）与前端依赖（`vue`、`vuetify`、`vite`、`@originjs/vite-plugin-federation` 等）分别遵循其各自的开源许可证，由包管理器在安装时一并分发其许可文本。前端通过模块联邦与 MoviePilot 宿主共享 `vue`、`vuetify`、`vuetify/styles` 单例，不在产物中重复打包。
 

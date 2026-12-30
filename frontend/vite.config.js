@@ -22,6 +22,9 @@ export default defineConfig({
         "./Page": "./src/components/Page.vue",
         "./Config": "./src/components/Config.vue",
         "./Dashboard": "./src/components/Dashboard.vue",
+        "./AppPage": "./src/components/AppPage.vue",
+        "./AppPageSearch": "./src/components/AppPageSearch.vue",
+        "./AppPageSubscribe": "./src/components/AppPageSubscribe.vue",
       },
       shared: {
         vue: { requiredVersion: false, generate: false },

@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover
 from .auth import P115QRLoginManager, normalize_cookie_fields, validate_cookie_credential
 from .checkin import P115CheckinService
 from .client import DEFAULT_USER_AGENT, P115RateLimitedClient, get_sdk_status
+from .transfer import P115ShareService, P115TransferError, ShareSnapshot
 
 PROVIDER_ID = "p115"
 ENDPOINT_FILES = "files"
@@ -197,7 +198,7 @@ class P115Provider(CloudProvider):
             direct_link=True,
             list_dir=True,
             incremental_changes=True,
-            transfer=False,
+            transfer=True,
             delete_to_recycle=False,
             max_batch_size=200,
             link_ua_required=True,
@@ -486,10 +487,132 @@ class P115Provider(CloudProvider):
         )
 
     # ------------------------------------------------------------------
-    # Phase 2/3 预留
+    # Phase 2：分享预览与转存
     # ------------------------------------------------------------------
+    def _bind_session_cookie(self, session: AuthSession) -> None:
+        self._require_authenticated(session)
+        credential = getattr(session, "credential", None)
+        cookie = getattr(credential, "cookie", None)
+        if cookie:
+            self.cookie = cookie
+            if self._client is not None and hasattr(self._client, "set_cookie"):
+                self._client.set_cookie(cookie)
+
+    def _share_service(self) -> P115ShareService:
+        return P115ShareService(self._get_client(), user_agent=self.user_agent)
+
+    def preview_share(
+        self,
+        session: AuthSession,
+        source_url: str,
+        receive_code: str = "",
+    ) -> ShareSnapshot:
+        """解析分享链接并返回 115 share/snap 快照，供上层转存预览调用。"""
+        self._bind_session_cookie(session)
+        share_code, password = P115ShareService.parse_link(source_url, receive_code)
+        return self._share_service().snapshot(share_code, password)
+
+    def _resolve_target_dir_id(self, session: AuthSession, source: TransferRequest) -> str:
+        target_dir_id = getattr(source, "target_dir_id", None)
+        if target_dir_id not in (None, ""):
+            return str(target_dir_id)
+        raw_path = getattr(source, "target_path", None)
+        path = str(raw_path or "").strip()
+        if not path or path == "/":
+            return "0"
+        found = self.find_by_path(session, path)
+        if found is None:
+            raise ProviderError(f"目标目录不存在: {path}")
+        if not found.is_dir:
+            raise ProviderError(f"目标路径不是目录: {path}")
+        return str(found.file_id)
+
     def transfer(self, session: AuthSession, source: TransferRequest) -> TransferResult:
-        raise NotImplementedError("transfer is reserved for Phase 2")
+        """解析分享链接并逐个 file_id 转存到目标目录。
+
+        - ``target_dir_id`` 优先，否则通过 ``find_by_path(target_path)`` 解析；
+          根路径 ``/`` 对应 ``"0"``，目录不存在抛 ``ProviderError``；
+        - ``create_subdir`` 且提供 ``subdir_name``（或 ``title``）时安全创建/定位子目录；
+        - ``file_ids`` 为空时使用 share/snap 根条目全部 file_id；
+        - 部分失败返回 ``success=False`` 并保留已成功文件；风控/认证错误直接透传。
+        """
+        self._bind_session_cookie(session)
+        source_url = getattr(source, "source_url", "") or ""
+        receive_code = getattr(source, "receive_code", "") or ""
+        share_code, password = P115ShareService.parse_link(source_url, receive_code)
+        service = self._share_service()
+        snapshot = service.snapshot(share_code, password)
+        target_dir_id = self._resolve_target_dir_id(session, source)
+
+        create_subdir = bool(getattr(source, "create_subdir", False))
+        subdir_name = str(getattr(source, "subdir_name", "") or getattr(source, "title", "") or "").strip()
+        if create_subdir and subdir_name:
+            target_dir_id = service.ensure_subdir(target_dir_id, subdir_name)
+
+        raw_file_ids = getattr(source, "file_ids", None) or []
+        file_ids = [str(fid) for fid in raw_file_ids if fid not in (None, "")]
+        if not file_ids:
+            file_ids = [
+                str(item.get("file_id"))
+                for item in snapshot.files
+                if item.get("file_id") not in (None, "")
+            ]
+        if not file_ids:
+            return TransferResult(
+                success=False,
+                transferred=[],
+                message="分享中未找到可转存的文件",
+            )
+
+        try:
+            transferred = service.receive(
+                share_code,
+                password,
+                file_ids,
+                target_dir_id,
+                session=session,
+            )
+        except P115TransferError as exc:
+            return TransferResult(
+                success=False,
+                transferred=list(getattr(service, "last_transferred", []) or []),
+                message=str(exc),
+            )
+
+        # 用快照补全上游未返回的文件名/大小
+        snapshot_map = {
+            str(item.get("file_id")): item
+            for item in snapshot.files
+            if item.get("file_id") not in (None, "")
+        }
+        for cloud_file in transferred:
+            entry = snapshot_map.get(str(cloud_file.file_id))
+            if not entry:
+                continue
+            if not cloud_file.name:
+                cloud_file.name = str(entry.get("name") or "")
+            if cloud_file.size is None:
+                cloud_file.size = int(entry.get("size_bytes") or 0)
+
+        errors = list(getattr(service, "last_errors", []) or [])
+        if errors:
+            detail = "; ".join(
+                f"{item.get('file_id')}: {item.get('message')}" for item in errors
+            )
+            return TransferResult(
+                success=False,
+                transferred=transferred,
+                message=f"部分文件转存失败（{len(errors)}/{len(file_ids)}）: {detail}",
+            )
+        return TransferResult(
+            success=True,
+            transferred=transferred,
+            message=f"成功转存 {len(transferred)} 个文件",
+        )
+
+    # ------------------------------------------------------------------
+    # Phase 3 预留
+    # ------------------------------------------------------------------
 
     def delete_to_recycle(
         self,

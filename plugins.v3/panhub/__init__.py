@@ -21,6 +21,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import urlparse
+import inspect
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -93,6 +95,7 @@ try:  # 相对导入（作为插件包加载）
         mask_credential,
         now_ts,
     )
+    from .core.models import ChartsConfig, NotifyConfig, SearchConfig, SubscriptionsConfig, TransferConfig
     from .gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed
     from .providers.p115 import (
         P115Provider,
@@ -100,7 +103,19 @@ try:  # 相对导入（作为插件包加载）
         mask_cookie,
         validate_cookie,
     )
-    from .services import LifeEventWatcher, MediaRefreshService, StrmSyncService
+    from .search import SearchRequest, SearchService, SearchServiceError, SearchSourceError
+    from .search.http import validate_http_url
+    from .services import (
+        ChartSubscriptionError,
+        ChartSubscriptionService,
+        LifeEventWatcher,
+        MediaRefreshService,
+        StrmSyncService,
+        SubscriptionError,
+        SubscriptionService,
+        TransferService,
+        TransferServiceError,
+    )
 except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.path
     from core import (
         AccountConfig,
@@ -125,6 +140,7 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         mask_credential,
         now_ts,
     )
+    from core.models import ChartsConfig, NotifyConfig, SearchConfig, SubscriptionsConfig, TransferConfig
     from gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed
     from providers.p115 import (
         P115Provider,
@@ -132,13 +148,114 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         mask_cookie,
         validate_cookie,
     )
-    from services import LifeEventWatcher, MediaRefreshService, StrmSyncService
+    from search import SearchRequest, SearchService, SearchServiceError, SearchSourceError
+    from search.http import validate_http_url
+    from services import (
+        ChartSubscriptionError,
+        ChartSubscriptionService,
+        LifeEventWatcher,
+        MediaRefreshService,
+        StrmSyncService,
+        SubscriptionError,
+        SubscriptionService,
+        TransferService,
+        TransferServiceError,
+    )
 
 try:  # MoviePilot 宿主 FastAPI 响应类型（离线环境可为空）
     from fastapi.responses import JSONResponse, RedirectResponse
 except Exception:  # pragma: no cover - 离线 / 无 FastAPI 依赖
     JSONResponse = None  # type: ignore[assignment]
     RedirectResponse = None  # type: ignore[assignment]
+
+try:  # 可选的同步 HTTP 客户端（Webhook 通知禁用自动重定向）
+    import httpx
+except Exception:  # pragma: no cover - 离线环境无 httpx
+    httpx = None  # type: ignore[assignment]
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):  # pragma: no cover - 离线辅助
+    """urllib 无重定向处理器：拒绝跟随 3xx，避免 Webhook 被重定向到内网。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+def _validate_model_constraints(model_cls: Any, value: Any) -> str:
+    """兼容无 pydantic 环境：按模型字段 Field(ge/le/min_length...)/Literal 做严格校验。"""
+    if value is None:
+        return ""
+    if not isinstance(value, dict):
+        return f"{getattr(model_cls, '__name__', model_cls)} 必须为对象"
+    annotations: Dict[str, Any] = {}
+    for base in reversed(getattr(model_cls, "__mro__", [])):
+        annotations.update(getattr(base, "__annotations__", {}) or {})
+    for name in annotations:
+        if name.startswith("_") or name == "model_config" or name not in value:
+            continue
+        raw_value = value.get(name)
+        if raw_value is None:
+            continue
+        field_info = getattr(model_cls, name, None)
+        kwargs = getattr(field_info, "kwargs", None)
+        if not isinstance(kwargs, dict):
+            kwargs = {}
+        annotation = annotations.get(name)
+        # Literal 校验（fallback shim 不做类型/枚举校验）
+        literal_values = getattr(annotation, "__args__", None) if str(annotation).startswith("typing.Literal") else None
+        if literal_values and raw_value not in literal_values:
+            return f"{model_cls.__name__}.{name} 取值非法: {raw_value!r}"
+        if isinstance(annotation, str) and annotation.startswith("Literal["):
+            try:
+                allowed_text = annotation[len("Literal["):-1]
+                allowed = {
+                    part.strip().strip("'\"")
+                    for part in allowed_text.split(",")
+                    if part.strip()
+                }
+                if allowed and str(raw_value) not in allowed:
+                    return f"{model_cls.__name__}.{name} 取值非法: {raw_value!r}"
+            except Exception:
+                pass
+        numeric_keys = ("ge", "le", "gt", "lt")
+        if any(k in kwargs for k in numeric_keys):
+            try:
+                numeric = float(raw_value)
+            except (TypeError, ValueError):
+                return f"{model_cls.__name__}.{name} 必须为数字"
+            if "ge" in kwargs and numeric < float(kwargs["ge"]):
+                return f"{model_cls.__name__}.{name} 必须 >= {kwargs['ge']}"
+            if "le" in kwargs and numeric > float(kwargs["le"]):
+                return f"{model_cls.__name__}.{name} 必须 <= {kwargs['le']}"
+            if "gt" in kwargs and numeric <= float(kwargs["gt"]):
+                return f"{model_cls.__name__}.{name} 必须 > {kwargs['gt']}"
+            if "lt" in kwargs and numeric >= float(kwargs["lt"]):
+                return f"{model_cls.__name__}.{name} 必须 < {kwargs['lt']}"
+        if isinstance(raw_value, (str, list, tuple, dict)):
+            if "min_length" in kwargs and len(raw_value) < int(kwargs["min_length"]):
+                return f"{model_cls.__name__}.{name} 长度不能小于 {kwargs['min_length']}"
+            if "max_length" in kwargs and len(raw_value) > int(kwargs["max_length"]):
+                return f"{model_cls.__name__}.{name} 长度不能大于 {kwargs['max_length']}"
+    return ""
+
+
+def _url_origin(url: str) -> Optional[Tuple[str, str, int]]:
+    """归一化 URL 同源标识 ``(scheme, host, port)``。"""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except Exception:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if not scheme or not host:
+        return None
+    try:
+        port = parsed.port
+    except Exception:
+        port = None
+    if port is None:
+        port = 443 if scheme == "https" else 80 if scheme == "http" else 0
+    return scheme, host, int(port)
 
 try:  # 可选 APScheduler 依赖
     from apscheduler.triggers.cron import CronTrigger as _CronTrigger
@@ -227,10 +344,11 @@ class PanHub(_PluginBase):
     plugin_name = "PanHub 网盘影视中枢"
     plugin_desc = (
         "开源多网盘一体化插件：内置 115 网盘驱动，支持多账号管理、扫码/Cookie 登录、"
-        "自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管。"
+        "自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；"
+        "Phase 2 新增跨源（PanSou/Telegram）资源搜索、115 转存、独立洗版订阅与豆瓣/TMDB 榜单订阅。"
     )
     plugin_icon = "panhub.png"
-    plugin_version = "0.1.0"
+    plugin_version = "0.2.0"
     plugin_author = "PanHub Contributors"
     plugin_order = 30
 
@@ -256,6 +374,10 @@ class PanHub(_PluginBase):
         self._strm_sync: Optional[StrmSyncService] = None
         self._life_watcher: Optional[LifeEventWatcher] = None
         self._qr_manager: Optional[P115QRLoginManager] = None
+        self._search_service: Optional[SearchService] = None
+        self._transfer_service: Optional[TransferService] = None
+        self._subscription_service: Optional[SubscriptionService] = None
+        self._chart_service: Optional[ChartSubscriptionService] = None
         self._qr_context: Dict[str, Dict[str, Any]] = {}
         self._account_meta: Dict[str, Dict[str, Any]] = {}
         self._state_lock = threading.RLock()
@@ -267,7 +389,13 @@ class PanHub(_PluginBase):
         self._sync_worker: Optional[threading.Thread] = None
         self._media_refresh_recent: List[Dict[str, Any]] = []
         self._once_job_ids: List[str] = []
-        self._scheduler_job_ids = ["PanHub_FullSync", "PanHub_IncrementalSync", "PanHub_DailyCheckin"]
+        self._scheduler_job_ids = [
+            "PanHub_FullSync",
+            "PanHub_IncrementalSync",
+            "PanHub_DailyCheckin",
+            "PanHub_SubscriptionRun",
+            "PanHub_ChartSync",
+        ]
 
     # ------------------------------------------------------------------
     # 生命周期与配置
@@ -360,6 +488,29 @@ class PanHub(_PluginBase):
                 providers=self._providers,
                 session_resolver=self._resolve_session,
             )
+            self._search_service = SearchService(self._config)
+            self._transfer_service = TransferService(
+                self._config,
+                self._store,
+                self._registry,
+                session_resolver=self._resolve_session,
+                accounts_provider=lambda: list(_field(self._config, "accounts", []) or []),
+                notification=self._send_notification,
+                on_transfer_success=self._on_transfer_success,
+            )
+            self._subscription_service = SubscriptionService(
+                self._config,
+                self._store,
+                self._search_service,
+                self._transfer_service,
+                notification=self._send_notification,
+            )
+            self._chart_service = ChartSubscriptionService(
+                self._config,
+                self._store,
+                self._subscription_service,
+                notification=self._send_notification,
+            )
             self._initialized = True
 
             if self._enabled and bool(_field(_field(self._config, "life_events", None), "enabled", True)):
@@ -425,6 +576,10 @@ class PanHub(_PluginBase):
         self._mediawarp = None
         self._gateway = None
         self._strm_sync = None
+        self._search_service = None
+        self._transfer_service = None
+        self._subscription_service = None
+        self._chart_service = None
         self._registry = None
         self.provider_registry = None
         self._store = None
@@ -459,42 +614,134 @@ class PanHub(_PluginBase):
             pass
 
     def _parse_config(self, raw: Dict[str, Any]) -> PanHubConfig:
-        """解析配置字典并确保所有嵌套模型均被正确构造。"""
-        try:
-            if hasattr(PanHubConfig, "model_validate"):
-                cfg = PanHubConfig.model_validate(raw or {})
-            else:
-                cfg = PanHubConfig(**(raw or {}))
-        except Exception as exc:
-            _LOGGER.warning("PanHub 配置解析失败，已回退默认配置: %s", exc)
+        """解析配置字典：按 section/条目容错，单个字段校验失败仅回退对应 section。
+
+        避免一个越界字段导致 ``accounts`` / ``strm_mappings`` / ``gateway`` 等
+        整包被默认空配置覆盖。
+        """
+        data = dict(raw or {}) if isinstance(raw, dict) else {}
+        cfg = PanHubConfig()
+        raw_enabled = data.get("enabled", True)
+        if isinstance(raw_enabled, str):
+            cfg.enabled = raw_enabled.strip().lower() not in {"0", "false", "no", "off", ""}
+        else:
+            cfg.enabled = bool(raw_enabled)
+
+        def validate_model(model_cls: Any, value: Any, name: str) -> Any:
+            if value is None:
+                return model_cls()
             try:
-                cfg = PanHubConfig()
-            except Exception:
-                cfg = PanHubConfig()  # type: ignore[call-arg]
+                if hasattr(model_cls, "model_validate"):
+                    validated = model_cls.model_validate(value)
+                else:
+                    validated = model_cls(**value)
+            except Exception as exc:
+                _LOGGER.warning(
+                    "PanHub 配置段 %s 校验失败，仅该段回退默认值: %s", name, exc
+                )
+                return model_cls()
+            constraint_error = _validate_model_constraints(model_cls, value)
+            if constraint_error:
+                _LOGGER.warning(
+                    "PanHub 配置段 %s 校验失败，仅该段回退默认值: %s",
+                    name, constraint_error,
+                )
+                return model_cls()
+            return validated
 
         accounts: List[Any] = []
-        for item in list(_field(cfg, "accounts", []) or []):
-            account = _coerce_model(item, AccountConfig)
-            if isinstance(account, dict) or hasattr(account, "auth"):
-                _set_field(account, "auth", _coerce_model(_field(account, "auth", None), AuthConfig))
-                _set_field(account, "checkin", _coerce_model(_field(account, "checkin", None), CheckinScheduleConfig))
-            accounts.append(account)
-        _set_field(cfg, "accounts", accounts)
+        raw_accounts = data.get("accounts")
+        if isinstance(raw_accounts, list):
+            for item in raw_accounts:
+                try:
+                    account = (
+                        AccountConfig.model_validate(item)
+                        if hasattr(AccountConfig, "model_validate")
+                        else AccountConfig(**(item or {}))
+                    )
+                except Exception as exc:
+                    _LOGGER.warning("PanHub 账号配置校验失败，已跳过该账号: %s", exc)
+                    continue
+                account_error = _validate_model_constraints(AccountConfig, item)
+                if account_error:
+                    _LOGGER.warning("PanHub 账号配置校验失败，已跳过该账号: %s", account_error)
+                    continue
+                if isinstance(account, dict) or hasattr(account, "auth"):
+                    _set_field(account, "auth", _coerce_model(_field(account, "auth", None), AuthConfig))
+                    _set_field(account, "checkin", _coerce_model(_field(account, "checkin", None), CheckinScheduleConfig))
+                accounts.append(account)
+        elif raw_accounts is not None:
+            _LOGGER.warning("PanHub accounts 配置格式非法，已回退为空列表")
+        cfg.accounts = accounts
 
         mappings: List[Any] = []
-        for item in list(_field(cfg, "strm_mappings", []) or []):
-            mappings.append(_coerce_model(item, StrmMappingConfig))
-        _set_field(cfg, "strm_mappings", mappings)
+        raw_mappings = data.get("strm_mappings")
+        if isinstance(raw_mappings, list):
+            for item in raw_mappings:
+                try:
+                    mappings.append(
+                        StrmMappingConfig.model_validate(item)
+                        if hasattr(StrmMappingConfig, "model_validate")
+                        else StrmMappingConfig(**(item or {}))
+                    )
+                except Exception as exc:
+                    _LOGGER.warning("PanHub strm_mappings 条目校验失败，已跳过: %s", exc)
+                    continue
+        elif raw_mappings is not None:
+            _LOGGER.warning("PanHub strm_mappings 配置格式非法，已回退为空列表")
+        cfg.strm_mappings = mappings
 
-        sync_cfg = _coerce_model(_field(cfg, "sync", None), SyncConfig)
-        if isinstance(sync_cfg, dict) or hasattr(sync_cfg, "retry"):
-            _set_field(sync_cfg, "retry", _coerce_model(_field(sync_cfg, "retry", None), RetryConfig))
-        _set_field(cfg, "sync", sync_cfg)
-        _set_field(cfg, "life_events", _coerce_model(_field(cfg, "life_events", None), LifeEventConfig))
-        _set_field(cfg, "gateway", _coerce_model(_field(cfg, "gateway", None), GatewayConfig))
-        _set_field(cfg, "mediawarp", _coerce_model(_field(cfg, "mediawarp", None), MediaWarpConfig))
-        _set_field(cfg, "media_refresh", _coerce_model(_field(cfg, "media_refresh", None), MediaRefreshConfig))
+        cfg.sync = validate_model(SyncConfig, data.get("sync"), "sync")
+        if hasattr(cfg.sync, "retry"):
+            _set_field(cfg.sync, "retry", _coerce_model(_field(cfg.sync, "retry", None), RetryConfig))
+        for name, model_cls in (
+            ("life_events", LifeEventConfig),
+            ("gateway", GatewayConfig),
+            ("mediawarp", MediaWarpConfig),
+            ("media_refresh", MediaRefreshConfig),
+            ("search", SearchConfig),
+            ("transfer", TransferConfig),
+            ("subscriptions", SubscriptionsConfig),
+            ("charts", ChartsConfig),
+            ("notify", NotifyConfig),
+        ):
+            setattr(cfg, name, validate_model(model_cls, data.get(name), name))
         return cfg
+
+    def _validate_config_dict(self, data: Dict[str, Any]) -> str:
+        """严格校验完整配置字典；返回空串表示合法，否则返回错误描述。"""
+        raw = dict(data or {}) if isinstance(data, dict) else {}
+        try:
+            if hasattr(PanHubConfig, "model_validate"):
+                PanHubConfig.model_validate(raw)
+            else:
+                PanHubConfig(**raw)
+        except Exception as exc:
+            return str(exc)
+        section_models = (
+            ("sync", SyncConfig),
+            ("life_events", LifeEventConfig),
+            ("gateway", GatewayConfig),
+            ("mediawarp", MediaWarpConfig),
+            ("media_refresh", MediaRefreshConfig),
+            ("search", SearchConfig),
+            ("transfer", TransferConfig),
+            ("subscriptions", SubscriptionsConfig),
+            ("charts", ChartsConfig),
+            ("notify", NotifyConfig),
+        )
+        for section_name, model_cls in section_models:
+            section_value = raw.get(section_name)
+            if section_value is None:
+                continue
+            error = _validate_model_constraints(model_cls, section_value)
+            if error:
+                return error
+        for account in raw.get("accounts") or []:
+            error = _validate_model_constraints(AccountConfig, account)
+            if error:
+                return error
+        return ""
 
     def _resolve_data_dir(self) -> Path:
         """确定插件数据目录：环境变量 > 宿主 get_data_path() > 本地通用回退目录。"""
@@ -530,6 +777,11 @@ class PanHub(_PluginBase):
         data["gateway"].setdefault("sign_enabled", True)
         data.setdefault("media_refresh", {})
         data["media_refresh"].setdefault("path_prefix_map", "")
+        data.setdefault("search", {})
+        data.setdefault("transfer", {})
+        data.setdefault("subscriptions", {})
+        data.setdefault("charts", {})
+        data.setdefault("notify", {})
         return data
 
     def _dump_config(self) -> Dict[str, Any]:
@@ -556,9 +808,9 @@ class PanHub(_PluginBase):
         try:
             return self._config.public_dict()
         except Exception:
-            data = self._dump_config()
-            data["accounts"] = [self._account_to_public(a) for a in list(_field(self._config, "accounts", []) or [])]
-            return data
+            _LOGGER.warning("PanHub 配置脱敏失败，回退默认安全配置", exc_info=True)
+            # 异常回退绝不返回含明文凭据的 dump，仅返回默认安全配置
+            return self._default_config_dict()
 
     def _merge_incoming_config(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """合并前端保存配置，保留未重新填写的已有敏感凭据。"""
@@ -605,6 +857,73 @@ class PanHub(_PluginBase):
                 refresh["api_key"] = old_api_key
         elif old_api_key:
             data["media_refresh"] = {"api_key": old_api_key}
+
+        # Phase 2 配置段与敏感键脱敏防覆盖
+        header_secret_tokens = (
+            "authorization", "cookie", "token", "secret", "api-key",
+            "apikey", "password", "key",
+        )
+
+        def section_dict(name: str) -> Dict[str, Any]:
+            obj = _field(self._config, name, None)
+            if hasattr(obj, "model_dump"):
+                try:
+                    return copy.deepcopy(dict(obj.model_dump()))
+                except Exception:
+                    return {}
+            if isinstance(obj, dict):
+                return copy.deepcopy(obj)
+            return {}
+
+        def keep_secret(section_name: str, payload: Dict[str, Any], key: str) -> None:
+            old_value = str(section_dict(section_name).get(key) or "")
+            new_raw = payload.get(key)
+            new_text = str(new_raw if new_raw is not None else "").strip()
+            if (new_raw is None or _is_masked_secret(new_text)) and old_value:
+                payload[key] = old_value
+            elif new_raw is not None and _is_masked_secret(new_text):
+                payload[key] = ""
+
+        for section_name in ("search", "transfer", "subscriptions", "charts", "notify"):
+            old_section = section_dict(section_name)
+            incoming = data.get(section_name)
+            if not isinstance(incoming, dict):
+                data[section_name] = old_section
+                continue
+            if section_name == "search":
+                keep_secret("search", incoming, "pansou_password")
+                keep_secret("search", incoming, "pansou_token")
+                old_headers_raw = old_section.get("pansou_headers")
+                old_headers = old_headers_raw if isinstance(old_headers_raw, dict) else {}
+                new_headers_raw = incoming.get("pansou_headers")
+                if new_headers_raw is None:
+                    incoming["pansou_headers"] = copy.deepcopy(old_headers)
+                elif isinstance(new_headers_raw, dict):
+                    merged_headers: Dict[str, Any] = {}
+                    old_lookup = {str(k).lower(): (k, v) for k, v in old_headers.items()}
+                    for hk, hv in new_headers_raw.items():
+                        lowered = str(hk).lower()
+                        sensitive_header = any(tok in lowered for tok in header_secret_tokens)
+                        if sensitive_header:
+                            old_key, old_hv = old_lookup.get(lowered, (None, None))
+                            if _is_masked_secret(hv) and old_hv not in (None, ""):
+                                merged_headers[str(hk)] = old_hv
+                            elif _is_masked_secret(hv):
+                                merged_headers[str(hk)] = ""
+                            else:
+                                merged_headers[str(hk)] = hv
+                        else:
+                            merged_headers[str(hk)] = hv
+                    incoming["pansou_headers"] = merged_headers
+                else:
+                    incoming["pansou_headers"] = copy.deepcopy(old_headers)
+            elif section_name == "charts":
+                keep_secret("charts", incoming, "tmdb_api_key")
+                keep_secret("charts", incoming, "tmdb_bearer_token")
+                keep_secret("charts", incoming, "douban_frodo_api_key")
+            elif section_name == "notify":
+                keep_secret("notify", incoming, "webhook_token")
+            data[section_name] = incoming
         return data
 
     def _persist_config(self) -> None:
@@ -629,6 +948,75 @@ class PanHub(_PluginBase):
                 self.save_data("config", data)
             except Exception:
                 pass
+
+    def _send_notification(self, title: str, text: str, mtype: Optional[str] = None) -> None:
+        """统一通知出口：优先宿主 post_message，缺失时回退 Webhook；异常仅记日志。"""
+        try:
+            if not bool(_field(_field(self._config, "notify", None), "enabled", True)):
+                return
+            notify_cfg = _field(self._config, "notify", None)
+            message_type = str(
+                mtype or _field(notify_cfg, "mtype", "Plugin") or "Plugin"
+            )
+            poster = getattr(self, "post_message", None)
+            if callable(poster):
+                try:
+                    poster(title=title, text=text, mtype=message_type)
+                    return
+                except TypeError:
+                    try:
+                        poster(title, text, message_type)
+                        return
+                    except Exception:
+                        _LOGGER.debug("PanHub 宿主通知失败", exc_info=True)
+                except Exception:
+                    _LOGGER.debug("PanHub 宿主通知失败", exc_info=True)
+            webhook_url = str(_field(notify_cfg, "webhook_url", "") or "").strip()
+            if not webhook_url:
+                return
+            try:
+                webhook_url = validate_http_url(webhook_url)
+            except ValueError as exc:
+                _LOGGER.warning("PanHub Webhook 地址不安全，已拒绝发送通知: %s", exc)
+                return
+            payload = {
+                "title": str(title or ""),
+                "text": str(text or ""),
+                "message": str(text or ""),
+                "mtype": message_type,
+                "source": "panhub",
+                "timestamp": int(time.time()),
+            }
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers = {"Content-Type": "application/json", "User-Agent": "PanHub/0.2.0"}
+            token = str(_field(notify_cfg, "webhook_token", "") or "").strip()
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            if httpx is not None:
+                with httpx.Client(follow_redirects=False, timeout=5.0) as client:
+                    client.post(webhook_url, content=body, headers=headers)
+            else:  # pragma: no cover - 无 httpx 时使用无重定向 opener
+                request = urllib.request.Request(
+                    webhook_url, data=body, headers=headers, method="POST"
+                )
+                opener = urllib.request.build_opener(_NoRedirectHandler())
+                with opener.open(request, timeout=5) as response:
+                    response.read()
+        except Exception:
+            _LOGGER.warning("PanHub 通知发送失败", exc_info=True)
+
+    def _on_transfer_success(self, account_id: str, provider: str = "p115", target_path: str = "") -> None:
+        """转存成功后按配置触发对应账号增量 STRM 同步（仅生成 .strm）。"""
+        try:
+            transfer_cfg = _field(self._config, "transfer", None)
+            if not bool(_field(transfer_cfg, "auto_strm_sync", False)):
+                return
+            service = getattr(self, "_strm_sync", None)
+            if service is None or not str(account_id or "").strip():
+                return
+            service.sync_incremental(account_ids=[str(account_id)], force=False)
+        except Exception:
+            _LOGGER.warning("PanHub 转存后增量 STRM 同步失败", exc_info=True)
 
     # ------------------------------------------------------------------
     # 账号、驱动与会话运行时
@@ -910,6 +1298,46 @@ class PanHub(_PluginBase):
     # ------------------------------------------------------------------
     # 概览与账号管理 API
     # ------------------------------------------------------------------
+    def _phase2_status_data(self) -> Dict[str, Any]:
+        """统计 Phase 2 转存历史、订阅、榜单订阅与最近同步时间。"""
+        result: Dict[str, Any] = {
+            "transfer_history_total": 0,
+            "subscriptions_total": 0,
+            "subscription_hits_total": 0,
+            "chart_subscriptions_total": 0,
+            "last_transfer_at": None,
+            "last_chart_sync_at": None,
+        }
+        store = getattr(self, "_store", None)
+        if store is None:
+            return result
+        try:
+            conn = store.conn
+            for key, sql in (
+                ("transfer_history_total", "SELECT COUNT(*) FROM transfer_history"),
+                ("subscriptions_total", "SELECT COUNT(*) FROM subscriptions"),
+                ("subscription_hits_total", "SELECT COUNT(*) FROM subscription_hits"),
+                ("chart_subscriptions_total", "SELECT COUNT(*) FROM chart_subscriptions"),
+            ):
+                try:
+                    row = conn.execute(sql).fetchone()
+                    result[key] = int(row[0] or 0) if row is not None else 0
+                except Exception:
+                    result[key] = 0
+            try:
+                row = conn.execute("SELECT MAX(created_at) FROM transfer_history").fetchone()
+                result["last_transfer_at"] = row[0] if row is not None else None
+            except Exception:
+                result["last_transfer_at"] = None
+            try:
+                row = conn.execute("SELECT MAX(started_at) FROM chart_sync_logs").fetchone()
+                result["last_chart_sync_at"] = row[0] if row is not None else None
+            except Exception:
+                result["last_chart_sync_at"] = None
+        except Exception:
+            _LOGGER.debug("PanHub Phase 2 概览统计失败", exc_info=True)
+        return result
+
     def api_overview(self) -> Dict[str, Any]:
         """获取仪表板与详情页聚合状态。"""
         accounts = list(_field(self._config, "accounts", []) or [])
@@ -941,6 +1369,7 @@ class PanHub(_PluginBase):
                 "gateway": gateway_status,
                 "mediawarp": mediawarp_status,
                 "media_refresh": refresh_status,
+                "phase2": self._phase2_status_data(),
             }
         )
 
@@ -1809,14 +2238,28 @@ class PanHub(_PluginBase):
         webhook_url = str(request.get("webhook_url") or "").strip()
         if not webhook_url:
             return self._err("未配置媒体服务器或 Webhook 地址", 4006)
-        if not (webhook_url.startswith("http://") or webhook_url.startswith("https://")):
-            return self._err("媒体服务器地址必须以 http:// 或 https:// 开头", 4006)
+        try:
+            webhook_url = validate_http_url(webhook_url)
+        except ValueError as exc:
+            return self._err(f"媒体服务器或 Webhook 地址不安全: {exc}", 4006)
         saved_refresh = _field(self._config, "media_refresh", None)
         incoming_key = request.get("api_key")
-        if incoming_key is None or _is_masked_secret(incoming_key):
-            api_key = str(_field(saved_refresh, "api_key", "") or "").strip()
-        else:
+        if incoming_key is not None and not _is_masked_secret(incoming_key):
             api_key = str(incoming_key).strip()
+        else:
+            saved_api_key = str(_field(saved_refresh, "api_key", "") or "").strip()
+            saved_url = str(
+                _field(saved_refresh, "webhook_url", "")
+                or _field(saved_refresh, "server_url", "")
+                or ""
+            ).strip()
+            same_origin = bool(
+                saved_url
+                and _url_origin(saved_url) is not None
+                and _url_origin(saved_url) == _url_origin(webhook_url)
+            )
+            # 仅在请求目标与已保存配置同源时才自动附带已保存的 api_key，防止凭据外泄
+            api_key = saved_api_key if same_origin else ""
         headers = {"User-Agent": "PanHub-Connectivity-Test"}
         token_sent = False
         if api_key and server_type in ("emby", "jellyfin"):
@@ -2189,6 +2632,587 @@ class PanHub(_PluginBase):
         return self._ok(data, msg=message)
 
     # ------------------------------------------------------------------
+    # Phase 2 搜索 / 转存 / 订阅 / 榜单 API
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _domain_error(exc: Exception, default_code: int = 5001) -> Dict[str, Any]:
+        """将 Phase 2 域异常转换为统一错误响应。"""
+        code = int(getattr(exc, "code", default_code) or default_code)
+        data = getattr(exc, "data", None)
+        return PanHub._err(str(exc) or type(exc).__name__, code, data)
+
+    @staticmethod
+    def _optional_bool(value: Any) -> Optional[bool]:
+        if value in (None, ""):
+            return None
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if text in {"1", "true", "yes", "on"}:
+            return True
+        if text in {"0", "false", "no", "off"}:
+            return False
+        return bool(value)
+
+    def api_search_options(self) -> Dict[str, Any]:
+        """获取搜索源、网盘类型与结果上限选项。"""
+        service = self._search_service
+        if service is None:
+            return self._err("搜索服务未初始化", 5001)
+        try:
+            return self._ok(service.options())
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_search_query(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """执行跨源关键词搜索（year/season 仅后置过滤，绝不拼入关键词）。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        service = self._search_service
+        if service is None:
+            return self._err("搜索服务未初始化", 5001)
+        try:
+            def opt_int(name: str, default: Optional[int] = None) -> Optional[int]:
+                value = payload.get(name)
+                if value in (None, ""):
+                    return default
+                return int(value)
+
+            year = opt_int("year")
+            season = opt_int("season")
+            page = opt_int("page", 1) or 1
+            page_size = opt_int("page_size", 50) or 50
+            limit = opt_int("limit", 0) or 0
+        except (TypeError, ValueError):
+            return self._err("year/season/page/page_size/limit 参数非法", 400)
+        if page < 1 or page_size < 1 or limit < 0:
+            return self._err("分页参数非法", 400)
+        cloud_types = payload.get("cloud_types")
+        sources = payload.get("sources")
+        if cloud_types is not None and not isinstance(cloud_types, list):
+            return self._err("cloud_types 必须为数组", 400)
+        if sources is not None and not isinstance(sources, list):
+            return self._err("sources 必须为数组", 400)
+        media_type = payload.get("media_type")
+        request = SearchRequest(
+            keyword=str(payload.get("keyword") or ""),
+            cloud_types=[str(item) for item in (cloud_types or []) if str(item).strip()],
+            sources=[str(item) for item in (sources or []) if str(item).strip()],
+            media_type=str(media_type).strip() if media_type not in (None, "") else None,
+            year=year,
+            season=season,
+            refresh=bool(payload.get("refresh", False)),
+            limit=limit,
+            page=page,
+            page_size=page_size,
+            provider=str(payload.get("provider") or ""),
+            quality=str(payload.get("quality") or ""),
+            sort_by=str(payload.get("sort_by") or "relevance"),
+        )
+        try:
+            return self._ok(service.search(request))
+        except (SearchServiceError, SearchSourceError) as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_search_parse_link(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """解析分享链接并提取网盘类型、分享码与提取码。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            return self._err("url 不能为空", 400)
+        service = self._search_service
+        if service is None:
+            return self._err("搜索服务未初始化", 5001)
+        try:
+            result = service.parse_link(url, str(payload.get("text") or ""))
+        except Exception as exc:
+            return self._domain_error(exc)
+        if not result.get("valid"):
+            return self._err(str(result.get("message") or "分享链接无效"), 4201, result)
+        return self._ok(result)
+
+    def api_search_cache_clear(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """清空搜索结果内存缓存。"""
+        service = self._search_service
+        if service is None:
+            return self._err("搜索服务未初始化", 5001)
+        try:
+            count = int(service.clear_cache())
+        except Exception as exc:
+            return self._domain_error(exc)
+        return self._ok({"cleared": True, "count": count})
+
+    def api_transfer_options(self) -> Dict[str, Any]:
+        """获取可转存账号与默认目标目录配置。"""
+        service = self._transfer_service
+        if service is None:
+            return self._err("转存服务未初始化", 5001)
+        try:
+            return self._ok(service.options())
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_transfer_preview(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """预览 115 分享内容（标题与文件列表）。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            return self._err("url 不能为空", 400)
+        service = self._transfer_service
+        if service is None:
+            return self._err("转存服务未初始化", 5001)
+        try:
+            result = service.preview(
+                url,
+                str(payload.get("password") or ""),
+                str(payload.get("account_id") or "").strip() or None,
+            )
+            return self._ok(result)
+        except (TransferServiceError, SearchSourceError) as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_transfer_execute(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """执行转存（解析链接、选账号、去重、写历史、可选通知/增量 STRM）。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        if not str(payload.get("url") or "").strip() and not str(payload.get("share_code") or "").strip():
+            return self._err("缺少分享链接或分享码", 400)
+        file_ids = payload.get("file_ids")
+        if file_ids is not None and not isinstance(file_ids, list):
+            return self._err("file_ids 必须为数组", 400)
+        service = self._transfer_service
+        if service is None:
+            return self._err("转存服务未初始化", 5001)
+        try:
+            return self._ok(service.execute(dict(payload)))
+        except TransferServiceError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_transfer_history(
+        self,
+        page: Any = 1,
+        page_size: Any = 50,
+        status: Optional[str] = None,
+        account_id: Optional[str] = None,
+        source: Optional[str] = None,
+        keyword: Optional[str] = None,
+        from_ts: Any = None,
+        to_ts: Any = None,
+    ) -> Dict[str, Any]:
+        """分页查询转存历史。"""
+        service = self._transfer_service
+        if service is None:
+            return self._err("转存服务未初始化", 5001)
+        try:
+            page_i = int(page or 1)
+            size_i = int(page_size or 50)
+            from_i = int(from_ts) if from_ts not in (None, "") else None
+            to_i = int(to_ts) if to_ts not in (None, "") else None
+        except (TypeError, ValueError):
+            return self._err("分页或时间筛选参数非法", 400)
+        if page_i < 1 or size_i < 1:
+            return self._err("分页参数非法", 400)
+        try:
+            return self._ok(service.history(
+                page=page_i,
+                page_size=size_i,
+                status=status,
+                account_id=account_id,
+                source=source,
+                keyword=keyword,
+                from_ts=from_i,
+                to_ts=to_i,
+            ))
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_transfer_history_detail(self, record_id: str) -> Dict[str, Any]:
+        """查询单条转存历史详情。"""
+        service = self._transfer_service
+        if service is None:
+            return self._err("转存服务未初始化", 5001)
+        try:
+            record = service.get_history(str(record_id))
+        except Exception as exc:
+            return self._domain_error(exc)
+        if record is None:
+            return self._err("转存记录不存在", 4404)
+        return self._ok({"record": record})
+
+    def api_transfer_history_retry(self, record_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """重试指定转存记录。"""
+        service = self._transfer_service
+        if service is None:
+            return self._err("转存服务未初始化", 5001)
+        request = payload if isinstance(payload, dict) else {}
+        try:
+            result = service.retry(str(record_id), request)
+        except TransferServiceError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+        record = result.get("record") if isinstance(result, dict) else result
+        data: Dict[str, Any] = {"record": record}
+        if isinstance(result, dict):
+            if "duplicate" in result:
+                data["duplicate"] = result.get("duplicate")
+            if "skipped" in result:
+                data["skipped"] = result.get("skipped")
+        return self._ok(data)
+
+    def api_transfer_history_delete(self, record_id: str) -> Dict[str, Any]:
+        """删除指定转存历史记录（不触碰网盘文件）。"""
+        service = self._transfer_service
+        if service is None:
+            return self._err("转存服务未初始化", 5001)
+        try:
+            deleted = bool(service.delete_history(str(record_id)))
+        except Exception as exc:
+            return self._domain_error(exc)
+        if not deleted:
+            return self._err("转存记录不存在", 4404)
+        return self._ok({"deleted": True})
+
+    def api_list_subscriptions(
+        self,
+        enabled: Any = None,
+        keyword: Optional[str] = None,
+        page: Any = 1,
+        page_size: Any = 50,
+    ) -> Dict[str, Any]:
+        """分页列出独立订阅。"""
+        service = self._subscription_service
+        if service is None:
+            return self._err("订阅服务未初始化", 5001)
+        try:
+            page_i = int(page or 1)
+            size_i = int(page_size or 50)
+        except (TypeError, ValueError):
+            return self._err("分页参数非法", 400)
+        if page_i < 1 or size_i < 1:
+            return self._err("分页参数非法", 400)
+        try:
+            return self._ok(service.list(
+                enabled=self._optional_bool(enabled),
+                keyword=str(keyword or ""),
+                page=page_i,
+                page_size=size_i,
+            ))
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_create_subscription(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """创建独立订阅。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        service = self._subscription_service
+        if service is None:
+            return self._err("订阅服务未初始化", 5001)
+        try:
+            sub = service.create(dict(payload))
+            return self._ok({"subscription": sub})
+        except SubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_get_subscription(self, sub_id: str) -> Dict[str, Any]:
+        """获取单个订阅及其最近命中记录。"""
+        service = self._subscription_service
+        if service is None:
+            return self._err("订阅服务未初始化", 5001)
+        try:
+            sub = service.get(str(sub_id))
+            if sub is None:
+                return self._err("订阅不存在", 4404)
+            hits = service.list_hits(str(sub_id), page=1, page_size=50).get("items") or []
+            return self._ok({"subscription": sub, "hits": hits})
+        except SubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_update_subscription(self, sub_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """局部更新独立订阅。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        service = self._subscription_service
+        if service is None:
+            return self._err("订阅服务未初始化", 5001)
+        try:
+            sub = service.update(str(sub_id), dict(payload))
+            return self._ok({"subscription": sub})
+        except SubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_delete_subscription(self, sub_id: str) -> Dict[str, Any]:
+        """删除独立订阅。"""
+        service = self._subscription_service
+        if service is None:
+            return self._err("订阅服务未初始化", 5001)
+        try:
+            deleted = bool(service.delete(str(sub_id)))
+        except Exception as exc:
+            return self._domain_error(exc)
+        if not deleted:
+            return self._err("订阅不存在", 4404)
+        return self._ok({"deleted": True})
+
+    def api_run_subscription(self, sub_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """立即执行单个订阅的搜索与自动转存。"""
+        service = self._subscription_service
+        if service is None:
+            return self._err("订阅服务未初始化", 5001)
+        request = payload if isinstance(payload, dict) else {}
+        auto_transfer = request.get("auto_transfer")
+        try:
+            run = service.run(
+                str(sub_id),
+                force=bool(request.get("force", False)),
+                auto_transfer=self._optional_bool(auto_transfer),
+            )
+            return self._ok({"run": run})
+        except SubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_run_subscriptions(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """批量执行订阅（ids 可选；否则执行全部启用订阅）。"""
+        service = self._subscription_service
+        if service is None:
+            return self._err("订阅服务未初始化", 5001)
+        request = payload if isinstance(payload, dict) else {}
+        ids_raw = request.get("ids")
+        if ids_raw is not None and not isinstance(ids_raw, list):
+            return self._err("ids 必须为数组", 400)
+        ids = [str(item) for item in (ids_raw or []) if str(item).strip()] if ids_raw is not None else None
+        try:
+            result = service.run(
+                ids=ids,
+                force=bool(request.get("force", False)),
+                auto_transfer=self._optional_bool(request.get("auto_transfer")),
+            )
+            return self._ok(result)
+        except SubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_subscription_hits(
+        self,
+        sub_id: str,
+        status: Optional[str] = None,
+        page: Any = 1,
+        page_size: Any = 50,
+    ) -> Dict[str, Any]:
+        """分页查询订阅命中记录。"""
+        service = self._subscription_service
+        if service is None:
+            return self._err("订阅服务未初始化", 5001)
+        try:
+            page_i = int(page or 1)
+            size_i = int(page_size or 50)
+        except (TypeError, ValueError):
+            return self._err("分页参数非法", 400)
+        if page_i < 1 or size_i < 1:
+            return self._err("分页参数非法", 400)
+        try:
+            return self._ok(service.list_hits(
+                str(sub_id), status=str(status or ""), page=page_i, page_size=size_i
+            ))
+        except SubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_charts_catalog(self) -> Dict[str, Any]:
+        """获取豆瓣/TMDB 榜单目录与配置状态。"""
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        try:
+            return self._ok(service.catalog())
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_charts_preview(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """预览指定榜单（按年份区间、最低评分等过滤，不落库）。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        filters = payload.get("filters")
+        if filters is not None and not isinstance(filters, dict):
+            return self._err("filters 必须为对象", 400)
+        try:
+            limit = int(payload.get("limit") or 20)
+        except (TypeError, ValueError):
+            return self._err("limit 参数非法", 400)
+        try:
+            result = service.preview(
+                str(payload.get("source") or ""),
+                str(payload.get("chart_key") or ""),
+                media_type=str(payload.get("media_type") or "all"),
+                limit=limit,
+                filters=dict(filters or {}),
+            )
+            return self._ok(result)
+        except ChartSubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_list_chart_subscriptions(
+        self,
+        enabled: Any = None,
+        source: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """列出榜单订阅规则。"""
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        try:
+            return self._ok(service.list_subscriptions(
+                enabled=self._optional_bool(enabled),
+                source=str(source or ""),
+            ))
+        except ChartSubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_create_chart_subscription(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """创建榜单订阅规则。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        try:
+            chart = service.create(dict(payload))
+            return self._ok({"subscription": chart})
+        except ChartSubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_update_chart_subscription(self, chart_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """局部更新榜单订阅规则。"""
+        if not isinstance(payload, dict):
+            return self._err("请求体必须为 JSON 对象", 400)
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        try:
+            chart = service.update(str(chart_id), dict(payload))
+            return self._ok({"subscription": chart})
+        except ChartSubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_delete_chart_subscription(self, chart_id: str) -> Dict[str, Any]:
+        """删除榜单订阅规则。"""
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        try:
+            deleted = bool(service.delete(str(chart_id)))
+        except Exception as exc:
+            return self._domain_error(exc)
+        if not deleted:
+            return self._err("榜单订阅不存在", 4404)
+        return self._ok({"deleted": True})
+
+    def api_run_chart_subscription(self, chart_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """立即抓取单个榜单规则并写入同步日志。"""
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        request = payload if isinstance(payload, dict) else {}
+        try:
+            result = service.run_one(
+                str(chart_id),
+                force=bool(request.get("force", False)),
+                run_after_sync=self._optional_bool(request.get("run_after_sync")),
+            )
+            return self._ok(result)
+        except ChartSubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_sync_charts(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """批量同步启用榜单规则。"""
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        request = payload if isinstance(payload, dict) else {}
+        ids_raw = request.get("ids")
+        if ids_raw is not None and not isinstance(ids_raw, list):
+            return self._err("ids 必须为数组", 400)
+        ids = [str(item) for item in (ids_raw or []) if str(item).strip()] if ids_raw is not None else None
+        try:
+            result = service.sync(
+                ids=ids,
+                source=str(request.get("source") or ""),
+                force=bool(request.get("force", False)),
+                run_after_sync=self._optional_bool(request.get("run_after_sync")),
+            )
+            return self._ok({
+                "logs": result.get("logs") or [],
+                "summary": result.get("summary") or {},
+            })
+        except ChartSubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    def api_chart_logs(
+        self,
+        chart_id: Optional[str] = None,
+        source: Optional[str] = None,
+        status: Optional[str] = None,
+        page: Any = 1,
+        page_size: Any = 50,
+    ) -> Dict[str, Any]:
+        """分页查询榜单同步日志。"""
+        service = self._chart_service
+        if service is None:
+            return self._err("榜单服务未初始化", 5001)
+        try:
+            page_i = int(page or 1)
+            size_i = int(page_size or 50)
+        except (TypeError, ValueError):
+            return self._err("分页参数非法", 400)
+        if page_i < 1 or size_i < 1:
+            return self._err("分页参数非法", 400)
+        try:
+            return self._ok(service.logs(
+                chart_id=str(chart_id or ""),
+                source=str(source or ""),
+                status=str(status or ""),
+                page=page_i,
+                page_size=size_i,
+            ))
+        except ChartSubscriptionError as exc:
+            return self._domain_error(exc)
+        except Exception as exc:
+            return self._domain_error(exc)
+
+    # ------------------------------------------------------------------
     # 配置读取 / 保存 API（兼容前端显式调用）
     # ------------------------------------------------------------------
     def api_get_config(self) -> Dict[str, Any]:
@@ -2201,6 +3225,10 @@ class PanHub(_PluginBase):
         if isinstance(request.get("config"), dict) and len(request) <= 2:
             request = request["config"]
         merged = self._merge_incoming_config(request)
+        validation_error = self._validate_config_dict(merged)
+        if validation_error:
+            _LOGGER.warning("PanHub 配置校验失败，已拒绝保存: %s", validation_error)
+            return self._err(f"配置校验失败: {validation_error}", 400)
         self.init_plugin(merged)
         self._persist_config()
         message = "配置已保存并生效"
@@ -2477,6 +3505,206 @@ class PanHub(_PluginBase):
                 "auth": "bear",
                 "summary": "校验并应用 MediaWarp 配置",
             },
+            # ---- Phase 2: 搜索 ----
+            {
+                "path": "/search/options",
+                "endpoint": self.api_search_options,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取搜索源、网盘类型与结果上限选项",
+            },
+            {
+                "path": "/search/query",
+                "endpoint": self.api_search_query,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "执行跨源关键词搜索（年份仅后置过滤）",
+            },
+            {
+                "path": "/search/parse-link",
+                "endpoint": self.api_search_parse_link,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "解析分享链接提取网盘类型/分享码/提取码",
+            },
+            {
+                "path": "/search/cache/clear",
+                "endpoint": self.api_search_cache_clear,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "清空搜索结果缓存",
+            },
+            # ---- Phase 2: 转存 ----
+            {
+                "path": "/transfer/options",
+                "endpoint": self.api_transfer_options,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取可转存账号与默认目标目录配置",
+            },
+            {
+                "path": "/transfer/preview",
+                "endpoint": self.api_transfer_preview,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "预览分享链接内容（文件列表）",
+            },
+            {
+                "path": "/transfer/execute",
+                "endpoint": self.api_transfer_execute,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "执行转存并写入转存历史",
+            },
+            {
+                "path": "/transfer/history",
+                "endpoint": self.api_transfer_history,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "分页查询转存历史",
+            },
+            {
+                "path": "/transfer/history/{record_id}",
+                "endpoint": self.api_transfer_history_detail,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查询单条转存历史详情",
+            },
+            {
+                "path": "/transfer/history/{record_id}/retry",
+                "endpoint": self.api_transfer_history_retry,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "重试指定转存记录",
+            },
+            {
+                "path": "/transfer/history/{record_id}",
+                "endpoint": self.api_transfer_history_delete,
+                "methods": ["DELETE"],
+                "auth": "bear",
+                "summary": "删除转存历史记录（不删除网盘文件）",
+            },
+            # ---- Phase 2: 独立订阅 ----
+            {
+                "path": "/subscriptions",
+                "endpoint": self.api_list_subscriptions,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "分页列出独立订阅",
+            },
+            {
+                "path": "/subscriptions",
+                "endpoint": self.api_create_subscription,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "创建独立订阅",
+            },
+            {
+                "path": "/subscriptions/run",
+                "endpoint": self.api_run_subscriptions,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "批量执行订阅",
+            },
+            {
+                "path": "/subscriptions/{sub_id}",
+                "endpoint": self.api_get_subscription,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取订阅详情与最近命中",
+            },
+            {
+                "path": "/subscriptions/{sub_id}",
+                "endpoint": self.api_update_subscription,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "局部更新独立订阅",
+            },
+            {
+                "path": "/subscriptions/{sub_id}",
+                "endpoint": self.api_delete_subscription,
+                "methods": ["DELETE"],
+                "auth": "bear",
+                "summary": "删除独立订阅",
+            },
+            {
+                "path": "/subscriptions/{sub_id}/run",
+                "endpoint": self.api_run_subscription,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "立即执行单个订阅搜索与转存",
+            },
+            {
+                "path": "/subscriptions/{sub_id}/hits",
+                "endpoint": self.api_subscription_hits,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "分页查询订阅命中记录",
+            },
+            # ---- Phase 2: 榜单订阅 ----
+            {
+                "path": "/charts/catalog",
+                "endpoint": self.api_charts_catalog,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取豆瓣/TMDB 榜单目录",
+            },
+            {
+                "path": "/charts/preview",
+                "endpoint": self.api_charts_preview,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "预览榜单内容（按年份区间/最低评分过滤）",
+            },
+            {
+                "path": "/charts/subscriptions",
+                "endpoint": self.api_list_chart_subscriptions,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "列出榜单订阅规则",
+            },
+            {
+                "path": "/charts/subscriptions",
+                "endpoint": self.api_create_chart_subscription,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "创建榜单订阅规则",
+            },
+            {
+                "path": "/charts/subscriptions/{chart_id}",
+                "endpoint": self.api_update_chart_subscription,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "局部更新榜单订阅规则",
+            },
+            {
+                "path": "/charts/subscriptions/{chart_id}",
+                "endpoint": self.api_delete_chart_subscription,
+                "methods": ["DELETE"],
+                "auth": "bear",
+                "summary": "删除榜单订阅规则",
+            },
+            {
+                "path": "/charts/subscriptions/{chart_id}/run",
+                "endpoint": self.api_run_chart_subscription,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "立即抓取单个榜单规则",
+            },
+            {
+                "path": "/charts/sync",
+                "endpoint": self.api_sync_charts,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "批量同步启用榜单规则",
+            },
+            {
+                "path": "/charts/logs",
+                "endpoint": self.api_chart_logs,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "分页查询榜单同步日志",
+            },
         ]
 
     @staticmethod
@@ -2529,7 +3757,7 @@ class PanHub(_PluginBase):
                 if candidate:
                     checkin_cron = candidate
                     break
-        return [
+        services: List[Dict[str, Any]] = [
             {
                 "id": "PanHub_FullSync",
                 "name": "PanHub 全量 STRM 同步",
@@ -2552,6 +3780,27 @@ class PanHub(_PluginBase):
                 "kwargs": {},
             },
         ]
+        sub_cfg = _field(self._config, "subscriptions", None)
+        if bool(_field(sub_cfg, "enabled", True)):
+            sub_cron = str(_field(sub_cfg, "cron", "0 * * * *") or "0 * * * *")
+            services.append({
+                "id": "PanHub_SubscriptionRun",
+                "name": "PanHub 独立订阅自动追更",
+                "trigger": self._make_cron_trigger(sub_cron, "0 * * * *"),
+                "func": self.run_subscriptions_job,
+                "kwargs": {},
+            })
+        charts_cfg = _field(self._config, "charts", None)
+        if bool(_field(charts_cfg, "enabled", False)):
+            charts_cron = str(_field(charts_cfg, "cron", "0 8 * * *") or "0 8 * * *")
+            services.append({
+                "id": "PanHub_ChartSync",
+                "name": "PanHub 榜单订阅自动同步",
+                "trigger": self._make_cron_trigger(charts_cron, "0 8 * * *"),
+                "func": self.run_chart_sync_job,
+                "kwargs": {},
+            })
+        return services
 
     def run_full_sync_job(self) -> Dict[str, Any]:
         """定时任务入口：触发全量 STRM 同步。"""
@@ -2565,8 +3814,30 @@ class PanHub(_PluginBase):
         """定时任务入口：对全部启用账号执行每日自动签到。"""
         return self._run_checkin_accounts(None)
 
+    def run_subscriptions_job(self) -> Dict[str, Any]:
+        """定时任务入口：执行全部启用独立订阅的一轮搜索与转存。"""
+        service = getattr(self, "_subscription_service", None)
+        if service is None:
+            return {"error": "订阅服务未初始化"}
+        try:
+            return service.run_all(force=False)
+        except Exception as exc:
+            _LOGGER.warning("PanHub 订阅定时任务执行失败: %s", exc, exc_info=True)
+            return {"error": str(exc)}
+
+    def run_chart_sync_job(self) -> Dict[str, Any]:
+        """定时任务入口：同步全部启用榜单订阅规则。"""
+        service = getattr(self, "_chart_service", None)
+        if service is None:
+            return {"error": "榜单服务未初始化"}
+        try:
+            return service.sync(source="", force=False)
+        except Exception as exc:
+            _LOGGER.warning("PanHub 榜单定时任务执行失败: %s", exc, exc_info=True)
+            return {"error": str(exc)}
+
     def get_sidebar_nav(self) -> List[Dict[str, Any]]:
-        """返回 MoviePilot v3 侧边栏整页导航定义（含 Phase 2 预留说明）。"""
+        """返回 MoviePilot v3 侧边栏整页导航定义（Phase 2 三个启用入口）。"""
         if not self._enabled:
             return []
         return [
@@ -2574,21 +3845,25 @@ class PanHub(_PluginBase):
                 "nav_key": "main",
                 "title": "PanHub 网盘中枢",
                 "icon": "mdi-hub-outline",
-                "section": "tools",
-                "permission": "plugin",
+                "section": "system",
+                "permission": "manage",
                 "order": 30,
             },
             {
-                "nav_key": "phase2-search",
-                "title": "网盘搜索与转存（Phase 2 预留）",
+                "nav_key": "search",
+                "title": "网盘资源搜索",
                 "icon": "mdi-cloud-search-outline",
-                "section": "tools",
-                "permission": "plugin",
+                "section": "discovery",
+                "permission": "discovery",
                 "order": 31,
-                "disabled": True,
-                "reserved": True,
-                "phase": 2,
-                "description": "Phase 2 将在此入口提供跨网盘搜索、资源转存与批量整理能力。",
+            },
+            {
+                "nav_key": "subscribe",
+                "title": "网盘订阅",
+                "icon": "mdi-cloud-sync-outline",
+                "section": "subscribe",
+                "permission": "subscribe",
+                "order": 32,
             },
         ]
 

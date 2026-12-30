@@ -107,7 +107,7 @@ def test_plugin_instantiation_metadata_and_no_legacy_v2_attrs(monkeypatch, tmp_p
     monkeypatch.setenv("PANHUB_DATA_DIR", str(tmp_path / "data"))
     instance = PanHub()
     assert instance.plugin_name == "PanHub 网盘影视中枢"
-    assert instance.plugin_version == "0.1.0"
+    assert instance.plugin_version == "0.2.0"
     assert instance.plugin_author == "PanHub Contributors"
     assert instance.plugin_icon == "panhub.png"
     assert instance.get_state() is False
@@ -149,11 +149,14 @@ def test_plugin_init_services_extensions_and_stop(plugin):
     assert default_config["enabled"] is True
 
     sidebar = instance.get_sidebar_nav()
-    assert isinstance(sidebar, list) and sidebar
-    keys = [item["nav_key"] for item in sidebar]
-    assert "main" in keys
-    reserved = [item for item in sidebar if item.get("reserved")]
-    assert reserved and reserved[0]["disabled"] is True and reserved[0]["phase"] == 2
+    assert isinstance(sidebar, list) and len(sidebar) == 3
+    assert [item["nav_key"] for item in sidebar] == ["main", "search", "subscribe"]
+    assert [(item["section"], item["permission"]) for item in sidebar] == [
+        ("system", "manage"),
+        ("discovery", "discovery"),
+        ("subscribe", "subscribe"),
+    ]
+    assert not any(item.get("reserved") or item.get("disabled") for item in sidebar)
 
     meta = instance.get_dashboard_meta()
     assert {m["key"] for m in meta} == {"overview", "assets"}
@@ -167,6 +170,7 @@ def test_plugin_init_services_extensions_and_stop(plugin):
     services = instance.get_service()
     assert [s["id"] for s in services] == [
         "PanHub_FullSync", "PanHub_IncrementalSync", "PanHub_DailyCheckin",
+        "PanHub_SubscriptionRun",
     ]
     assert all(callable(s["func"]) for s in services)
     assert all(s["trigger"] for s in services)
@@ -209,7 +213,7 @@ def test_package_v3_json_and_dist_remote_entry(repo_root: Path):
     data = json.loads(package_path.read_text(encoding="utf-8"))
     assert set(data.keys()) == {"PanHub"}
     info = data["PanHub"]
-    assert info["version"] == PanHub.plugin_version == "0.1.0"
+    assert info["version"] == PanHub.plugin_version == "0.2.0"
     assert info["system_version"] == ">=3.1.0"
     assert info["release"] is False
     assert info["name"]
@@ -329,7 +333,7 @@ def test_api_accounts_masking_config_and_overview(plugin):
     overview = instance.api_overview()
     assert overview["code"] == 0
     data = overview["data"]
-    assert data["version"] == "0.1.0"
+    assert data["version"] == "0.2.0"
     assert data["accounts_total"] == 1
     assert data["accounts_valid"] == 1
     assert "assets" in data and "gateway" in data and "mediawarp" in data

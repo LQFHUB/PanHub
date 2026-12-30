@@ -1,0 +1,941 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""PanHub Phase 2 独立订阅服务。
+
+核心能力：
+- 订阅 CRUD（``status``：active / paused / completed，与 ``enabled`` 双向联动）；
+- 定时追更：搜索关键词只取订阅标题或显式 ``keywords``，**绝不拼接年份**，
+  ``year`` / ``season`` 仅通过 ``SearchRequest`` 做后置匹配过滤；
+- 画质评估与洗版：按 ``quality_rules`` 与 ``best_quality_score`` / ``best_episode_count``
+  判断是否值得升级转存；同链接（``dedupe_key``）自动去重；
+- 命中入库、自动转存、统计更新与汇总通知。
+"""
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import logging
+import time
+from typing import Any, Callable, Optional
+
+from ..search.aggregator import CLOUD_TYPE_VALUES
+from ..search.matching import infer_media_type, parse_quality_info, parse_size_bytes, title_matches
+from ..search.types import SearchRequest
+
+logger = logging.getLogger(__name__)
+
+VALID_MEDIA_TYPES = {"movie", "tv", "mixed"}
+VALID_STATUSES = {"active", "paused", "completed"}
+VALID_SOURCES = {"pansou", "tg_channel"}
+_QUALITY_RANK = {"": 0, "480p": 1, "720p": 2, "1080p": 3, "2160p": 4}
+_QUALITY_ALIASES = {
+    "": "",
+    "4k": "2160p",
+    "uhd": "2160p",
+    "2160": "2160p",
+    "2160p": "2160p",
+    "1080": "1080p",
+    "1080p": "1080p",
+    "fhd": "1080p",
+    "720": "720p",
+    "720p": "720p",
+    "480": "480p",
+    "480p": "480p",
+}
+_SUBSCRIPTION_CONFIG_DEFAULTS = {
+    "enabled": True,
+    "cron": "0 * * * *",
+    "max_per_run": 20,
+    "auto_transfer": True,
+    "cloud_types": ["115"],
+    "sources": ["pansou", "tg_channel"],
+    "min_size_mb": 0,
+    "max_size_mb": 0,
+    "keep_days": 90,
+    "notify": True,
+}
+
+
+class SubscriptionError(RuntimeError):
+    """订阅业务错误，携带契约错误码（4301..4304 / 4404）。"""
+
+    def __init__(self, message: str, code: int = 4301) -> None:
+        super().__init__(str(message))
+        self.message = str(message)
+        self.code = int(code)
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def _section(config: Any, name: str) -> dict[str, Any]:
+    if config is None:
+        return {}
+    if isinstance(config, dict):
+        sec = config.get(name)
+    else:
+        sec = getattr(config, name, None)
+    if sec is None:
+        return {}
+    if isinstance(sec, dict):
+        return dict(sec)
+    dump = getattr(sec, "model_dump", None)
+    if callable(dump):
+        try:
+            return dict(dump())
+        except Exception:
+            pass
+    if hasattr(sec, "__dict__"):
+        return {k: v for k, v in vars(sec).items() if not k.startswith("_")}
+    return {}
+
+
+def _cfg(config: Any, section: str, key: str, default: Any = None) -> Any:
+    value = _section(config, section).get(key, default)
+    return default if value is None else value
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        if value is None or value == "":
+            return default
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_optional_int(value: Any) -> Optional[int]:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise SubscriptionError(f"无效的整数参数: {value}", 4301) from exc
+
+
+def _normalize_str_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.replace("，", ",")
+        parts = [p.strip() for p in text.replace("\n", ",").split(",")]
+        return [p for p in parts if p]
+    if isinstance(value, (list, tuple, set)):
+        out: list[str] = []
+        for item in value:
+            text = str(item or "").strip()
+            if text and text not in out:
+                out.append(text)
+        return out
+    raise SubscriptionError("关键词参数必须是字符串列表", 4301)
+
+
+def normalize_quality_rules(value: Any) -> dict[str, Any]:
+    """规范化画质/洗版规则，兼容 dict / JSON 字符串。"""
+    if value in (None, ""):
+        raw: dict[str, Any] = {}
+    elif isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except Exception as exc:
+            raise SubscriptionError("quality_rules 不是合法 JSON", 4301) from exc
+        raw = parsed if isinstance(parsed, dict) else {}
+    elif isinstance(value, dict):
+        raw = dict(value)
+    else:
+        raise SubscriptionError("quality_rules 必须是对象", 4301)
+    min_raw = str(raw.get("min_quality") or "").strip().lower()
+    if min_raw not in _QUALITY_ALIASES:
+        raise SubscriptionError(f"无效的最低画质: {min_raw}", 4301)
+    return {
+        "prefer_4k": bool(raw.get("prefer_4k", False)),
+        "prefer_remux": bool(raw.get("prefer_remux", False)),
+        "min_quality": _QUALITY_ALIASES[min_raw],
+        "upgrade_enabled": bool(raw.get("upgrade_enabled", True)),
+    }
+
+
+def subscription_dedupe_key(
+    media_type: str,
+    tmdb_id: Any,
+    douban_id: Any,
+    title: str,
+    year: Any,
+    season: Any = None,
+) -> str:
+    """订阅稳定去重键：sha1(media_type|tmdb_id|douban_id|title.lower()|year|season)。"""
+    raw = "|".join([
+        str(media_type or "").strip().lower(),
+        "" if tmdb_id in (None, "") else str(tmdb_id),
+        "" if douban_id in (None, "") else str(douban_id),
+        str(title or "").strip().lower(),
+        "" if year in (None, "") else str(year),
+        "" if season in (None, "") else str(season),
+    ])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _validate_target_path(value: Any) -> str:
+    raw = str(value or "")
+    if not raw:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise SubscriptionError(f"目标路径非法（不允许控制字符）: {raw!r}", 4301)
+    path = raw.strip()
+    if not path:
+        return ""
+    if not path.startswith("/") or ".." in path or "\\" in path:
+        raise SubscriptionError(f"目标路径非法（必须以 / 开头且不含路径穿越）: {path}", 4301)
+    return path
+
+
+def _resolution_rank(resolution: str) -> int:
+    key = str(resolution or "").strip().lower()
+    if key in _QUALITY_ALIASES:
+        return _QUALITY_RANK.get(_QUALITY_ALIASES[key], 0)
+    return _QUALITY_RANK.get(key, 0)
+
+
+class SubscriptionService:
+    """独立订阅 CRUD、执行与洗版升级服务。"""
+
+    def __init__(
+        self,
+        config: Any,
+        store: Any,
+        search_service: Any,
+        transfer_service: Any,
+        *,
+        notification: Optional[Callable[[str, str, str], None]] = None,
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.search_service = search_service
+        self.transfer_service = transfer_service
+        self.notification = notification
+        try:
+            self.store.ensure_initialized()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # 配置 / 通知
+    # ------------------------------------------------------------------
+    @property
+    def sub_config(self) -> dict[str, Any]:
+        merged = dict(_SUBSCRIPTION_CONFIG_DEFAULTS)
+        merged.update(_section(self.config, "subscriptions"))
+        return merged
+
+    def _notify(self, title: str, text: str) -> None:
+        if self.notification is None:
+            return
+        if not bool(_cfg(self.config, "notify", "enabled", True)):
+            return
+        if not bool(self.sub_config.get("notify", True)):
+            return
+        mtype = str(_cfg(self.config, "notify", "mtype", "Plugin") or "Plugin")
+        try:
+            fn = self.notification
+            try:
+                params = list(inspect.signature(fn).parameters.values())
+                first_name = params[0].name if params else ""
+            except (TypeError, ValueError):
+                first_name = ""
+            if first_name in {"mtype", "type", "msg_type"}:
+                fn(mtype, title, text)  # type: ignore[misc]
+            else:
+                fn(title, text, mtype)  # type: ignore[misc]
+        except Exception:
+            logger.warning("PanHub 订阅通知发送失败", exc_info=True)
+
+    # ------------------------------------------------------------------
+    # 字段规范化与校验
+    # ------------------------------------------------------------------
+    def _normalize_payload(
+        self,
+        raw: dict[str, Any],
+        *,
+        existing: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        cfg = self.sub_config
+        data = dict(raw or {})
+        title = str(data.get("title") or "").strip()
+        if not title:
+            raise SubscriptionError("订阅标题不能为空", 4301)
+        media_type = str(data.get("media_type") or "movie").strip().lower()
+        if media_type not in VALID_MEDIA_TYPES:
+            raise SubscriptionError(f"不支持的媒体类型: {media_type}", 4301)
+
+        year = _parse_optional_int(data.get("year"))
+        season = _parse_optional_int(data.get("season"))
+        tmdb_id = _parse_optional_int(data.get("tmdb_id"))
+        douban_id = data.get("douban_id")
+        douban_id = str(douban_id).strip() if douban_id not in (None, "") else None
+
+        keywords = _normalize_str_list(data.get("keywords"))
+        exclude_keywords = _normalize_str_list(data.get("exclude_keywords"))
+
+        raw_sources = data.get("sources")
+        if raw_sources is None:
+            raw_sources = list(cfg.get("sources") or ["pansou", "tg_channel"])
+        sources = _normalize_str_list(raw_sources)
+        invalid_sources = [s for s in sources if s not in VALID_SOURCES]
+        if invalid_sources:
+            raise SubscriptionError(f"不支持的搜索源: {', '.join(invalid_sources)}", 4301)
+
+        raw_cloud = data.get("cloud_types")
+        if raw_cloud is None:
+            raw_cloud = list(cfg.get("cloud_types") or ["115"])
+        cloud_types = [c.lower() for c in _normalize_str_list(raw_cloud)]
+        invalid_cloud = [c for c in cloud_types if c not in CLOUD_TYPE_VALUES]
+        if invalid_cloud:
+            raise SubscriptionError(f"不支持的网盘类型: {', '.join(invalid_cloud)}", 4301)
+
+        target_path = _validate_target_path(data.get("target_path"))
+        raw_status = data.get("status")
+        if raw_status in (None, ""):
+            if existing is None and "enabled" in data and data.get("enabled") is not None:
+                status = "active" if bool(data.get("enabled")) else "paused"
+            else:
+                status = "active"
+        else:
+            status = str(raw_status).strip().lower()
+        if status not in VALID_STATUSES:
+            raise SubscriptionError(f"无效的订阅状态: {status}", 4301)
+        enabled = status == "active"
+
+        quality_rules = normalize_quality_rules(data.get("quality_rules"))
+
+        min_size_mb = _safe_int(data.get("min_size_mb"), _safe_int(cfg.get("min_size_mb"), 0))
+        max_size_mb = _safe_int(data.get("max_size_mb"), _safe_int(cfg.get("max_size_mb"), 0))
+        if min_size_mb < 0 or max_size_mb < 0:
+            raise SubscriptionError("体积过滤不能为负数", 4301)
+        if max_size_mb > 0 and min_size_mb > max_size_mb:
+            raise SubscriptionError("min_size_mb 不能大于 max_size_mb", 4301)
+
+        provider = str(data.get("provider") or "p115").strip().lower() or "p115"
+        auto_transfer_raw = data.get("auto_transfer")
+        auto_transfer = bool(cfg.get("auto_transfer", True)) if auto_transfer_raw is None else bool(auto_transfer_raw)
+
+        record = {
+            "dedupe_key": subscription_dedupe_key(
+                media_type, tmdb_id, douban_id, title, year, season
+            ),
+            "title": title,
+            "original_title": str(data.get("original_title") or "").strip(),
+            "media_type": media_type,
+            "year": year,
+            "season": season,
+            "tmdb_id": tmdb_id,
+            "douban_id": douban_id,
+            "provider": provider,
+            "status": status,
+            "poster": str(data.get("poster") or "").strip(),
+            "keywords": keywords,
+            "exclude_keywords": exclude_keywords,
+            "sources": sources,
+            "cloud_types": cloud_types,
+            "quality_rules": quality_rules,
+            "account_id": str(data.get("account_id") or "").strip(),
+            "target_path": target_path,
+            "auto_transfer": auto_transfer,
+            "cron": str(data.get("cron") or ""),
+            "min_size_mb": min_size_mb,
+            "max_size_mb": max_size_mb,
+            "enabled": enabled,
+        }
+        if existing is None:
+            record["best_quality_score"] = 0
+            record["best_episode_count"] = 0
+        return record
+
+    def _iter_all_subscriptions(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            batch, total = self.store.list_subscriptions(page=page, page_size=200)
+            items.extend(batch)
+            if page * 200 >= int(total or 0) or not batch:
+                break
+            page += 1
+        return items
+
+    def _ensure_unique_dedupe(self, dedupe_key: str, *, exclude_id: Optional[str] = None) -> None:
+        for item in self._iter_all_subscriptions():
+            if item.get("dedupe_key") != dedupe_key:
+                continue
+            if exclude_id and item.get("id") == exclude_id:
+                continue
+            raise SubscriptionError("订阅已存在（重复订阅）", 4302)
+
+    # ------------------------------------------------------------------
+    # CRUD
+    # ------------------------------------------------------------------
+    def list(
+        self,
+        *,
+        enabled: Optional[bool] = None,
+        keyword: str = "",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        page_i = max(1, _safe_int(page, 1))
+        size_i = max(1, min(500, _safe_int(page_size, 50)))
+        items, total = self.store.list_subscriptions(
+            enabled=enabled,
+            keyword=str(keyword or "").strip() or None,
+            page=page_i,
+            page_size=size_i,
+        )
+        return {"items": items, "total": total, "page": page_i, "page_size": size_i}
+
+    def get(self, sub_id: str) -> Optional[dict[str, Any]]:
+        return self.store.get_subscription(str(sub_id))
+
+    def create(self, payload: dict[str, Any]) -> dict[str, Any]:
+        record = self._normalize_payload(payload, existing=None)
+        self._ensure_unique_dedupe(record["dedupe_key"])
+        return self.store.upsert_subscription(record)
+
+    def update(self, sub_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        existing = self.store.get_subscription(str(sub_id))
+        if existing is None:
+            raise SubscriptionError("订阅不存在", 4404)
+        patch = dict(payload or {})
+        merged = {
+            "title": existing.get("title"),
+            "original_title": existing.get("original_title"),
+            "media_type": existing.get("media_type"),
+            "year": existing.get("year"),
+            "season": existing.get("season"),
+            "tmdb_id": existing.get("tmdb_id"),
+            "douban_id": existing.get("douban_id"),
+            "provider": existing.get("provider"),
+            "status": existing.get("status"),
+            "poster": existing.get("poster"),
+            "keywords": existing.get("keywords"),
+            "exclude_keywords": existing.get("exclude_keywords"),
+            "sources": existing.get("sources"),
+            "cloud_types": existing.get("cloud_types"),
+            "quality_rules": existing.get("quality_rules"),
+            "account_id": existing.get("account_id"),
+            "target_path": existing.get("target_path"),
+            "auto_transfer": existing.get("auto_transfer"),
+            "cron": existing.get("cron"),
+            "min_size_mb": existing.get("min_size_mb"),
+            "max_size_mb": existing.get("max_size_mb"),
+            "enabled": existing.get("enabled"),
+        }
+        # status / enabled 联动
+        if "status" in patch and patch.get("status") not in (None, ""):
+            merged["status"] = str(patch.get("status")).strip().lower()
+        elif "enabled" in patch and patch.get("enabled") is not None:
+            merged["enabled"] = bool(patch.get("enabled"))
+            merged["status"] = "active" if merged["enabled"] else "paused"
+        else:
+            # 保持既有状态与其 enabled 一致
+            if str(existing.get("status") or "") in {"paused", "completed"}:
+                merged["status"] = str(existing.get("status"))
+            elif existing.get("enabled"):
+                merged["status"] = "active"
+            else:
+                merged["status"] = "paused"
+
+        for key, value in patch.items():
+            if key in {"status", "enabled"}:
+                continue
+            if key == "quality_rules" and isinstance(value, dict):
+                base_rules = dict(existing.get("quality_rules") or {})
+                base_rules.update(value)
+                merged["quality_rules"] = base_rules
+            elif key in merged:
+                merged[key] = value
+        record = self._normalize_payload(merged, existing=existing)
+        self._ensure_unique_dedupe(record["dedupe_key"], exclude_id=str(sub_id))
+        record["id"] = str(sub_id)
+        return self.store.upsert_subscription(record)
+
+    def delete(self, sub_id: str) -> bool:
+        return bool(self.store.delete_subscription(str(sub_id)))
+
+    def list_hits(
+        self,
+        sub_id: str,
+        *,
+        status: str = "",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        if self.store.get_subscription(str(sub_id)) is None:
+            raise SubscriptionError("订阅不存在", 4404)
+        page_i = max(1, _safe_int(page, 1))
+        size_i = max(1, min(500, _safe_int(page_size, 50)))
+        items, total = self.store.list_subscription_hits(
+            str(sub_id),
+            status=str(status or "").strip() or None,
+            page=page_i,
+            page_size=size_i,
+        )
+        return {"items": items, "total": total, "page": page_i, "page_size": size_i}
+
+    # ------------------------------------------------------------------
+    # 执行
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _item_to_dict(item: Any) -> dict[str, Any]:
+        if isinstance(item, dict):
+            return dict(item)
+        to_dict = getattr(item, "to_dict", None)
+        if callable(to_dict):
+            try:
+                return dict(to_dict())
+            except Exception:
+                pass
+        fields = (
+            "id", "title", "resource_type", "cloud_type", "url", "share_url",
+            "password", "share_code", "source", "source_channel", "source_url",
+            "message_url", "channel", "published_at", "size_bytes", "size_text",
+            "media_type", "year", "season", "tags", "description", "provider",
+            "account_id",
+        )
+        out: dict[str, Any] = {}
+        for name in fields:
+            if hasattr(item, name):
+                out[name] = getattr(item, name)
+        return out
+
+    @staticmethod
+    def _url_without_password(url: str) -> str:
+        raw = str(url or "").strip()
+        if not raw:
+            return ""
+        return raw.split("?", 1)[0].rstrip("/")
+
+    def _build_hit(self, sub: dict[str, Any], candidate: dict[str, Any], *,
+                   keyword: str, status: str = "new") -> tuple[dict[str, Any], str]:
+        sub_id = str(sub["id"])
+        resource_type = str(candidate.get("resource_type") or candidate.get("cloud_type") or "115").lower()
+        share_url = str(candidate.get("share_url") or candidate.get("url") or "")
+        share_code = str(candidate.get("share_code") or "")
+        password = str(candidate.get("password") or "")
+        code_or_url = share_code or self._url_without_password(share_url)
+        dedupe_key = hashlib.sha1(
+            f"{sub_id}|{resource_type}|{code_or_url}".encode("utf-8")
+        ).hexdigest()
+        now = _now()
+        record = {
+            "subscription_id": sub_id,
+            "resource_type": resource_type,
+            "share_url": share_url,
+            "password": password,
+            "share_code": share_code or None,
+            "title": candidate.get("title"),
+            "source": candidate.get("source") or "",
+            "source_channel": candidate.get("source_channel") or candidate.get("channel") or "",
+            "source_url": candidate.get("source_url") or candidate.get("message_url") or "",
+            "published_at": candidate.get("published_at") or "",
+            "size_bytes": _safe_int(candidate.get("size_bytes"), 0),
+            "size_text": candidate.get("size_text") or "",
+            "status": status,
+            "transfer_id": None,
+            "matched_keyword": keyword,
+            "dedupe_key": dedupe_key,
+            "first_seen_at": now,
+            "last_seen_at": now,
+            "created_at": now,
+            "updated_at": now,
+        }
+        return record, dedupe_key
+
+    def _run_one(
+        self,
+        sub: dict[str, Any],
+        *,
+        force: bool = False,
+        auto_transfer: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        sub_id = str(sub["id"])
+        errors: list[str] = []
+        sub_title = str(sub.get("title") or "").strip()
+        original_title = str(sub.get("original_title") or "").strip()
+        sub_keywords = list(sub.get("keywords") or [])
+        exclude_keywords = [str(k).lower() for k in (sub.get("exclude_keywords") or []) if str(k).strip()]
+        sub_media = str(sub.get("media_type") or "movie").strip().lower()
+        sub_year = sub.get("year")
+        sub_season = sub.get("season")
+        sub_provider = str(sub.get("provider") or "p115").strip().lower() or "p115"
+        rules = normalize_quality_rules(sub.get("quality_rules") or {})
+        upgrade_enabled = bool(rules.get("upgrade_enabled", True))
+        min_quality_rank = _QUALITY_RANK.get(_QUALITY_ALIASES.get(rules.get("min_quality", ""), ""), 0)
+        min_size_mb = _safe_int(sub.get("min_size_mb"), 0)
+        max_size_mb = _safe_int(sub.get("max_size_mb"), 0)
+
+        # 搜索关键词：仅使用 title 或显式 keywords，绝不拼接年份
+        keywords = sub_keywords or [sub_title]
+        match_titles = [t for t in [sub_title, original_title, *sub_keywords] if t]
+
+        searched = 0
+        matched = 0
+        transferred = 0
+        new_hits_count = 0
+        skipped_duplicate = 0
+        skipped_lower_quality = 0
+        hits: list[dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
+
+        for keyword in keywords:
+            kw = str(keyword or "").strip()
+            if not kw:
+                continue
+            request = SearchRequest(
+                keyword=kw,
+                cloud_types=list(sub.get("cloud_types") or []),
+                sources=list(sub.get("sources") or []),
+                media_type=sub_media if sub_media in {"movie", "tv", "mixed"} else None,
+                year=int(sub_year) if sub_year not in (None, "") else None,
+                season=int(sub_season) if sub_season not in (None, "") else None,
+                refresh=bool(force),
+                limit=int(_cfg(self.config, "search", "max_results", 100) or 100),
+                page=1,
+                page_size=100,
+                provider=sub_provider or "",
+            )
+            try:
+                response = self.search_service.search(request)
+            except Exception as exc:
+                errors.append(f"搜索失败({kw}): {exc}")
+                continue
+            if isinstance(response, dict):
+                raw_items = response.get("items") or []
+            elif isinstance(response, (list, tuple)):
+                raw_items = list(response)
+            else:
+                raw_items = []
+            for item in raw_items:
+                item_dict = self._item_to_dict(item)
+                item_dict["_matched_keyword"] = kw
+                candidates.append(item_dict)
+            searched += len(raw_items)
+
+        # 预过滤 + 画质评分
+        scored: list[dict[str, Any]] = []
+        for item in candidates:
+            title = str(item.get("title") or "")
+            if not title:
+                continue
+            tags = list(item.get("tags") or [])
+            description = str(item.get("description") or "")
+            item_media = str(item.get("media_type") or "").strip().lower()
+            if not item_media:
+                item_media = infer_media_type(title, tags)
+            if sub_media in {"movie", "tv"} and item_media in {"movie", "tv"} and item_media != sub_media:
+                continue
+            if not title_matches(
+                match_titles, title, year=sub_year, season=sub_season
+            ):
+                continue
+            haystack = " ".join([title, description, *[str(t) for t in tags]]).lower()
+            if exclude_keywords and any(ex in haystack for ex in exclude_keywords):
+                continue
+            size_bytes = _safe_int(item.get("size_bytes"), 0)
+            if size_bytes <= 0 and item.get("size_text"):
+                size_bytes = parse_size_bytes(item.get("size_text"))
+            size_mb = (size_bytes / (1024 * 1024)) if size_bytes > 0 else 0.0
+            if size_mb > 0 and min_size_mb > 0 and size_mb < min_size_mb:
+                continue
+            if size_mb > 0 and max_size_mb > 0 and size_mb > max_size_mb:
+                continue
+            info = parse_quality_info(title, tags)
+            resolution = str(info.get("resolution") or "")
+            medium = str(info.get("medium") or "")
+            quality_score = int(info.get("quality_score") or 0)
+            episode_count = int(info.get("episode_count") or 0)
+            if min_quality_rank > 0 and _resolution_rank(resolution) < min_quality_rank:
+                continue
+            if rules.get("prefer_4k") and resolution == "2160p":
+                quality_score += 40
+            if rules.get("prefer_remux") and medium == "remux":
+                quality_score += 40
+            item["_quality_score"] = quality_score
+            item["_episode_count"] = episode_count
+            item["_resolution"] = resolution
+            item["_size_bytes"] = size_bytes
+            item["_media_type"] = item_media or sub_media
+            scored.append(item)
+
+        # 质量高 / 集数多的候选优先处理
+        scored.sort(
+            key=lambda x: (int(x.get("_quality_score") or 0), int(x.get("_episode_count") or 0)),
+            reverse=True,
+        )
+
+        best_quality = _safe_int(sub.get("best_quality_score"), 0)
+        best_episodes = _safe_int(sub.get("best_episode_count"), 0)
+        transferred_total = _safe_int(sub.get("transferred_count"), 0)
+        hit_count_total = _safe_int(sub.get("hit_count"), 0)
+        run_count = _safe_int(sub.get("run_count"), 0) + 1
+
+        is_tv = sub_media == "tv"
+        eff_auto_transfer = (
+            bool(auto_transfer)
+            if auto_transfer is not None
+            else bool(sub.get("auto_transfer", True))
+        )
+
+        for candidate in scored:
+            matched += 1
+            keyword = str(candidate.get("_matched_keyword") or "")
+            quality_score = int(candidate.get("_quality_score") or 0)
+            episode_count = int(candidate.get("_episode_count") or 0)
+
+            # 1) 同链接去重：先插入 hit；已存在返回 None
+            hit_record, _dedupe = self._build_hit(
+                sub, candidate, keyword=keyword, status="new"
+            )
+            inserted = self.store.insert_subscription_hit(hit_record)
+            if inserted is None:
+                skipped_duplicate += 1
+                continue
+
+            existing_transferred = (
+                transferred_total > 0 or best_quality > 0 or best_episodes > 0
+            )
+            is_better = quality_score > best_quality or (
+                (is_tv or candidate.get("_media_type") == "tv") and episode_count > best_episodes
+            )
+            if existing_transferred and not (upgrade_enabled and is_better):
+                self.store.update_subscription_hit(inserted["id"], status="skipped_lower_quality")
+                inserted["status"] = "skipped_lower_quality"
+                hits.append(inserted)
+                new_hits_count += 1
+                skipped_lower_quality += 1
+                continue
+
+            new_hits_count += 1
+            hits.append(inserted)
+            if not eff_auto_transfer:
+                continue
+
+            share_url = str(candidate.get("share_url") or candidate.get("url") or "")
+            if not share_url:
+                self.store.update_subscription_hit(inserted["id"], status="failed")
+                inserted["status"] = "failed"
+                errors.append("命中缺少可转存链接")
+                continue
+            transfer_payload = {
+                "url": share_url,
+                "password": candidate.get("password") or "",
+                "title": candidate.get("title") or sub_title,
+                "resource_type": candidate.get("resource_type") or candidate.get("cloud_type") or "115",
+                "provider": candidate.get("provider") or sub_provider,
+                "account_id": sub.get("account_id") or None,
+                "target_path": sub.get("target_path") or None,
+                "media_type": candidate.get("_media_type") or sub_media,
+                "year": candidate.get("year") if candidate.get("year") is not None else sub_year,
+                "season": candidate.get("season") if candidate.get("season") is not None else sub_season,
+                "size_bytes": int(candidate.get("_size_bytes") or 0),
+                "source": "subscription",
+                "source_channel": candidate.get("source_channel") or candidate.get("channel") or "",
+                "source_url": candidate.get("source_url") or candidate.get("message_url") or "",
+                "subscription_id": sub_id,
+                "hit_id": inserted["id"],
+            }
+            try:
+                outcome = self.transfer_service.execute(transfer_payload)
+            except Exception as exc:
+                message = str(getattr(exc, "message", "") or exc)
+                errors.append(f"转存失败: {message}")
+                self.store.update_subscription_hit(inserted["id"], status="failed")
+                inserted["status"] = "failed"
+                continue
+            record = outcome.get("record") or {}
+            duplicate = bool(outcome.get("duplicate")) or bool(outcome.get("skipped"))
+            rec_status = str(record.get("status") or "")
+            if duplicate or rec_status == "skipped":
+                self.store.update_subscription_hit(
+                    inserted["id"], status="skipped_duplicate", transfer_id=record.get("id")
+                )
+                inserted["status"] = "skipped_duplicate"
+                inserted["transfer_id"] = record.get("id")
+                skipped_duplicate += 1
+                continue
+            if rec_status == "success":
+                transferred += 1
+                transferred_total += 1
+                best_quality = max(best_quality, quality_score)
+                best_episodes = max(best_episodes, episode_count)
+                self.store.update_subscription_hit(
+                    inserted["id"], status="transferred", transfer_id=record.get("id")
+                )
+                inserted["status"] = "transferred"
+                inserted["transfer_id"] = record.get("id")
+            else:
+                message = str(record.get("error_message") or "转存写入失败")
+                errors.append(f"转存失败: {message}")
+                self.store.update_subscription_hit(
+                    inserted["id"], status="failed", transfer_id=record.get("id")
+                )
+                inserted["status"] = "failed"
+
+        if errors:
+            last_status = "partial" if (transferred > 0 or new_hits_count > 0) else "failed"
+        else:
+            last_status = "success"
+        finished = _now()
+        self.store.update_subscription_stats(
+            sub_id,
+            run_count=run_count,
+            hit_count=hit_count_total + new_hits_count,
+            transferred_count=transferred_total,
+            best_quality_score=best_quality,
+            best_episode_count=best_episodes,
+            last_run_at=finished,
+            last_run_status=last_status,
+            last_error="; ".join(errors)[:500] if errors else None,
+        )
+        updated_sub = self.store.get_subscription(sub_id) or sub
+        return {
+            "sub_id": sub_id,
+            "searched": searched,
+            "matched": matched,
+            "transferred": transferred,
+            "hits": hits,
+            "errors": errors,
+            "status": last_status,
+            "skipped_duplicate": skipped_duplicate,
+            "skipped_lower_quality": skipped_lower_quality,
+            "subscription": updated_sub,
+        }
+
+    def _notify_run_summary(self, run: dict[str, Any]) -> None:
+        if not (run.get("matched") or run.get("transferred") or run.get("errors")):
+            return
+        sub = run.get("subscription") or {}
+        title = str(sub.get("title") or run.get("sub_id") or "")
+        self._notify(
+            "PanHub 订阅更新",
+            f"{title}: 搜索 {run.get('searched', 0)} 条，匹配 {run.get('matched', 0)} 条，"
+            f"新增命中 {len(run.get('hits') or [])} 条，转存 {run.get('transferred', 0)} 条"
+            + (f"，错误 {len(run.get('errors') or [])} 条" if run.get("errors") else ""),
+        )
+
+    def _notify_aggregate(self, aggregate: dict[str, Any]) -> None:
+        if not (
+            aggregate.get("total_matched")
+            or aggregate.get("total_transferred")
+            or aggregate.get("errors")
+        ):
+            return
+        self._notify(
+            "PanHub 订阅批量执行完成",
+            f"执行 {len(aggregate.get('runs') or [])} 个订阅，搜索 {aggregate.get('total_searched', 0)} 条，"
+            f"匹配 {aggregate.get('total_matched', 0)} 条，转存 {aggregate.get('total_transferred', 0)} 条"
+            + (f"，错误 {len(aggregate.get('errors') or [])} 条" if aggregate.get("errors") else ""),
+        )
+
+    def run(
+        self,
+        sub_id: Optional[str] = None,
+        *,
+        ids: Optional[list[str]] = None,
+        force: bool = False,
+        auto_transfer: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        if sub_id:
+            sub = self.store.get_subscription(str(sub_id))
+            if sub is None:
+                raise SubscriptionError("订阅不存在", 4404)
+            if not force and not sub.get("enabled"):
+                result = {
+                    "sub_id": str(sub_id),
+                    "searched": 0,
+                    "matched": 0,
+                    "transferred": 0,
+                    "hits": [],
+                    "errors": ["订阅未启用（paused/completed），如需强制执行请传 force=true"],
+                    "status": "skipped",
+                    "skipped_duplicate": 0,
+                    "skipped_lower_quality": 0,
+                    "subscription": sub,
+                }
+                return result
+            result = self._run_one(sub, force=force, auto_transfer=auto_transfer)
+            self._notify_run_summary(result)
+            return result
+
+        # 指定 ids 或全部启用订阅
+        target_id_list: list[str] = []
+        pre_errors: list[str] = []
+        if ids is not None:
+            for item in ids:
+                sid = str(item or "").strip()
+                if sid and sid not in target_id_list:
+                    target_id_list.append(sid)
+        else:
+            max_per_run = max(1, _safe_int(self.sub_config.get("max_per_run"), 20))
+            page_size = min(500, max_per_run)
+            subs, _total = self.store.list_subscriptions(
+                enabled=True, page=1, page_size=page_size
+            )
+            target_id_list = [str(s["id"]) for s in subs][:max_per_run]
+
+        runs: list[dict[str, Any]] = []
+        for sid in target_id_list:
+            sub = self.store.get_subscription(sid)
+            if sub is None:
+                pre_errors.append(f"订阅不存在: {sid}")
+                continue
+            if not force and not sub.get("enabled"):
+                runs.append({
+                    "sub_id": sid,
+                    "searched": 0,
+                    "matched": 0,
+                    "transferred": 0,
+                    "hits": [],
+                    "errors": ["订阅未启用"],
+                    "status": "skipped",
+                })
+                continue
+            try:
+                run_result = self._run_one(sub, force=force, auto_transfer=auto_transfer)
+            except Exception as exc:
+                pre_errors.append(f"{sid}: {exc}")
+                try:
+                    self.store.update_subscription_stats(
+                        sid, last_run_at=_now(), last_run_status="failed",
+                        last_error=str(exc)[:500],
+                    )
+                except Exception:
+                    pass
+                runs.append({
+                    "sub_id": sid, "searched": 0, "matched": 0, "transferred": 0,
+                    "hits": [], "errors": [str(exc)], "status": "failed",
+                })
+                continue
+            runs.append(run_result)
+
+        all_errors = [*pre_errors]
+        for run_result in runs:
+            all_errors.extend(run_result.get("errors") or [])
+        aggregate = {
+            "runs": runs,
+            "total_searched": sum(int(r.get("searched") or 0) for r in runs),
+            "total_matched": sum(int(r.get("matched") or 0) for r in runs),
+            "total_transferred": sum(int(r.get("transferred") or 0) for r in runs),
+            "errors": all_errors,
+        }
+        self._notify_aggregate(aggregate)
+        return aggregate
+
+    def run_all(self, *, force: bool = False) -> dict[str, Any]:
+        return self.run(ids=None, force=force)
+
+
+__all__ = [
+    "SubscriptionError",
+    "SubscriptionService",
+    "normalize_quality_rules",
+    "subscription_dedupe_key",
+]

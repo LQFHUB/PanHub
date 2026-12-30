@@ -1,10 +1,11 @@
 # PanHub（网盘影视中枢）
 
-PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管能力，并通过 Vue 3 模块联邦提供配置页、详情页与仪表板卡片。
+PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分），并通过 Vue 3 模块联邦提供配置页、详情页、仪表板卡片与三个侧边栏整页入口。
 
 - 许可证：**GPL-3.0-or-later**（完整文本见 [`LICENSE`](LICENSE)，第三方致谢见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）
 - Phase 1 架构与接口契约：[`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md)
-- 插件版本：`0.1.0`
+- Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
+- 插件版本：`0.2.0`
 
 ## 功能特性
 
@@ -18,6 +19,15 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：内置 11
 - **MediaWarp 托管**：独立模板渲染脱敏 YAML 配置，支持状态探测、启停、重启、配置预览与写入；不内嵌、不再分发 MediaWarp 源码。
 - **原生 MoviePilot v3 扩展点**：`get_api()`、`get_service()`、`get_sidebar_nav()`、`get_dashboard_meta()` / `get_dashboard()`、`get_command()`、`get_render_mode()` 全部接入宿主生态。
 
+### Phase 2 新增能力
+
+- **跨源搜索聚合**：支持 PanSou（`/api/search`，可配置自定义 Header/Token/扩展参数）与 Telegram 公开频道抓取；**年份/季仅作为后置匹配过滤，绝不拼接进搜索关键词**（PanSou 的 `kw` 始终为纯片名/关键词）；统一解析 115 分享码与提取码，合并去重并支持缓存。
+- **115 分享预览与转存**：`share/snap` 预览 + `share/receive` 逐个 `file_id` 转存；支持按媒体类型选择目标目录、可选创建安全子目录、`skip/overwrite/allow` 冲突策略、转存历史与失败重试；可配置转存成功后触发对应账号的增量 STRM 同步（仅生成 `.strm`，不做硬链接/重命名/刮削）。
+- **独立订阅与洗版**：支持关键词/媒体订阅 CRUD、立即执行与 Cron 自动追更；从标题/标签评估画质评分与集数，仅在首次命中、更高画质或更多集数时触发转存，其余记录为重复/低画质跳过；支持 `active / paused / completed` 状态。
+- **豆瓣 / TMDB 榜单订阅**：内置豆瓣热门/高分/最新等榜单与 TMDB 趋势/热门/高分/发现等榜单；支持 **年份闭区间（`year_min` ~ `year_max`）**、**最低评分（`min_rating`）**、无评分/无年份放行策略与关键词包含/排除；同步自动创建订阅并记录同步日志。
+- **侧边栏三入口**：`main`（PanHub 网盘中枢）、`search`（网盘资源搜索）、`subscribe`（网盘订阅），宿主分别按 `./AppPage`、`./AppPageSearch`、`./AppPageSubscribe` 联邦加载。
+- **配置与密钥脱敏扩展**：`search.pansou_password`、`search.pansou_token`、`search.pansou_headers` 中的敏感请求头、`charts.tmdb_api_key`、`charts.tmdb_bearer_token`、`charts.douban_frodo_api_key`、`notify.webhook_token` 均以 `***` 回传并在保存时防覆盖。
+
 ## 架构概览
 
 ### MoviePilot v3 原生插件布局
@@ -26,16 +36,18 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：内置 11
 .
 ├── package.v3.json                  # 插件索引（键 = 插件类名 PanHub）
 ├── icons/panhub.png                 # 通用几何占位图标（128x128）
-├── docs/PHASE1_DESIGN.md            # 架构与接口契约
+├── docs/PHASE1_DESIGN.md            # Phase 1 架构与接口契约
+├── docs/PHASE2_DESIGN.md            # Phase 2 架构与契约设计
 ├── frontend/                        # Vue 3 模块联邦前端源码（仅本地构建）
 └── plugins.v3/panhub/
     ├── __init__.py                  # PanHub(_PluginBase)：生命周期、API、服务、导航、命令
     ├── pyproject.toml               # 插件工程与可选依赖声明
     ├── requirements.txt             # pydantic / httpx / PyYAML 等运行时依赖
-    ├── core/                        # 配置/领域模型、CloudProvider 契约、注册表、SQLite 资产库
-    ├── providers/p115/             # 115 驱动：限流客户端、认证/扫码、签到、Provider 实现
+    ├── core/                        # 配置/领域模型、CloudProvider 契约、注册表、SQLite 资产库（Schema v4）
+    ├── search/                      # Phase 2：PanSou / Telegram 搜索、链接解析、匹配与榜单客户端
+    ├── providers/p115/             # 115 驱动：限流客户端、认证/扫码、签到、分享预览与转存
     ├── gateway/                    # 302 直链网关、MediaWarp 托管与 YAML 渲染
-    ├── services/                   # STRM 同步、生活事件监听、媒体库局部刷新
+    ├── services/                   # STRM 同步、生活事件、媒体刷新、转存/订阅/榜单服务
     └── dist/assets/                # 提交入库的前端模块联邦产物（remoteEntry.js 等）
 ```
 
@@ -55,7 +67,11 @@ PanHub (__init__.py)
    ├── DirectLinkGateway（token 签发/验签、直链缓存）
    ├── StrmSyncService ◄── LifeEventWatcher / 定时任务 / API 触发
    ├── MediaRefreshService ◄── StrmSyncService 变更路径通知
-   └── MediaWarpManager（可选外部进程托管 + 配置渲染）
+   ├── MediaWarpManager（可选外部进程托管 + 配置渲染）
+   ├── SearchService（PanSou / Telegram 聚合、链接解析、缓存）
+   ├── TransferService（预览/转存/去重/历史）──► CloudProvider.transfer()
+   ├── SubscriptionService（订阅 CRUD、命中入库、画质洗版）
+   └── ChartSubscriptionService（豆瓣/TMDB 榜单抓取、自动建订阅、同步日志）
 ```
 
 ### 多网盘驱动扩展机制
@@ -78,12 +94,18 @@ PanHub (__init__.py)
    - **同步与生活事件**：全量 / 增量 Cron、生活事件监听开关与关注事件；
    - **302 网关**：对外可达基址、签名密钥（留空由后端自动生成并持久化）、token 与直链缓存 TTL；
    - **媒体库刷新**：服务器类型、Webhook 地址、API Key 与防抖参数；
-   - **MediaWarp**：是否启用、是否进程托管、二进制与配置目录、模板覆盖项。
+   - **MediaWarp**：是否启用、是否进程托管、二进制与配置目录、模板覆盖项；
+   - **搜索（search）**：PanSou 地址（占位示例 `<PANSOU_BASE_URL>`，不写入个人地址）、登录用户名/密码/Token、自定义 Header 与扩展参数、频道/插件/网盘类型筛选、TG 公开频道名与抓取间隔、缓存 TTL 与结果上限；
+   - **转存（transfer）**：默认账号、默认/电影/剧集目标目录、子目录创建、冲突策略、是否跳过已成功转存、是否在转存后触发增量 STRM 同步；
+   - **独立订阅（subscriptions）**：Cron、单轮上限、默认来源与网盘类型、体积过滤、通知开关；
+   - **榜单订阅（charts）**：TMDB API Key / Bearer Token / 自定义镜像基址 / 语言与地区、豆瓣取数模式（`search_subjects` / `frodo`）与可选 RSSHub 兜底、Cron、默认年份区间与最低评分；
+   - **通知（notify）**：全局开关、宿主 `mtype` 与可选 Webhook 回退地址（含 Bearer Token）。
 
 ### 配置与密钥安全约定
 
 - Cookie、网关签名密钥、媒体服务器 API Key 仅在插件后端保存与使用；配置页与所有 GET API 返回脱敏值（如 `UID=***; CID=***; SEID=***`）。
-- 配置保存时，若前端未重新填写敏感字段（空字符串或 `***` 占位），后端会保留已有密钥，不会被空白覆盖。
+- 配置保存时，若前端未重新填写敏感字段（空字符串或 `***` 占位），后端会保留已有密钥，不会被空白覆盖；Phase 2 新增的 PanSou 密码/Token/敏感 Header、TMDB API Key/Bearer Token、豆瓣 frodo API Key 与 Webhook Token 同样适用。
+- 仓库内所有外部地址均为占位示例（如 `<PANSOU_BASE_URL>`），**零个人硬编码**：不包含个人内网 IP、个人路径、真实 Cookie/Token 或个人仓库凭据。
 - 配置 JSON Schema 与完整 API 路由清单见 [`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md) 第 4 节。
 
 ## 302 直链网关与 MediaWarp 托管
@@ -132,7 +154,7 @@ npm run build
 
 构建输出固定指向 `plugins.v3/panhub/dist/assets/`，包含 `remoteEntry.js`、`__federation_expose_*.js/css` 等产物。前端源码与产物提交约定：
 
-- 暴露组件：`./Page`、`./Config`、`./Dashboard`；
+- 暴露组件：`./Page`、`./Config`、`./Dashboard`、`./AppPage`、`./AppPageSearch`、`./AppPageSubscribe`；
 - 通过宿主注入的 `props.api` 调用插件相对路径 `plugin/PanHub/...`，不在浏览器中保存或传递 Token；
 - 修改前端代码后必须重新构建并提交 `plugins.v3/panhub/dist/assets/`（索引 `release: false`，宿主不会代替插件构建）。
 
@@ -169,11 +191,13 @@ print('PanHub self-check OK')
 - 302 直链网关、MediaWarp 托管与配置渲染
 - MoviePilot v3 原生插件入口、完整管理 API 与 Vue 联邦前端
 
-### Phase 2（规划）
+### Phase 2（当前版本 0.2.0）
 
-- 跨网盘搜索与资源转存（搜索页入口已在侧边栏预留）
-- 多驱动扩展（更多网盘提供商落地）
-- 批量转存、路径整理与更多媒体服务器适配
+- 跨源搜索（PanSou / Telegram 公开频道）与 115 分享预览/转存
+- 独立订阅、命中记录与画质/集数洗版
+- 豆瓣 / TMDB 榜单订阅（年份闭区间、最低评分、自动建订阅与同步日志）
+- 侧边栏三入口整页（`main` / `search` / `subscribe`）与 28 个 Phase 2 REST API
+- 详细设计见 [`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 
 ### Phase 3（规划）
 

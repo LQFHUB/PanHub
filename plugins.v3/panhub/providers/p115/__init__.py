@@ -21,10 +21,14 @@ from .auth import (
 from .checkin import P115CheckinService, format_checkin_message, local_date_str
 from .client import P115ClientManager, P115RateLimitedClient, get_sdk_status
 from .provider import P115Provider
+from .transfer import P115ShareService, P115TransferError, ShareSnapshot
 
 __all__ = [
     "P115Provider",
     "P115QRLoginManager",
+    "P115ShareService",
+    "P115TransferError",
+    "ShareSnapshot",
     "P115CheckinService",
     "P115ClientManager",
     "P115RateLimitedClient",
