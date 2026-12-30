@@ -107,7 +107,7 @@ def test_plugin_instantiation_metadata_and_no_legacy_v2_attrs(monkeypatch, tmp_p
     monkeypatch.setenv("PANHUB_DATA_DIR", str(tmp_path / "data"))
     instance = PanHub()
     assert instance.plugin_name == "PanHub 网盘影视中枢"
-    assert instance.plugin_version == "0.3.0"
+    assert instance.plugin_version == "0.4.0"
     assert instance.plugin_author == "LQFHUB"
     assert instance.plugin_icon == "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
     assert instance.get_state() is False
@@ -220,7 +220,8 @@ def test_package_v3_json_and_dist_remote_entry(repo_root: Path):
     data = json.loads(package_path.read_text(encoding="utf-8"))
     assert set(data.keys()) == {"PanHub"}
     info = data["PanHub"]
-    assert info["version"] == PanHub.plugin_version == "0.3.0"
+    assert PanHub.plugin_version == "0.4.0"
+    assert info["version"] == "0.4.0"
     assert info["system_version"] == ">=3.1.0"
     assert info["release"] is False
     assert info["name"]
@@ -286,7 +287,9 @@ class CheckinFakeClient:
 
     def call(self, endpoint, **kwargs):
         self.calls += 1
-        assert endpoint == "users/checkin"
+        assert endpoint == "android/2.0/user/points_sign"
+        if str(kwargs.get("method", "GET")).upper() == "GET":
+            return {"state": True, "data": {"is_sign_today": 0}}
         return {"state": True, "data": {"reward": "50MB", "points": 10, "message": "签到成功"}}
 
     def status(self):
@@ -340,7 +343,7 @@ def test_api_accounts_masking_config_and_overview(plugin):
     overview = instance.api_overview()
     assert overview["code"] == 0
     data = overview["data"]
-    assert data["version"] == "0.3.0"
+    assert data["version"] == "0.4.0"
     assert data["accounts_total"] == 1
     assert data["accounts_valid"] == 1
     assert "assets" in data and "gateway" in data and "mediawarp" in data
@@ -436,13 +439,13 @@ def test_api_checkin_and_history_offline(plugin, monkeypatch):
     assert result["success"] is True
     assert result["reward"] == "50MB"
     assert result["points_delta"] == 10
-    assert fake_client.calls == 1
+    assert fake_client.calls == 2
 
     # 同日重复签到跳过
     second = instance.api_checkin({"account_id": "acc1"})
     assert second["data"]["results"][0]["success"] is True
     assert "跳过" in second["data"]["results"][0]["message"]
-    assert fake_client.calls == 1
+    assert fake_client.calls == 2
 
     history = instance.api_checkin_history(limit=10)
     assert history["code"] == 0

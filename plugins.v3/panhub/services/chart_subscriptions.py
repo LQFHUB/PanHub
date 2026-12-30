@@ -29,7 +29,12 @@ from ..search.charts import (
     filter_chart_items,
     normalize_chart_filters,
 )
-from ..search.discover import DiscoverService, SETUP_HINT_TMDB
+from ..search.discover import (
+    DiscoverService,
+    SETUP_HINT_TMDB,
+    resolve_tmdb_settings,
+    tmdb_host_status,
+)
 from ..search.matching import infer_media_type
 from .subscriptions import (
     SubscriptionError,
@@ -365,16 +370,16 @@ class ChartSubscriptionService:
                 tmdb_configured = bool(checker())
             except Exception:
                 tmdb_configured = False
-        if not tmdb_configured and not callable(checker):
-            charts_sec = _section(self.config, "charts")
-            tmdb_configured = bool(
-                str(charts_sec.get("tmdb_api_key") or "").strip()
-                or str(charts_sec.get("tmdb_bearer_token") or "").strip()
-            )
+        else:
+            try:
+                tmdb_configured = bool(resolve_tmdb_settings(self.config).get("configured"))
+            except Exception:
+                tmdb_configured = False
         return {
             "douban": self._client_catalog(self.douban, "douban"),
             "tmdb": self._client_catalog(tmdb_client, "tmdb"),
             "tmdb_configured": tmdb_configured,
+            "tmdb_host_status": tmdb_host_status(tmdb_configured),
             "douban_mode": str(self.charts_config.get("douban_mode") or "search_subjects"),
         }
 

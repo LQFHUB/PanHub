@@ -21,9 +21,13 @@ from .http import SearchHttpClient, _is_private_host
 from .types import config_section_dict, config_value
 
 SETUP_HINT_TMDB = (
-    "尚未配置 TMDB API Key，可在插件配置「榜单与通知」中填写，"
-    "或在 MoviePilot 系统设置中配置 TMDB_API_KEY。"
+    "尚未在 MoviePilot 系统设置中配置 TMDB API Key，"
+    "请前往 MoviePilot 系统设置填写 TMDB_API_KEY 后重试。"
 )
+TMDB_HOST_SOURCE = "moviepilot"
+TMDB_HOST_MISSING_MESSAGE = "未在 MoviePilot 系统设置中配置"
+TMDB_HOST_READY_MESSAGE = "已就绪"
+_UNSET = object()
 DOUBAN_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
@@ -239,41 +243,46 @@ def _normalize_image_host(value: Any) -> str:
         return ""
 
 
+def tmdb_host_status(tmdb_settings: Any = None) -> dict[str, Any]:
+    """构造前端只读的 MoviePilot 宿主 TMDB 配置状态。"""
+    if isinstance(tmdb_settings, dict):
+        configured = bool(tmdb_settings.get("configured"))
+    else:
+        configured = bool(tmdb_settings)
+    return {
+        "configured": configured,
+        "source": TMDB_HOST_SOURCE,
+        "message": TMDB_HOST_READY_MESSAGE if configured else TMDB_HOST_MISSING_MESSAGE,
+    }
+
+
 def resolve_tmdb_settings(config: Any, host_settings: Any = _UNSET) -> dict[str, Any]:
-    """合并插件显式配置与 MoviePilot 宿主 TMDB 配置。"""
+    """直接复用 MoviePilot 宿主 TMDB 配置（历史插件字段仅向后兼容保留、不参与生效）。"""
     host = _load_host_settings() if host_settings is _UNSET else host_settings
     charts = config_section_dict(config, "charts")
     search = config_section_dict(config, "search")
-    plugin_key = str(charts.get("tmdb_api_key") or "").strip()
-    plugin_bearer = str(charts.get("tmdb_bearer_token") or "").strip()
     host_key = str(_host_attr(host, "TMDB_API_KEY", "") or "").strip()
     host_domain_raw = str(_host_attr(host, "TMDB_API_DOMAIN", "") or "").strip()
     host_image_raw = str(_host_attr(host, "TMDB_IMAGE_DOMAIN", "") or "").strip()
-    host_proxy = str(_host_attr(host, "PROXY", "") or "").strip()
+    host_proxy = str(
+        _host_attr(host, "PROXY_HOST", "") or _host_attr(host, "PROXY", "") or ""
+    ).strip()
 
-    if plugin_key or plugin_bearer:
-        source = "plugin"
-        api_key = plugin_key
-        bearer_token = plugin_bearer
-    elif host_key:
-        source = "host"
-        api_key = host_key
-        bearer_token = ""
-    else:
-        source = "none"
-        api_key = ""
-        bearer_token = ""
+    configured = bool(host_key)
+    source = TMDB_HOST_SOURCE if configured else "none"
+    api_key = host_key
+    bearer_token = ""
 
     plugin_base = str(charts.get("tmdb_api_base") or "").strip().rstrip("/")
     host_base = _normalize_tmdb_domain(host_domain_raw)
-    if host_base and (not plugin_base or plugin_base == TMDB_DEFAULT_API_BASE):
+    if host_base:
         api_base = host_base
     else:
         api_base = plugin_base or TMDB_DEFAULT_API_BASE
 
     plugin_proxy = str(charts.get("http_proxy") or "").strip()
     search_proxy = str(search.get("http_proxy") or "").strip()
-    proxy = plugin_proxy or search_proxy or host_proxy
+    proxy = host_proxy or plugin_proxy or search_proxy
 
     image_host = _normalize_image_host(host_image_raw)
     if image_host and image_host not in {"image.tmdb.org", "media.themoviedb.org"}:
@@ -289,15 +298,17 @@ def resolve_tmdb_settings(config: Any, host_settings: Any = _UNSET) -> dict[str,
         "image_host": image_host,
         "proxy": proxy,
         "language": str(charts.get("tmdb_language") or "zh-CN").strip() or "zh-CN",
-        "configured": bool(api_key or bearer_token),
+        "configured": configured,
         "source": source,
         "host_settings": host,
+        "host_status": tmdb_host_status(configured),
     }
 
 
 def get_discover_meta(config: Any = None, host_settings: Any = _UNSET) -> dict[str, Any]:
-    """返回契约 2.1 的完整筛选元数据。"""
+    """返回契约 2.1 的完整筛选元数据（含宿主 TMDB 只读状态）。"""
     tmdb = resolve_tmdb_settings(config, host_settings)
+    status = dict(tmdb.get("host_status") or tmdb_host_status(tmdb))
     return {
         "sources": copy.deepcopy(SOURCES),
         "media_types": copy.deepcopy(MEDIA_TYPES),
@@ -311,6 +322,7 @@ def get_discover_meta(config: Any = None, host_settings: Any = _UNSET) -> dict[s
         },
         "tmdb_configured": bool(tmdb["configured"]),
         "tmdb_source": str(tmdb["source"]),
+        "tmdb_host_status": status,
     }
 
 
@@ -570,6 +582,8 @@ class DiscoverService:
                     "total": 0,
                     "configured": False,
                     "setup_hint": SETUP_HINT_TMDB,
+                    "message": SETUP_HINT_TMDB,
+                    "tmdb_host_status": tmdb_host_status(False),
                     "items": [],
                 }
             result = self._query_tmdb(
@@ -1376,8 +1390,10 @@ __all__ = [
     "DiscoverService",
     "PosterProxyError",
     "SETUP_HINT_TMDB",
+    "TMDB_HOST_SOURCE",
     "get_discover_meta",
     "resolve_tmdb_settings",
+    "tmdb_host_status",
     "resolve_year_range",
     "poster_allowed_hosts",
     "validate_poster_url",

@@ -1,32 +1,30 @@
 <template>
-  <div class="panhub-dashboard">
+  <div class="panhub-dashboard panhub-ui">
     <v-card :flat="cardFlat" :loading="loading" rounded="lg" class="h-100 d-flex flex-column ph-card">
-      <v-card-item class="py-3 px-4">
-        <template #prepend>
-          <v-avatar color="primary" variant="tonal" size="34">
-            <v-icon icon="mdi-hub-outline" size="19" />
+      <div class="ph-dash-header">
+        <div class="d-flex align-center ga-2 ph-min-w-0">
+          <v-avatar color="primary" variant="tonal" size="30">
+            <v-icon icon="mdi-hub-outline" size="17" />
           </v-avatar>
-        </template>
-        <v-card-title class="text-subtitle-1 font-weight-bold">
-          {{ cardTitle }}
-        </v-card-title>
-        <v-card-subtitle class="text-caption">
-          {{ cardSubtitle }}
-        </v-card-subtitle>
-        <template #append>
-          <v-chip
-            size="x-small"
-            :color="mediaWarpBadge.color"
-            variant="tonal"
-          >
-            MW {{ mediaWarpBadge.label }}
-          </v-chip>
-        </template>
-      </v-card-item>
+          <div class="ph-min-w-0">
+            <div class="ph-dash-title text-truncate">{{ cardTitle }}</div>
+            <div class="ph-dash-subtitle text-truncate">{{ cardSubtitle }}</div>
+          </div>
+        </div>
+        <v-chip
+          size="x-small"
+          density="compact"
+          :color="mediaWarpBadge.color"
+          variant="tonal"
+          class="flex-shrink-0"
+        >
+          MW {{ mediaWarpBadge.label }}
+        </v-chip>
+      </div>
 
-      <v-card-text class="flex-grow-1 pt-0 pb-3 px-4">
+      <v-card-text class="flex-grow-1 pt-3 pb-3 px-3">
         <div v-if="loading && !loaded" class="d-flex justify-center align-center py-6">
-          <v-progress-circular indeterminate color="primary" size="26" />
+          <v-progress-circular indeterminate color="primary" size="24" width="2" />
         </div>
 
         <v-alert
@@ -40,26 +38,27 @@
         </v-alert>
 
         <template v-else>
-          <div class="ph-dash-grid mb-3">
+          <div class="ph-dash-grid mb-2">
             <div class="ph-dash-cell">
-              <div class="text-caption text-medium-emphasis">网盘账号</div>
-              <div class="text-h6 font-weight-bold text-primary">
-                {{ onlineAccounts }}<span class="text-caption text-medium-emphasis">/{{ totalAccounts }}</span>
+              <div class="ph-dash-cell__label">网盘账号</div>
+              <div class="ph-dash-cell__value text-primary">
+                {{ onlineAccounts }}<span class="ph-dash-cell__sub">/{{ totalAccounts }}</span>
               </div>
             </div>
             <div class="ph-dash-cell">
-              <div class="text-caption text-medium-emphasis">STRM 资产</div>
-              <div class="text-h6 font-weight-bold text-success">{{ strmTotal }}</div>
+              <div class="ph-dash-cell__label">STRM 资产</div>
+              <div class="ph-dash-cell__value text-success">{{ strmTotal }}</div>
             </div>
             <div class="ph-dash-cell">
-              <div class="text-caption text-medium-emphasis">追更 / 榜单</div>
-              <div class="text-h6 font-weight-bold text-info">{{ totalSubs }}</div>
+              <div class="ph-dash-cell__label">追更 / 榜单</div>
+              <div class="ph-dash-cell__value text-info">{{ totalSubs }}</div>
             </div>
             <div class="ph-dash-cell">
-              <div class="text-caption text-medium-emphasis">302 网关</div>
-              <div class="d-flex align-center ga-1 mt-1">
+              <div class="ph-dash-cell__label">302 网关</div>
+              <div class="d-flex align-center flex-wrap ga-1 mt-1">
                 <v-chip
                   size="x-small"
+                  density="compact"
                   :color="gatewayEnabled ? 'success' : 'default'"
                   variant="tonal"
                 >
@@ -68,6 +67,7 @@
                 <v-chip
                   v-if="missingTotal > 0"
                   size="x-small"
+                  density="compact"
                   color="warning"
                   variant="tonal"
                 >
@@ -79,17 +79,17 @@
 
           <div class="ph-dash-sync d-flex align-center justify-space-between ga-2">
             <div class="d-flex align-center ga-2 ph-min-w-0">
-              <v-icon :icon="syncBadge.icon" :color="syncBadge.color" size="18" />
+              <v-icon :icon="syncBadge.icon" :color="syncBadge.color" size="16" />
               <div class="ph-min-w-0">
-                <div class="text-caption font-weight-medium text-truncate">
+                <div class="ph-dash-sync__title text-truncate">
                   最近同步：{{ syncBadge.label }}
                 </div>
-                <div class="text-caption text-medium-emphasis text-truncate">
+                <div class="ph-dash-sync__time text-truncate">
                   {{ lastSyncTimeText }}
                 </div>
               </div>
             </div>
-            <v-chip size="x-small" :color="syncBadge.color" variant="tonal">
+            <v-chip size="x-small" density="compact" :color="syncBadge.color" variant="tonal">
               {{ syncModeLabel }}
             </v-chip>
           </div>
@@ -97,20 +97,20 @@
       </v-card-text>
 
       <v-divider v-if="allowRefresh" />
-      <v-card-actions v-if="allowRefresh" class="px-4 py-1">
-        <span class="text-caption text-medium-emphasis">
+      <div v-if="allowRefresh" class="ph-dash-footer">
+        <span class="ph-dash-footer__time text-truncate">
           {{ updatedAt ? `更新于 ${formatTimestamp(updatedAt)}` : "等待刷新" }}
         </span>
-        <v-spacer />
         <v-btn
           icon="mdi-refresh"
           variant="text"
           size="x-small"
+          density="compact"
           :loading="loading"
           title="刷新数据"
           @click="loadDashboard"
         />
-      </v-card-actions>
+      </div>
     </v-card>
   </div>
 </template>
@@ -263,23 +263,91 @@ onUnmounted(() => {
   height: 100%;
 }
 
+.ph-dash-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
+.ph-dash-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.ph-dash-subtitle {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+}
+
 .ph-dash-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .ph-dash-cell {
-  padding: 10px 12px;
-  border-radius: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background: rgba(var(--v-theme-on-surface), 0.025);
 }
 
+.ph-dash-cell__label {
+  font-size: 11.5px;
+  color: rgba(var(--v-theme-on-surface), 0.62);
+  line-height: 1.3;
+}
+
+.ph-dash-cell__value {
+  margin-top: 2px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.ph-dash-cell__sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: rgba(var(--v-theme-on-surface), 0.56);
+}
+
 .ph-dash-sync {
-  padding: 10px 12px;
-  border-radius: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background: rgba(var(--v-theme-on-surface), 0.025);
+}
+
+.ph-dash-sync__title {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.ph-dash-sync__time {
+  font-size: 11px;
+  color: rgba(var(--v-theme-on-surface), 0.58);
+  line-height: 1.3;
+}
+
+.ph-dash-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  min-height: 34px;
+}
+
+.ph-dash-footer__time {
+  font-size: 11.5px;
+  color: rgba(var(--v-theme-on-surface), 0.58);
 }
 </style>

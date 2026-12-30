@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import ClassVar, Optional, Sequence
+from typing import Any, ClassVar, Optional, Sequence
 
 from .models import (
     AccountInfo,
@@ -70,6 +70,62 @@ class CloudProvider(ABC):
         limit: int = 200,
     ) -> PageResult:
         """分页列举目录内容。"""
+
+    def list_dirs(
+        self,
+        account: Any,
+        parent_id: str = "0",
+        path: str = "/",
+        limit: int = 200,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """仅列举目录（供目录选择器使用），默认基于 ``list_dir`` 过滤文件夹。"""
+        try:
+            offset_i = max(0, int(offset))
+            limit_i = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            offset_i, limit_i = 0, 200
+        normalized_path = "/" + "/".join(
+            segment for segment in str(path or "/").split("/") if segment
+        )
+        parent = str(parent_id or "0")
+        try:
+            page = self.list_dir(account, parent, cursor=str(offset_i), limit=limit_i)
+        except NotImplementedError as exc:
+            raise ProviderNotSupportedError("当前驱动不支持目录列举") from exc
+        items = [item for item in list(getattr(page, "items", []) or []) if getattr(item, "is_dir", False)]
+        dirs = [
+            {
+                "id": str(item.file_id),
+                "cid": str(item.file_id),
+                "name": str(item.name or ""),
+                "path": f"/{item.name}" if normalized_path == "/" else f"{normalized_path}/{item.name}",
+                "parent_id": parent,
+            }
+            for item in items
+        ]
+        next_cursor = getattr(page, "next_cursor", None)
+        breadcrumbs = [{"id": "0", "name": "根目录", "path": "/"}]
+        acc_path = ""
+        segments = [s for s in normalized_path.split("/") if s]
+        for idx, segment in enumerate(segments):
+            acc_path = f"{acc_path}/{segment}"
+            breadcrumbs.append({
+                "id": parent if idx == len(segments) - 1 else "",
+                "name": segment,
+                "path": acc_path,
+            })
+        return {
+            "current_id": parent,
+            "current_path": normalized_path,
+            "parent_id": parent,
+            "breadcrumbs": breadcrumbs,
+            "dirs": dirs,
+            "total": len(dirs),
+            "has_more": bool(next_cursor),
+            "offset": offset_i,
+            "limit": limit_i,
+        }
 
     @abstractmethod
     def stat(self, session: AuthSession, file_id: str) -> Optional[CloudFile]:

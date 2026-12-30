@@ -1,5 +1,5 @@
 <template>
-  <div class="ph-page">
+  <div class="ph-page panhub-ui">
     <!-- 顶部极简工具栏 -->
     <div class="ph-page-header">
       <div class="d-flex flex-wrap align-center ga-3">
@@ -203,7 +203,7 @@
       <div class="text-body-2 text-medium-emphasis mx-auto mb-4" style="max-width: 520px;">
         {{
           setupHint ||
-            "尚未配置 TMDB API Key，可在插件配置「榜单与通知」中填写，或在 MoviePilot 系统设置中配置 TMDB_API_KEY。"
+            "请在 MoviePilot 系统设置中配置 TMDB API Key（PanHub 自动复用）。"
         }}
       </div>
       <v-btn
@@ -365,10 +365,13 @@
 
     <!-- 存为自动榜单确认弹窗 -->
     <v-dialog v-model="saveChartDialog.open" max-width="480">
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center ga-2">
-          <v-icon icon="mdi-bookmark-plus-outline" color="primary" size="20" />
-          <span>保存为定时自动榜单</span>
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
+          <div class="d-flex align-center ga-2">
+            <v-icon icon="mdi-bookmark-plus-outline" color="primary" size="20" />
+            <span>保存为定时自动榜单</span>
+          </div>
+          <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="saveChartDialog.open = false" />
         </v-card-title>
         <v-divider />
         <v-card-text class="pa-4">
@@ -402,25 +405,39 @@
             </v-chip>
           </div>
 
-          <div class="d-flex flex-wrap ga-4">
-            <v-switch
-              v-model="saveChartDialog.auto_subscribe"
-              label="自动创建追更订阅"
-              color="primary"
-              density="compact"
-              hide-details
-            />
-            <v-switch
-              v-model="saveChartDialog.auto_transfer"
-              label="自动转存资源"
-              color="primary"
-              density="compact"
-              hide-details
-            />
+          <div class="ph-section-card pa-1">
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">自动创建追更订阅</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="saveChartDialog.auto_subscribe"
+                  color="primary"
+                  density="compact"
+                  hide-details
+                  inset
+                />
+              </div>
+            </div>
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">自动转存资源</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="saveChartDialog.auto_transfer"
+                  color="primary"
+                  density="compact"
+                  hide-details
+                  inset
+                />
+              </div>
+            </div>
           </div>
         </v-card-text>
         <v-divider />
-        <v-card-actions class="px-4 py-3">
+        <v-card-actions class="px-4 py-2">
           <v-spacer />
           <v-btn variant="text" size="small" @click="saveChartDialog.open = false">取消</v-btn>
           <v-btn

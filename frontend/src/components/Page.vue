@@ -1,34 +1,365 @@
 <template>
-  <div class="ph-page">
-    <!-- 顶部单行简洁 Header -->
-    <div class="ph-page-header">
+  <v-card flat class="panhub-modal-shell panhub-ui ph-card">
+    <!-- 统一固定高度顶栏（与 Config.vue 完全对齐） -->
+    <div class="panhub-modal-header">
       <div class="d-flex align-center ga-3 ph-min-w-0">
-        <v-avatar color="primary" variant="tonal" size="38">
-          <v-icon icon="mdi-hub-outline" size="21" />
+        <v-avatar color="primary" variant="tonal" size="34">
+          <v-icon icon="mdi-hub-outline" size="19" />
         </v-avatar>
         <div class="ph-min-w-0">
-          <div class="d-flex align-center ga-2 flex-wrap">
-            <span class="ph-page-title">PanHub 状态概览</span>
+          <div class="d-flex align-center ga-2">
+            <span class="ph-modal-title text-truncate">PanHub 状态概览</span>
             <v-chip
               size="x-small"
+              density="compact"
               :color="pluginEnabled ? 'success' : 'warning'"
               variant="tonal"
             >
               {{ pluginEnabled ? "运行中" : "已停用" }}
             </v-chip>
           </div>
+          <div class="ph-modal-subtitle text-truncate">
+            实时状态 · 快捷任务 · 账号摘要 · 运行动态
+          </div>
         </div>
       </div>
 
-      <div class="d-flex align-center ga-2">
+      <div class="d-flex align-center ga-2 flex-shrink-0">
         <v-btn
           variant="tonal"
+          size="small"
+          prepend-icon="mdi-cog-outline"
+          @click="emit('switch')"
+        >
+          插件配置
+        </v-btn>
+        <v-btn
+          icon="mdi-close"
+          variant="text"
+          size="small"
+          density="compact"
+          title="关闭"
+          @click="emit('close')"
+        />
+      </div>
+    </div>
+
+    <!-- 唯一内容滚动区 -->
+    <div class="panhub-modal-body">
+      <!-- 4 枚等高紧凑核心指标卡 -->
+      <v-row dense class="mb-3">
+        <v-col cols="12" sm="6" md="3">
+          <div class="ph-compact-metric">
+            <div class="d-flex align-center justify-space-between">
+              <span class="ph-compact-metric__label">网盘账号状态</span>
+              <v-icon icon="mdi-account-check-outline" color="primary" size="18" />
+            </div>
+            <div class="ph-compact-metric__value">
+              {{ validAccountCount }}
+              <span class="ph-compact-metric__sub">/ {{ accountCount }}</span>
+            </div>
+            <div class="ph-compact-metric__foot text-truncate">
+              {{
+                accountCount > 0
+                  ? validAccountCount === accountCount
+                    ? "全部凭据有效"
+                    : "存在待更新凭据"
+                  : "尚未绑定账号"
+              }}
+            </div>
+          </div>
+        </v-col>
+
+        <v-col cols="12" sm="6" md="3">
+          <div class="ph-compact-metric">
+            <div class="d-flex align-center justify-space-between">
+              <span class="ph-compact-metric__label">STRM 媒体资产</span>
+              <v-icon icon="mdi-file-video-outline" color="success" size="18" />
+            </div>
+            <div class="ph-compact-metric__value">{{ strmGenerated }}</div>
+            <div class="ph-compact-metric__foot d-flex align-center justify-space-between ga-1">
+              <span class="text-truncate">索引 {{ totalAssets }} · {{ formatBytes(assetStats.total_size) }}</span>
+              <v-chip
+                v-if="missingAssets > 0"
+                size="x-small"
+                density="compact"
+                color="warning"
+                variant="tonal"
+              >
+                异常 {{ missingAssets }}
+              </v-chip>
+            </div>
+          </div>
+        </v-col>
+
+        <v-col cols="12" sm="6" md="3">
+          <div class="ph-compact-metric">
+            <div class="d-flex align-center justify-space-between">
+              <span class="ph-compact-metric__label">追更 / 榜单订阅</span>
+              <v-icon icon="mdi-bookmark-check-outline" color="info" size="18" />
+            </div>
+            <div class="ph-compact-metric__value">{{ subscriptionTotal + chartSubTotal }}</div>
+            <div class="ph-compact-metric__foot text-truncate">
+              追更 {{ activeSubscriptionCount }}/{{ subscriptionTotal }} · 榜单 {{ chartSubTotal }}
+            </div>
+          </div>
+        </v-col>
+
+        <v-col cols="12" sm="6" md="3">
+          <div class="ph-compact-metric">
+            <div class="d-flex align-center justify-space-between">
+              <span class="ph-compact-metric__label">302 / MediaWarp</span>
+              <v-icon icon="mdi-server-network" color="secondary" size="18" />
+            </div>
+            <div class="d-flex flex-wrap align-center ga-1 my-1">
+              <v-chip
+                size="x-small"
+                density="compact"
+                :color="gatewayStatus.enabled ? 'success' : 'default'"
+                variant="tonal"
+              >
+                302 {{ gatewayStatus.enabled ? "在线" : "关闭" }}
+              </v-chip>
+              <v-chip
+                size="x-small"
+                density="compact"
+                :color="mediaWarpBadge.color"
+                variant="tonal"
+              >
+                MW {{ mediaWarpBadge.label }}
+              </v-chip>
+            </div>
+            <div class="ph-compact-metric__foot text-truncate">
+              缓存 {{ gatewayStatus.cache_size ?? gatewayStatus.cached_entries ?? 0 }} 条 · 命中率
+              {{ formatHitRate(gatewayStatus.hit_rate) }}
+            </div>
+          </div>
+        </v-col>
+      </v-row>
+
+      <!-- 精致快捷操作条 -->
+      <div class="ph-section-card ph-quick-bar mb-3">
+        <div class="d-flex flex-wrap align-center ga-2">
+          <v-btn
+            color="primary"
+            variant="flat"
+            size="small"
+            prepend-icon="mdi-sync"
+            :loading="actionLoading === 'sync-incremental'"
+            :disabled="isSyncRunning"
+            @click="onTriggerSync('incremental')"
+          >
+            同步 STRM
+          </v-btn>
+          <v-btn
+            v-if="isSyncRunning"
+            color="error"
+            variant="tonal"
+            size="small"
+            prepend-icon="mdi-stop-circle-outline"
+            :loading="actionLoading === 'sync-cancel'"
+            @click="onCancelSync"
+          >
+            取消同步
+          </v-btn>
+          <v-btn
+            color="success"
+            variant="tonal"
+            size="small"
+            prepend-icon="mdi-calendar-check-outline"
+            :loading="checkinLoading"
+            :disabled="!accountCount"
+            @click="onCheckinAll"
+          >
+            每日签到
+          </v-btn>
+          <v-btn
+            color="info"
+            variant="tonal"
+            size="small"
+            prepend-icon="mdi-radar"
+            :loading="runningSubs"
+            @click="onRunSubscriptions"
+          >
+            立即追更
+          </v-btn>
+        </div>
+
+        <v-btn
+          variant="outlined"
+          color="primary"
+          size="small"
+          prepend-icon="mdi-movie-filter-outline"
+          @click="onOpenDiscover"
+        >
+          前往影视榜单
+        </v-btn>
+      </div>
+
+      <!-- 双栏平衡展示：最近运行动态 & 网盘账号摘要 -->
+      <v-row dense>
+        <v-col cols="12" md="7">
+          <div class="ph-section-card h-100">
+            <div class="ph-section-title">
+              <div class="d-flex align-center ga-2">
+                <v-icon icon="mdi-history" size="16" color="primary" />
+                <span>最近运行动态</span>
+              </div>
+              <v-chip
+                size="x-small"
+                density="compact"
+                :color="lifeEvents.running ? 'success' : 'default'"
+                variant="tonal"
+              >
+                生活事件：{{ lifeEvents.running ? "监听中" : "未运行" }}
+              </v-chip>
+            </div>
+
+            <div v-if="!recentActivity.length" class="ph-empty-state">
+              <v-icon icon="mdi-timeline-clock-outline" size="28" class="mb-1 opacity-50" />
+              <div>暂无近期同步或事件记录，点击上方「同步 STRM」即可开始。</div>
+            </div>
+
+            <v-list v-else density="compact" class="pa-0 bg-transparent">
+              <v-list-item
+                v-for="(item, idx) in recentActivity"
+                :key="item.key"
+                class="px-1 py-1"
+                :class="{ 'border-t': idx > 0 }"
+              >
+                <template #prepend>
+                  <v-icon :icon="item.icon" :color="item.color" size="17" class="mr-2" />
+                </template>
+                <v-list-item-title class="ph-list-title">
+                  {{ item.title }}
+                </v-list-item-title>
+                <v-list-item-subtitle class="ph-list-sub">
+                  {{ item.subtitle }}
+                </v-list-item-subtitle>
+                <template #append>
+                  <div class="text-right ml-2">
+                    <v-chip size="x-small" density="compact" :color="item.color" variant="tonal">
+                      {{ item.badge }}
+                    </v-chip>
+                    <div class="ph-list-time mt-1">
+                      {{ item.timeText }}
+                    </div>
+                  </div>
+                </template>
+              </v-list-item>
+            </v-list>
+          </div>
+        </v-col>
+
+        <v-col cols="12" md="5">
+          <div class="ph-section-card h-100">
+            <div class="ph-section-title">
+              <div class="d-flex align-center ga-2">
+                <v-icon icon="mdi-cloud-outline" size="16" color="primary" />
+                <span>网盘账号摘要</span>
+              </div>
+              <v-btn
+                variant="text"
+                size="x-small"
+                density="compact"
+                color="primary"
+                @click="emit('switch')"
+              >
+                管理账号
+              </v-btn>
+            </div>
+
+            <div v-if="!accounts.length" class="ph-empty-state">
+              <v-icon icon="mdi-cloud-off-outline" size="28" class="mb-1 opacity-50" />
+              <div class="mb-2">暂未绑定网盘账号</div>
+              <v-btn
+                size="small"
+                variant="tonal"
+                color="primary"
+                prepend-icon="mdi-qrcode-scan"
+                @click="emit('switch')"
+              >
+                前往配置扫码登录
+              </v-btn>
+            </div>
+
+            <v-list v-else density="compact" class="pa-0 bg-transparent">
+              <v-list-item
+                v-for="(acc, idx) in accounts.slice(0, 6)"
+                :key="acc.id"
+                class="px-1 py-1"
+                :class="{ 'border-t': idx > 0 }"
+              >
+                <template #prepend>
+                  <v-avatar
+                    :color="acc.auth_status === 'valid' ? 'primary' : 'warning'"
+                    variant="tonal"
+                    size="28"
+                    class="mr-2"
+                  >
+                    <v-icon icon="mdi-cloud-outline" size="15" />
+                  </v-avatar>
+                </template>
+                <v-list-item-title class="ph-list-title d-flex align-center ga-1">
+                  <span class="text-truncate">{{ acc.name || acc.info?.nickname || "115 账号" }}</span>
+                  <v-chip
+                    v-if="acc.info?.vip"
+                    size="x-small"
+                    density="compact"
+                    color="amber-darken-2"
+                    variant="tonal"
+                  >
+                    VIP
+                  </v-chip>
+                </v-list-item-title>
+                <v-list-item-subtitle class="ph-list-sub">
+                  <span v-if="acc.info?.space_total">
+                    空间 {{ formatBytes(acc.info.space_used) }} / {{ formatBytes(acc.info.space_total) }}
+                  </span>
+                  <span v-else>
+                    {{ acc.info?.nickname || "已绑定凭据" }}
+                  </span>
+                </v-list-item-subtitle>
+                <template #append>
+                  <v-chip
+                    size="x-small"
+                    density="compact"
+                    :color="authStatusColor(acc.auth_status)"
+                    variant="tonal"
+                  >
+                    {{ authStatusLabel(acc.auth_status) }}
+                  </v-chip>
+                </template>
+              </v-list-item>
+            </v-list>
+          </div>
+        </v-col>
+      </v-row>
+    </div>
+
+    <!-- 统一固定高度底栏（与 Config.vue 高度完全对齐） -->
+    <div class="panhub-modal-footer">
+      <div class="d-flex align-center ga-2 ph-min-w-0">
+        <v-chip
+          size="small"
+          density="compact"
+          :color="isSyncRunning ? 'info' : 'success'"
+          variant="tonal"
+          :prepend-icon="isSyncRunning ? 'mdi-sync' : 'mdi-check-circle-outline'"
+        >
+          {{ isSyncRunning ? "STRM 同步进行中" : "服务状态正常" }}
+        </v-chip>
+      </div>
+
+      <div class="d-flex align-center ga-2 flex-shrink-0">
+        <v-btn
+          variant="text"
           size="small"
           prepend-icon="mdi-refresh"
           :loading="loading"
           @click="refreshAll"
         >
-          刷新
+          刷新数据
         </v-btn>
         <v-btn
           color="primary"
@@ -39,291 +370,13 @@
         >
           前往配置
         </v-btn>
-        <v-btn
-          icon="mdi-close"
-          variant="text"
-          size="small"
-          title="关闭"
-          @click="emit('close')"
-        />
       </div>
     </div>
-
-    <!-- 4 枚统一高度核心指标卡 -->
-    <v-row dense class="mb-4">
-      <v-col cols="12" sm="6" md="3">
-        <div class="ph-metric-card">
-          <div class="d-flex align-center justify-space-between mb-2">
-            <span class="text-caption font-weight-medium text-medium-emphasis">网盘账号状态</span>
-            <v-icon icon="mdi-account-check-outline" color="primary" size="20" />
-          </div>
-          <div class="ph-metric-value">
-            {{ validAccountCount }}
-            <span class="text-body-2 font-weight-regular text-medium-emphasis">/ {{ accountCount }}</span>
-          </div>
-          <div class="text-caption text-medium-emphasis mt-2">
-            {{ accountCount > 0 ? (validAccountCount === accountCount ? "全部凭据有效" : "存在待更新凭据") : "尚未绑定账号" }}
-          </div>
-        </div>
-      </v-col>
-
-      <v-col cols="12" sm="6" md="3">
-        <div class="ph-metric-card">
-          <div class="d-flex align-center justify-space-between mb-2">
-            <span class="text-caption font-weight-medium text-medium-emphasis">STRM 媒体资产</span>
-            <v-icon icon="mdi-file-video-outline" color="success" size="20" />
-          </div>
-          <div class="ph-metric-value">{{ strmGenerated }}</div>
-          <div class="text-caption text-medium-emphasis mt-2 d-flex align-center justify-space-between ga-2">
-            <span>索引 {{ totalAssets }} · {{ formatBytes(assetStats.total_size) }}</span>
-            <v-chip
-              v-if="missingAssets > 0"
-              size="x-small"
-              color="warning"
-              variant="tonal"
-            >
-              异常 {{ missingAssets }}
-            </v-chip>
-          </div>
-        </div>
-      </v-col>
-
-      <v-col cols="12" sm="6" md="3">
-        <div class="ph-metric-card">
-          <div class="d-flex align-center justify-space-between mb-2">
-            <span class="text-caption font-weight-medium text-medium-emphasis">追更 / 榜单订阅</span>
-            <v-icon icon="mdi-bookmark-check-outline" color="info" size="20" />
-          </div>
-          <div class="ph-metric-value">{{ subscriptionTotal + chartSubTotal }}</div>
-          <div class="text-caption text-medium-emphasis mt-2">
-            追更 {{ activeSubscriptionCount }}/{{ subscriptionTotal }} · 榜单 {{ chartSubTotal }}
-          </div>
-        </div>
-      </v-col>
-
-      <v-col cols="12" sm="6" md="3">
-        <div class="ph-metric-card">
-          <div class="d-flex align-center justify-space-between mb-2">
-            <span class="text-caption font-weight-medium text-medium-emphasis">302 / MediaWarp</span>
-            <v-icon icon="mdi-server-network" color="secondary" size="20" />
-          </div>
-          <div class="d-flex flex-wrap align-center ga-1 my-1">
-            <v-chip
-              size="small"
-              :color="gatewayStatus.enabled ? 'success' : 'default'"
-              variant="tonal"
-            >
-              302 {{ gatewayStatus.enabled ? "在线" : "关闭" }}
-            </v-chip>
-            <v-chip
-              size="small"
-              :color="mediaWarpBadge.color"
-              variant="tonal"
-            >
-              MW {{ mediaWarpBadge.label }}
-            </v-chip>
-          </div>
-          <div class="text-caption text-medium-emphasis mt-2">
-            直链缓存 {{ gatewayStatus.cache_size ?? gatewayStatus.cached_entries ?? 0 }} 条 · 命中率 {{ formatHitRate(gatewayStatus.hit_rate) }}
-          </div>
-        </div>
-      </v-col>
-    </v-row>
-
-    <!-- 一行清晰快捷操作条 -->
-    <div class="ph-card pa-3 mb-4 d-flex flex-wrap align-center justify-space-between ga-2">
-      <div class="d-flex flex-wrap align-center ga-2">
-        <v-btn
-          color="primary"
-          variant="flat"
-          size="small"
-          prepend-icon="mdi-sync"
-          :loading="actionLoading === 'sync-incremental'"
-          :disabled="isSyncRunning"
-          @click="onTriggerSync('incremental')"
-        >
-          同步 STRM
-        </v-btn>
-        <v-btn
-          v-if="isSyncRunning"
-          color="error"
-          variant="tonal"
-          size="small"
-          prepend-icon="mdi-stop-circle-outline"
-          :loading="actionLoading === 'sync-cancel'"
-          @click="onCancelSync"
-        >
-          取消同步
-        </v-btn>
-        <v-btn
-          color="success"
-          variant="tonal"
-          size="small"
-          prepend-icon="mdi-calendar-check-outline"
-          :loading="checkinLoading"
-          :disabled="!accountCount"
-          @click="onCheckinAll"
-        >
-          每日签到
-        </v-btn>
-        <v-btn
-          color="info"
-          variant="tonal"
-          size="small"
-          prepend-icon="mdi-radar"
-          :loading="runningSubs"
-          @click="onRunSubscriptions"
-        >
-          立即追更
-        </v-btn>
-      </div>
-
-      <v-btn
-        variant="outlined"
-        color="primary"
-        size="small"
-        prepend-icon="mdi-movie-filter-outline"
-        @click="onOpenDiscover"
-      >
-        前往影视榜单
-      </v-btn>
-    </div>
-
-    <!-- 底部精简双栏：最近任务 & 账号概览 -->
-    <v-row dense>
-      <v-col cols="12" md="7">
-        <div class="ph-card pa-4 h-100">
-          <div class="d-flex align-center justify-space-between mb-3">
-            <div class="text-subtitle-2 font-weight-bold d-flex align-center ga-2">
-              <v-icon icon="mdi-history" size="18" color="primary" />
-              <span>最近任务与事件</span>
-            </div>
-            <v-chip
-              size="x-small"
-              :color="lifeEvents.running ? 'success' : 'default'"
-              variant="tonal"
-            >
-              生活事件：{{ lifeEvents.running ? "监听中" : "未运行" }}
-            </v-chip>
-          </div>
-
-          <div v-if="!recentActivity.length" class="text-caption text-medium-emphasis py-6 text-center">
-            暂无近期同步或事件记录，点击上方「同步 STRM」即可开始。
-          </div>
-
-          <v-list v-else density="compact" class="pa-0 bg-transparent">
-            <v-list-item
-              v-for="(item, idx) in recentActivity"
-              :key="item.key"
-              class="px-0"
-              :class="{ 'border-t': idx > 0 }"
-            >
-              <template #prepend>
-                <v-icon :icon="item.icon" :color="item.color" size="18" class="mr-3" />
-              </template>
-              <v-list-item-title class="text-body-2 font-weight-medium">
-                {{ item.title }}
-              </v-list-item-title>
-              <v-list-item-subtitle class="text-caption">
-                {{ item.subtitle }}
-              </v-list-item-subtitle>
-              <template #append>
-                <div class="text-right">
-                  <v-chip size="x-small" :color="item.color" variant="tonal">
-                    {{ item.badge }}
-                  </v-chip>
-                  <div class="text-caption text-medium-emphasis mt-1">
-                    {{ item.timeText }}
-                  </div>
-                </div>
-              </template>
-            </v-list-item>
-          </v-list>
-        </div>
-      </v-col>
-
-      <v-col cols="12" md="5">
-        <div class="ph-card pa-4 h-100">
-          <div class="d-flex align-center justify-space-between mb-3">
-            <div class="text-subtitle-2 font-weight-bold d-flex align-center ga-2">
-              <v-icon icon="mdi-cloud-outline" size="18" color="primary" />
-              <span>网盘账号概览</span>
-            </div>
-            <v-btn
-              variant="text"
-              size="x-small"
-              color="primary"
-              @click="emit('switch')"
-            >
-              管理账号
-            </v-btn>
-          </div>
-
-          <div v-if="!accounts.length" class="text-center py-6">
-            <div class="text-caption text-medium-emphasis mb-2">
-              暂未绑定网盘账号
-            </div>
-            <v-btn
-              size="small"
-              variant="tonal"
-              color="primary"
-              prepend-icon="mdi-qrcode-scan"
-              @click="emit('switch')"
-            >
-              前往配置扫码登录
-            </v-btn>
-          </div>
-
-          <v-list v-else density="compact" class="pa-0 bg-transparent">
-            <v-list-item
-              v-for="(acc, idx) in accounts.slice(0, 6)"
-              :key="acc.id"
-              class="px-0"
-              :class="{ 'border-t': idx > 0 }"
-            >
-              <template #prepend>
-                <v-avatar
-                  :color="acc.auth_status === 'valid' ? 'primary' : 'warning'"
-                  variant="tonal"
-                  size="30"
-                  class="mr-3"
-                >
-                  <v-icon icon="mdi-cloud-outline" size="16" />
-                </v-avatar>
-              </template>
-              <v-list-item-title class="text-body-2 font-weight-medium d-flex align-center ga-1">
-                <span class="text-truncate">{{ acc.name || acc.info?.nickname || "115 账号" }}</span>
-                <v-chip v-if="acc.info?.vip" size="x-small" color="amber-darken-2" variant="tonal">
-                  VIP
-                </v-chip>
-              </v-list-item-title>
-              <v-list-item-subtitle class="text-caption">
-                <span v-if="acc.info?.space_total">
-                  空间 {{ formatBytes(acc.info.space_used) }} / {{ formatBytes(acc.info.space_total) }}
-                </span>
-                <span v-else>
-                  {{ acc.info?.nickname || "已绑定凭据" }}
-                </span>
-              </v-list-item-subtitle>
-              <template #append>
-                <v-chip
-                  size="x-small"
-                  :color="authStatusColor(acc.auth_status)"
-                  variant="tonal"
-                >
-                  {{ authStatusLabel(acc.auth_status) }}
-                </v-chip>
-              </template>
-            </v-list-item>
-          </v-list>
-        </div>
-      </v-col>
-    </v-row>
 
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
-  </div>
+  </v-card>
 </template>
 
 <script setup>
@@ -339,7 +392,7 @@ const props = defineProps({
   api: { type: Object, required: true },
 });
 
-const emit = defineEmits(["close", "switch", "action"]);
+const emit = defineEmits(["close", "switch", "action", "layout"]);
 
 const { snackbar, success, error: showError, info } = useSnackbar();
 const { accounts, checkinLoading, fetchAccounts, triggerCheckin } = useAccounts(() => props.api);
@@ -542,6 +595,102 @@ function onOpenDiscover() {
 }
 
 onMounted(() => {
+  emit("layout", { maxWidth: 1120 });
   refreshAll();
 });
 </script>
+
+<style scoped>
+.ph-modal-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.ph-modal-subtitle {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+}
+
+.ph-compact-metric {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  min-height: 92px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  background-color: rgb(var(--v-theme-surface));
+  transition: border-color 0.16s ease;
+}
+
+.ph-compact-metric:hover {
+  border-color: rgba(var(--v-theme-primary), 0.36);
+}
+
+.ph-compact-metric__label {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(var(--v-theme-on-surface), 0.66);
+}
+
+.ph-compact-metric__value {
+  margin: 4px 0;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.ph-compact-metric__sub {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: rgba(var(--v-theme-on-surface), 0.56);
+}
+
+.ph-compact-metric__foot {
+  font-size: 11.5px;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+  line-height: 1.3;
+}
+
+.ph-quick-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+}
+
+.ph-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 12px;
+  font-size: 12px;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+}
+
+.ph-list-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.ph-list-sub {
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.ph-list-time {
+  font-size: 11px;
+  color: rgba(var(--v-theme-on-surface), 0.55);
+}
+</style>

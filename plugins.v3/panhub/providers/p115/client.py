@@ -52,8 +52,10 @@ DEFAULT_USER_AGENT = (
 )
 
 # 115 常见风控 / 限流错误码（不同接口可能以 errno/code/errcode 返回）
-RISK_CONTROL_CODES = {429, 990001, 990002, 40100003, 40100004, 50003, 50004, 50020, 50021}
-RISK_CONTROL_KEYWORDS = ("风控", "频繁", "稍后", "too many", "rate limit", "risk")
+# 注意：990001/990002 是"登录超时/未登录"认证错误，不能当作风控重试。
+RISK_CONTROL_CODES = {429, 40100003, 40100004, 50003, 50004, 50020, 50021}
+AUTH_EXPIRED_CODES = {99, 40100001, 990001, 990002, 401}
+RISK_CONTROL_KEYWORDS = ("风控", "频繁", "too many", "rate limit", "risk")
 
 
 def get_sdk_status(transport_available: Optional[bool] = None) -> dict[str, Any]:
@@ -153,12 +155,27 @@ def _normalize_response(raw: Any) -> TransportResponse:
 class HttpxTransport:
     """基于 httpx 的轻量 HTTP 传输层（无 p115client 时的默认降级实现）。"""
 
-    def __init__(self, *, timeout: float = 15.0, verify: bool = True) -> None:
+    def __init__(self, *, timeout: float = 20.0, verify: bool = True) -> None:
         if not HTTPX_AVAILABLE:
             raise ProviderError("httpx 未安装，无法启用 HTTP 传输层；请注入 MockTransport 或安装 httpx")
         self.timeout = timeout
         self.verify = verify
-        self._client = _httpx.Client(timeout=timeout, verify=verify, follow_redirects=True)
+        try:
+            timeout_cfg = _httpx.Timeout(
+                connect=min(10.0, float(timeout)),
+                read=float(timeout),
+                write=min(15.0, float(timeout)),
+                pool=min(10.0, float(timeout)),
+            )
+            limits = _httpx.Limits(max_keepalive_connections=10, max_connections=20)
+            self._client = _httpx.Client(
+                timeout=timeout_cfg,
+                verify=verify,
+                follow_redirects=True,
+                limits=limits,
+            )
+        except Exception:
+            self._client = _httpx.Client(timeout=timeout, verify=verify, follow_redirects=True)
 
     def request(
         self,
@@ -273,7 +290,7 @@ class P115RateLimitedClient:
         backoff_base: float = 1.0,
         backoff_max: float = 30.0,
         jitter: float = 0.25,
-        timeout: float = 15.0,
+        timeout: float = 20.0,
         sleep: Optional[Callable[[float], None]] = None,
         rng: Optional[random.Random] = None,
     ) -> None:
@@ -359,6 +376,8 @@ class P115RateLimitedClient:
         merged = {
             "User-Agent": self.user_agent,
             "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+            "Referer": "https://115.com/",
         }
         if self.cookie:
             merged["Cookie"] = self.cookie
@@ -374,6 +393,7 @@ class P115RateLimitedClient:
         params: Optional[dict[str, Any]] = None,
         data: Optional[dict[str, Any]] = None,
         headers: Optional[dict[str, str]] = None,
+        timeout: Optional[float] = None,
     ) -> TransportResponse:
         transport = self._transport
         if transport is None:
@@ -381,11 +401,12 @@ class P115RateLimitedClient:
             raise ProviderError(
                 f"115 客户端不可用（{status['message']}）；请安装 p115client/httpx 或注入 transport"
             )
+        attempt_timeout = self.timeout if timeout is None else max(0.1, float(timeout))
         kwargs = {
             "params": params,
             "data": data,
             "headers": self._headers(headers),
-            "timeout": self.timeout,
+            "timeout": attempt_timeout,
         }
         if hasattr(transport, "request"):
             raw = transport.request(method, url, **kwargs)
@@ -393,7 +414,9 @@ class P115RateLimitedClient:
             try:
                 raw = transport(method, url, **kwargs)
             except TypeError:
-                raw = transport(method, url, params=params, data=data, headers=kwargs["headers"])
+                raw = transport(
+                    method, url, params=params, data=data, headers=kwargs["headers"], timeout=attempt_timeout
+                )
         else:
             raise ProviderError("transport 必须实现 request() 或为可调用对象")
         return _normalize_response(raw)
@@ -408,20 +431,30 @@ class P115RateLimitedClient:
         headers: Optional[dict[str, str]] = None,
         base_url: str = WEBAPI_BASE,
         raise_on_error: bool = False,
+        timeout: Optional[float] = None,
+        max_retries: Optional[int] = None,
+        backoff_max: Optional[float] = None,
     ) -> dict[str, Any]:
-        """调用 115 API 并返回 JSON dict；风控/429/网络异常自动退避重试。"""
+        """调用 115 API 并返回 JSON dict；风控/429/网络异常自动退避重试。
+
+        ``timeout`` / ``max_retries`` / ``backoff_max`` 可按调用覆盖，用于把
+        特定请求（如签到）的最坏耗时严格约束在外层超时之内。
+        """
         if endpoint.startswith("http://") or endpoint.startswith("https://"):
             url = endpoint
         else:
             url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
-        attempts = self.max_retries + 1
+        retry_limit = self.max_retries if max_retries is None else max(0, int(max_retries))
+        attempts = retry_limit + 1
         last_error: Optional[Exception] = None
         for attempt in range(attempts):
             self._acquire()
             with self._lock:
                 self.stats["requests"] += 1
             try:
-                response = self._call_transport(method, url, params=params, data=data, headers=headers)
+                response = self._call_transport(
+                    method, url, params=params, data=data, headers=headers, timeout=timeout
+                )
                 payload: Any
                 try:
                     payload = response.json()
@@ -431,16 +464,22 @@ class P115RateLimitedClient:
                     self.stats["risk_controls"] += 1
                     retry_after = _parse_retry_after(response.headers)
                     if attempt < attempts - 1:
-                        self._backoff(attempt, retry_after=retry_after, risk=True)
+                        self._backoff(attempt, retry_after=retry_after, risk=True, max_delay=backoff_max)
                         continue
                     raise ProviderRiskControlError("115 接口触发 429 限流", code=429, retry_after=retry_after)
+                if response.status_code in (401, 403):
+                    message = _payload_message(payload) or response.text[:200]
+                    raise ProviderError(f"115 认证失败 HTTP {response.status_code}: {message}")
                 if response.status_code >= 500:
                     raise ProviderError(f"115 服务端异常 HTTP {response.status_code}")
+                if response.status_code >= 400:
+                    message = _payload_message(payload) or response.text[:200]
+                    raise ProviderError(f"115 接口异常 HTTP {response.status_code}: {message}")
                 if is_risk_control_response(payload):
                     self.stats["risk_controls"] += 1
                     code = payload.get("errno") or payload.get("code") if isinstance(payload, dict) else None
                     if attempt < attempts - 1:
-                        self._backoff(attempt, risk=True)
+                        self._backoff(attempt, risk=True, max_delay=backoff_max)
                         continue
                     raise ProviderRiskControlError(
                         f"115 风控拦截: {payload.get('message') or payload.get('msg') or code}",
@@ -456,27 +495,40 @@ class P115RateLimitedClient:
             except ProviderError as exc:
                 last_error = exc
                 if attempt < attempts - 1:
-                    self._backoff(attempt)
+                    self._backoff(attempt, max_delay=backoff_max)
                     continue
                 raise
             except Exception as exc:  # 网络异常（超时/连接错误等）
                 last_error = exc
                 if attempt < attempts - 1:
-                    self._backoff(attempt, network=True)
+                    self._backoff(attempt, network=True, max_delay=backoff_max)
                     continue
+                if _is_timeout_exception(exc):
+                    raise ProviderError(f"115 网络请求失败（请求超时）: {type(exc).__name__}: {exc}") from exc
                 raise ProviderError(f"115 网络请求失败: {type(exc).__name__}: {exc}") from exc
         raise ProviderError(f"115 请求失败: {last_error}")
 
-    def _backoff(self, attempt: int, *, retry_after: Optional[float] = None, risk: bool = False, network: bool = False) -> None:
+    def _backoff(
+        self,
+        attempt: int,
+        *,
+        retry_after: Optional[float] = None,
+        risk: bool = False,
+        network: bool = False,
+        max_delay: Optional[float] = None,
+    ) -> None:
         with self._lock:
             self.stats["retries"] += 1
+        limit = self.backoff_max if max_delay is None else max(0.0, float(max_delay))
         if retry_after is not None and retry_after >= 0:
-            delay = min(retry_after, self.backoff_max)
+            delay = min(retry_after, limit)
         else:
             base = self.backoff_base * (2 ** attempt)
-            delay = min(self.backoff_max, base)
+            delay = min(limit, base)
         if self.jitter > 0:
             delay += self._rng.uniform(0, delay * self.jitter)
+        if max_delay is not None and delay > limit:
+            delay = limit
         if delay > 0:
             self._sleep(delay)
 
@@ -496,6 +548,67 @@ class P115RateLimitedClient:
                     pass
             if self._owns_transport:
                 self._transport = None
+
+
+def _payload_message(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return str(payload or "").strip()
+    for key in ("message", "msg", "error", "error_msg", "desc"):
+        value = payload.get(key)
+        if value:
+            return str(value)
+    return ""
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    name = type(exc).__name__.lower()
+    if "timeout" in name:
+        return True
+    text = str(exc).lower()
+    return "timed out" in text or "timeout" in text
+
+
+def is_auth_expired_payload(payload: Any) -> bool:
+    """识别 115 Cookie 失效 / 未登录响应。"""
+    if not isinstance(payload, dict):
+        return False
+    for key in ("errno", "errNo", "errcode", "code", "error_code"):
+        try:
+            value = payload.get(key)
+            if value is not None and int(value) in AUTH_EXPIRED_CODES:
+                return True
+        except (TypeError, ValueError):
+            pass
+    if payload.get("state") is False:
+        message = _payload_message(payload).lower()
+        if any(word in message for word in ("重新登录", "登录超时", "请先登录", "未登录", "cookie", "登录失效")):
+            return True
+    return False
+
+
+def map_p115_error(payload: Any, operation: str = "请求") -> tuple[Optional[str], bool]:
+    """将 115 错误响应映射为中文提示，返回 ``(message, is_auth_error)``。"""
+    if not isinstance(payload, dict):
+        return (str(payload or "").strip() or f"115 {operation}失败", False)
+    code = None
+    for key in ("errno", "errNo", "errcode", "code", "error_code"):
+        value = payload.get(key)
+        if value not in (None, "", 0, "0"):
+            try:
+                code = int(value)
+            except (TypeError, ValueError):
+                code = None
+            if code is not None:
+                break
+    raw_message = _payload_message(payload) or (f"错误码 {code}" if code is not None else "未知错误")
+    if is_risk_control_response(payload):
+        suffix = f"（errno={code}）" if code is not None else ""
+        return (f"115 {operation}触发风控拦截: {raw_message}{suffix}", False)
+    if is_auth_expired_payload(payload):
+        suffix = f"（errno={code}）" if code is not None else ""
+        return (f"115 Cookie 已失效，请重新登录: {raw_message}{suffix}", True)
+    suffix = f"（errno={code}）" if code is not None else ""
+    return (f"115 {operation}失败: {raw_message}{suffix}", False)
 
 
 def _parse_retry_after(headers: dict[str, str]) -> Optional[float]:

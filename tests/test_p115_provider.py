@@ -509,15 +509,21 @@ def test_checkin_failure_paths_and_auth_guard():
     notifications: list[str] = []
 
     def checkin_fn(**kwargs):
-        return {"state": False, "message": "今日已签"}
+        return {"state": False, "message": "服务器开小差了"}
 
     service = P115CheckinService(notify=notifications.append, checkin_fn=checkin_fn)
     result = service.perform_checkin("acc1", today="2025-02-01")
     assert result.success is False
-    assert "今日已签" in result.message
+    assert "服务器开小差了" in result.message
     assert notifications and "失败" in notifications[0]
     # 失败不记为已签到，可重试
     assert service.already_checked("acc1", today="2025-02-01") is False
+
+    # 上游明确提示今日已签到 -> 幂等成功
+    already_service = P115CheckinService(checkin_fn=lambda **k: {"state": False, "message": "今日已签到"})
+    already = already_service.perform_checkin("acc1", today="2025-02-01", notify=False)
+    assert already.success is True
+    assert "今日已签到" in already.message
 
     # 未认证会话无 client
     unauth = AuthSession(provider="p115", account_id="acc2", authenticated=False)
@@ -533,11 +539,19 @@ def test_checkin_failure_paths_and_auth_guard():
 
     # 注入 client.call 正常与异常
     class GoodClient:
+        def __init__(self):
+            self.calls = 0
+
         def call(self, endpoint, **kwargs):
-            assert endpoint == "users/checkin"
+            assert "points_sign" in endpoint
+            self.calls += 1
+            if str(kwargs.get("method", "GET")).upper() == "GET":
+                return {"state": True, "data": {"is_sign_today": 0}}
             return {"state": True, "data": {"reward": "1天会员", "points": 5}}
 
-    res3 = P115CheckinService().perform_checkin("acc4", client=GoodClient(), today="2025-02-02")
+    res3 = P115CheckinService().perform_checkin(
+        "acc4", client=GoodClient(), cookie=_fake_cookie("100000009"), today="2025-02-02"
+    )
     assert res3.success is True
     assert res3.reward == "1天会员"
     assert res3.points_delta == 5
@@ -617,10 +631,15 @@ def test_p115_provider_capabilities_and_auth():
 
 def test_p115_provider_account_info_and_directory():
     responses = {
-        "users/info": {
+        "user/info": {
             "state": True,
             "data": {
                 "user_id": "10001", "nickname": "离线用户", "vip": 1,
+            },
+        },
+        "files/index_info": {
+            "state": True,
+            "data": {
                 "space_info": {"all_total": {"size": 2048}, "all_use": {"size": 512}},
             },
         },
@@ -747,8 +766,13 @@ def test_p115_provider_qr_and_checkin_integration():
     assert confirmed.status == "confirmed"
     assert provider.cookie
 
-    # checkin 走注入客户端
-    client = FakeProviderClient({"users/checkin": {"state": True, "data": {"reward": "r", "points": 1}}})
+    # checkin 走注入客户端（GET 查询状态 -> POST 携带签名签到）
+    def _checkin_response(kwargs):
+        if str(kwargs.get("method", "GET")).upper() == "GET":
+            return {"state": True, "data": {"is_sign_today": 0, "continuous_day": 2}}
+        return {"state": True, "data": {"reward": "r", "points": 1}}
+
+    client = FakeProviderClient({"android/2.0/user/points_sign": _checkin_response})
     checkin_provider = P115Provider(account_id="acc2", client=client)
     result = checkin_provider.checkin(_session("acc2"))
     assert result.success is True

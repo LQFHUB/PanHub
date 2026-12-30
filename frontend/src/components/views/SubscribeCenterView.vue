@@ -1,5 +1,5 @@
 <template>
-  <div class="ph-page">
+  <div class="ph-page panhub-ui">
     <!-- 统一简洁页头 + 双子标签切换 -->
     <div class="ph-page-header">
       <div class="d-flex flex-wrap align-center ga-3">

@@ -88,7 +88,10 @@ try:  # 相对导入（作为插件包加载）
         MediaRefreshConfig,
         MediaWarpConfig,
         PanHubConfig,
+        ProviderAuthError,
+        ProviderError,
         ProviderRegistry,
+        ProviderRiskControlError,
         RetryConfig,
         StrmMappingConfig,
         SyncConfig,
@@ -111,6 +114,8 @@ try:  # 相对导入（作为插件包加载）
         PosterProxyError,
         fetch_poster_image,
         get_discover_meta,
+        resolve_tmdb_settings,
+        tmdb_host_status,
     )
     from .search.http import validate_http_url
     from .services import (
@@ -141,7 +146,10 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         MediaRefreshConfig,
         MediaWarpConfig,
         PanHubConfig,
+        ProviderAuthError,
+        ProviderError,
         ProviderRegistry,
+        ProviderRiskControlError,
         RetryConfig,
         StrmMappingConfig,
         SyncConfig,
@@ -164,6 +172,8 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         PosterProxyError,
         fetch_poster_image,
         get_discover_meta,
+        resolve_tmdb_settings,
+        tmdb_host_status,
     )
     from search.http import validate_http_url
     from services import (
@@ -196,6 +206,41 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):  # pragma: no cove
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         return None
+
+
+# 容器环境中常见的通用挂载点（仅动态探测存在且可读者，绝不包含个人路径）
+LOCAL_DIR_QUICK_ROOT_CANDIDATES: Tuple[str, ...] = (
+    "/", "/media", "/data", "/mnt", "/downloads", "/config",
+)
+
+
+def _normalize_local_browse_path(raw: Any) -> str:
+    """严格校验并规范化本地目录浏览路径，拦截空字节与路径注入。"""
+    if raw is None:
+        return "/"
+    if not isinstance(raw, str):
+        raise ValueError("路径必须为字符串")
+    text = raw.strip()
+    if not text:
+        return "/"
+    if "\x00" in text:
+        raise ValueError("路径包含非法空字节")
+    if "\\" in text:
+        raise ValueError("路径包含非法反斜杠")
+    if not text.startswith("/"):
+        raise ValueError("路径必须为绝对路径")
+    if len(text) > 2 and text.startswith("/") and ":" in text.split("/")[1]:
+        raise ValueError("路径包含非法盘符注入")
+    segments: List[str] = []
+    for segment in text.split("/"):
+        if segment == "":
+            continue
+        if segment in (".", ".."):
+            raise ValueError("路径不允许包含 . 或 .. 路径穿越")
+        if any(ord(ch) < 32 for ch in segment):
+            raise ValueError("路径包含非法控制字符")
+        segments.append(segment)
+    return "/" + "/".join(segments)
 
 
 def _validate_model_constraints(model_cls: Any, value: Any) -> str:
@@ -365,7 +410,7 @@ class PanHub(_PluginBase):
         "Phase 2 新增跨源（PanSou/Telegram）资源搜索、115 转存、独立洗版订阅与豆瓣/TMDB 榜单订阅。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.3.0"
+    plugin_version = "0.4.0"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -800,7 +845,10 @@ class PanHub(_PluginBase):
         data.setdefault("search", {})
         data.setdefault("transfer", {})
         data.setdefault("subscriptions", {})
-        data.setdefault("charts", {})
+        charts = data.setdefault("charts", {})
+        if isinstance(charts, dict):
+            for legacy_key in ("tmdb_api_key", "tmdb_bearer_token", "tmdb_token"):
+                charts.pop(legacy_key, None)
         data.setdefault("notify", {})
         return data
 
@@ -940,6 +988,7 @@ class PanHub(_PluginBase):
             elif section_name == "charts":
                 keep_secret("charts", incoming, "tmdb_api_key")
                 keep_secret("charts", incoming, "tmdb_bearer_token")
+                keep_secret("charts", incoming, "tmdb_token")
                 keep_secret("charts", incoming, "douban_frodo_api_key")
             elif section_name == "notify":
                 keep_secret("notify", incoming, "webhook_token")
@@ -1072,6 +1121,21 @@ class PanHub(_PluginBase):
         except Exception as exc:
             _LOGGER.debug("PanHub 获取驱动实例失败: %s", exc)
             return None
+
+    def _refresh_life_watcher_accounts(self) -> None:
+        """账号新增/导入/删除后热更新 LifeEventWatcher 监听账号列表。"""
+        watcher = getattr(self, "_life_watcher", None)
+        if watcher is None:
+            return
+        accounts = list(_field(self._config, "accounts", []) or [])
+        updater = getattr(watcher, "update_accounts", None)
+        if not callable(updater):
+            updater = getattr(watcher, "refresh_accounts", None)
+        if callable(updater):
+            try:
+                updater(accounts)
+            except Exception as exc:
+                _LOGGER.warning("刷新生活事件监听账号失败: %s", exc)
 
     def _rebuild_provider(self, account: Any) -> Any:
         """重建指定账号的驱动运行时实例与会话缓存。"""
@@ -1481,6 +1545,7 @@ class PanHub(_PluginBase):
         )
         self._rebuild_provider(account)
         self._persist_config()
+        self._refresh_life_watcher_accounts()
         message = "Cookie 校验成功" if ok else "Cookie 已保存"
         return self._ok(
             {
@@ -1511,7 +1576,7 @@ class PanHub(_PluginBase):
         info_data: Dict[str, Any] = {}
         warning = ""
         if provider is not None and session is not None and session.authenticated:
-            success, result = self._run_with_timeout(provider.get_account_info, session, timeout=2.5)
+            success, result = self._run_with_timeout(provider.get_account_info, session, timeout=20.0)
             if success and result is not None:
                 info_data = self._serialize_account_info(result, session)
             else:
@@ -1553,6 +1618,7 @@ class PanHub(_PluginBase):
         self._sessions = {k: v for k, v in self._sessions.items() if k[1] != target}
         self._account_meta.pop(target, None)
         self._persist_config()
+        self._refresh_life_watcher_accounts()
         message = "账号已移除（未删除任何网盘远端文件）"
         return self._ok({"account_id": target, "deleted": True, "message": message}, msg=message)
 
@@ -1750,6 +1816,7 @@ class PanHub(_PluginBase):
         self._account_meta_save(target_id, auth_status="valid", auth_error=None, last_check_at=int(time.time()))
         self._rebuild_provider(account)
         self._persist_config()
+        self._refresh_life_watcher_accounts()
         return target_id
 
     def api_cancel_qr(self, session_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -1800,7 +1867,7 @@ class PanHub(_PluginBase):
                 }
                 results.append(result_dict)
                 continue
-            success, result = self._run_with_timeout(provider.checkin, session, timeout=3.0)
+            success, result = self._run_with_timeout(provider.checkin, session, timeout=90.0)
             if success and result is not None:
                 result_dict = _serialize_dataclass(result)
             else:
@@ -3185,6 +3252,246 @@ class PanHub(_PluginBase):
             return self._domain_error(exc)
 
     # ------------------------------------------------------------------
+    # 网盘 / 本地目录浏览 API（目录选择器）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _local_quick_roots() -> List[Dict[str, str]]:
+        """动态探测实际存在且可读的通用容器挂载点。"""
+        roots: List[Dict[str, str]] = []
+        for candidate in LOCAL_DIR_QUICK_ROOT_CANDIDATES:
+            try:
+                if not os.path.isdir(candidate):
+                    continue
+                if not os.access(candidate, os.R_OK | os.X_OK):
+                    continue
+            except Exception:
+                continue
+            name = "/" if candidate == "/" else os.path.basename(candidate.rstrip("/")) or candidate
+            roots.append({"name": name, "path": candidate})
+        return roots
+
+    @staticmethod
+    def _local_browse_breadcrumbs(current_path: str) -> List[Dict[str, str]]:
+        crumbs: List[Dict[str, str]] = [{"name": "/", "path": "/"}]
+        acc = ""
+        for segment in [seg for seg in current_path.split("/") if seg]:
+            acc = f"{acc}/{segment}"
+            crumbs.append({"name": segment, "path": acc})
+        return crumbs
+
+    def api_browse_cloud(
+        self,
+        account_id: Optional[str] = None,
+        provider: Optional[str] = None,
+        parent_id: Any = "0",
+        path: Any = "/",
+        limit: Any = 200,
+        offset: Any = 0,
+    ) -> Dict[str, Any]:
+        """浏览网盘目录（仅返回文件夹），支持分页与排序回退。"""
+        if isinstance(account_id, dict):
+            req = account_id
+            account_id = req.get("account_id")
+            provider = req.get("provider", provider)
+            parent_id = req.get("parent_id", parent_id)
+            path = req.get("path", path)
+            limit = req.get("limit", limit)
+            offset = req.get("offset", offset)
+        try:
+            limit_i = int(limit if limit not in (None, "") else 200)
+            offset_i = int(offset if offset not in (None, "") else 0)
+        except (TypeError, ValueError):
+            return self._err("分页参数非法", 400)
+        if limit_i < 1 or limit_i > 500:
+            limit_i = max(1, min(500, limit_i))
+        if offset_i < 0:
+            offset_i = 0
+        provider_param = str(provider or "").strip()
+        if provider_param.lower() in {"", "115", "p115"}:
+            provider_norm = "p115" if provider_param else ""
+        else:
+            provider_norm = provider_param
+
+        account = None
+        if account_id not in (None, ""):
+            account = self._find_account(str(account_id))
+            if account is None:
+                return self._err("未找到指定账号", 4404, {"account_id": str(account_id)})
+        else:
+            candidates = [
+                acc for acc in list(_field(self._config, "accounts", []) or [])
+                if bool(_field(acc, "enabled", True))
+            ]
+            for acc in candidates:
+                acc_provider = str(_field(acc, "provider", "p115") or "p115")
+                if provider_norm and acc_provider != provider_norm:
+                    continue
+                auth = _field(acc, "auth", None)
+                if str(_field(auth, "cookie", "") or "").strip():
+                    account = acc
+                    break
+            if account is None and candidates:
+                if provider_norm:
+                    account = next(
+                        (acc for acc in candidates if str(_field(acc, "provider", "p115") or "p115") == provider_norm),
+                        None,
+                    )
+                else:
+                    account = candidates[0]
+            if account is None:
+                return self._err("未找到可用的网盘账号", 4404, {"account_id": "", "dirs": []})
+
+        account_id_str = str(_field(account, "id", "") or account_id or "")
+        account_provider = str(_field(account, "provider", "p115") or "p115")
+        if provider_norm and provider_norm != account_provider:
+            return self._err(f"账号 {account_id_str} 不支持网盘类型 {provider_norm}", 400)
+        account_name = str(_field(account, "name", "") or account_id_str)
+        provider_obj, session = self._get_provider_status(account)
+        if provider_obj is None:
+            return self._err("网盘驱动未初始化", 5001)
+        if session is None or not getattr(session, "authenticated", False):
+            return self._err("账号会话未认证或 Cookie 无效", 4001, {"account_id": account_id_str})
+        list_dirs = getattr(provider_obj, "list_dirs", None)
+        if not callable(list_dirs):
+            return self._err("当前驱动不支持目录列举", 5001, {"account_id": account_id_str})
+        try:
+            result = list_dirs(
+                session,
+                parent_id=str(parent_id if parent_id not in (None, "") else "0"),
+                path=str(path or "/"),
+                limit=limit_i,
+                offset=offset_i,
+            )
+        except ProviderAuthError as exc:
+            return self._err(str(exc) or "Cookie 已失效", 4001, {"account_id": account_id_str})
+        except ProviderRiskControlError as exc:
+            return self._err(str(exc) or "115 风控拦截", 429, {"account_id": account_id_str})
+        except ProviderError as exc:
+            return self._err(str(exc), 5002, {"account_id": account_id_str})
+        except Exception as exc:
+            return self._err(f"目录列举失败: {type(exc).__name__}: {exc}", 5001, {"account_id": account_id_str})
+
+        current_id_default = str(parent_id if parent_id not in (None, "") else "0")
+        data: Dict[str, Any] = {
+            "provider": str(getattr(provider_obj, "provider_id", "") or account_provider),
+            "account_id": account_id_str,
+            "account_name": account_name,
+            "current_id": current_id_default,
+            "current_path": str(path or "/"),
+            "parent_id": "0" if current_id_default == "0" else current_id_default,
+            "breadcrumbs": [],
+            "dirs": [],
+            "total": 0,
+            "has_more": False,
+            "offset": offset_i,
+            "limit": limit_i,
+        }
+        provider_parent_id: Optional[str] = None
+        if isinstance(result, dict):
+            if result.get("parent_id") not in (None, ""):
+                provider_parent_id = str(result.get("parent_id"))
+            for key in (
+                "current_id", "current_path", "breadcrumbs", "dirs",
+                "total", "has_more", "offset", "limit", "provider", "account_id", "account_name",
+            ):
+                if key in result and result[key] is not None:
+                    data[key] = result[key]
+        current_id_val = str(data.get("current_id") or current_id_default)
+        breadcrumbs_val = data.get("breadcrumbs") if isinstance(data.get("breadcrumbs"), list) else []
+        resolved_parent_id = provider_parent_id
+        if resolved_parent_id in (None, ""):
+            if current_id_val == "0":
+                resolved_parent_id = "0"
+            elif len(breadcrumbs_val) >= 2 and isinstance(breadcrumbs_val[-2], dict):
+                resolved_parent_id = str(breadcrumbs_val[-2].get("id") or "0")
+            else:
+                resolved_parent_id = "0"
+        if current_id_val != "0" and resolved_parent_id == current_id_val:
+            resolved_parent_id = "0"
+        data["current_id"] = current_id_val
+        data["parent_id"] = resolved_parent_id or "0"
+        return self._ok(data)
+
+    def api_browse_local(self, path: Any = "/") -> Dict[str, Any]:
+        """安全浏览服务器本地目录（仅返回目录，严格拦截非法路径）。"""
+        if isinstance(path, dict):
+            path = path.get("path", "/")
+        try:
+            current = _normalize_local_browse_path(path)
+        except ValueError as exc:
+            return self._err(
+                f"非法路径: {exc}",
+                400,
+                {"current_path": "", "dirs": [], "quick_roots": self._local_quick_roots()},
+            )
+        quick_roots = self._local_quick_roots()
+        try:
+            if not os.path.exists(current):
+                return self._err(
+                    "目录不存在",
+                    4404,
+                    {"current_path": current, "parent_path": "/", "breadcrumbs": [],
+                     "dirs": [], "quick_roots": quick_roots},
+                )
+            if not os.path.isdir(current):
+                return self._err(
+                    "目标路径不是目录",
+                    400,
+                    {"current_path": current, "parent_path": "/", "breadcrumbs": [],
+                     "dirs": [], "quick_roots": quick_roots},
+                )
+        except (OSError, ValueError) as exc:
+            return self._err(f"目录不可访问: {exc}", 403, {"current_path": current, "dirs": []})
+        dirs: List[Dict[str, str]] = []
+        try:
+            with os.scandir(current) as iterator:
+                entries = list(iterator)
+        except PermissionError:
+            return self._err(
+                "无权限访问该目录",
+                403,
+                {"current_path": current, "parent_path": "/",
+                 "breadcrumbs": self._local_browse_breadcrumbs(current),
+                 "dirs": [], "quick_roots": quick_roots},
+            )
+        except OSError as exc:
+            return self._err(
+                f"目录读取失败: {exc}",
+                403,
+                {"current_path": current, "parent_path": "/",
+                 "breadcrumbs": self._local_browse_breadcrumbs(current),
+                 "dirs": [], "quick_roots": quick_roots},
+            )
+        for entry in entries:
+            try:
+                name = str(getattr(entry, "name", "") or "")
+                if not name or "\x00" in name:
+                    continue
+                if not entry.is_dir():
+                    continue
+                full_path = f"/{name}" if current == "/" else f"{current.rstrip('/')}/{name}"
+                # 真实存在的目录若不可读则安全跳过；隐藏 MockEntry 无真实路径时不做存在性误判
+                try:
+                    if os.path.exists(full_path) and not os.access(full_path, os.R_OK | os.X_OK):
+                        continue
+                except Exception:
+                    continue
+                dirs.append({"name": name, "path": full_path})
+            except (PermissionError, OSError, ValueError):
+                continue
+            except Exception:
+                continue
+        dirs.sort(key=lambda item: item["name"].lower())
+        parent_path = "/" if current == "/" else (os.path.dirname(current) or "/")
+        return self._ok({
+            "current_path": current,
+            "parent_path": parent_path,
+            "breadcrumbs": self._local_browse_breadcrumbs(current),
+            "dirs": dirs,
+            "quick_roots": quick_roots,
+        })
+
+    # ------------------------------------------------------------------
     # 影视榜单发现与海报安全代理 API
     # ------------------------------------------------------------------
     def api_discover_meta(self) -> Dict[str, Any]:
@@ -3491,8 +3798,16 @@ class PanHub(_PluginBase):
     # 配置读取 / 保存 API（兼容前端显式调用）
     # ------------------------------------------------------------------
     def api_get_config(self) -> Dict[str, Any]:
-        """获取脱敏后的插件配置。"""
-        return self._ok({"config": self._public_config(), "enabled": bool(self._enabled)})
+        """获取脱敏后的插件配置（含只读 TMDB 宿主配置状态）。"""
+        try:
+            status = tmdb_host_status(resolve_tmdb_settings(self._config))
+        except Exception:
+            status = tmdb_host_status(False)
+        return self._ok({
+            "config": self._public_config(),
+            "enabled": bool(self._enabled),
+            "tmdb_host_status": status,
+        })
 
     def api_save_config(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """保存并重新加载插件配置（保留未重新填写的敏感凭据）。"""
@@ -3915,6 +4230,21 @@ class PanHub(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "分页查询订阅命中记录",
+            },
+            # ---- v0.4.0: 目录选择器（网盘 / 本地） ----
+            {
+                "path": "/browse/cloud",
+                "endpoint": self.api_browse_cloud,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "浏览网盘目录（仅返回文件夹）",
+            },
+            {
+                "path": "/browse/local",
+                "endpoint": self.api_browse_local,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "安全浏览服务器本地目录（仅返回文件夹）",
             },
             # ---- v0.3.0: 影视榜单发现与海报代理 ----
             {

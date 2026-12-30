@@ -1,5 +1,5 @@
 <template>
-  <div class="ph-page">
+  <div class="ph-page panhub-ui">
     <!-- 简洁单行页头 -->
     <div class="ph-page-header">
       <div class="d-flex align-center ga-2">
@@ -49,7 +49,7 @@
           variant="outlined"
           density="compact"
           clearable
-          hide-details
+          hide-details="auto"
           class="flex-grow-1"
           @keyup.enter="handleSearch(1)"
         />
@@ -71,9 +71,9 @@
         <v-btn
           color="primary"
           variant="flat"
-          size="default"
+          size="small"
           prepend-icon="mdi-magnify"
-          class="px-5 flex-shrink-0"
+          class="px-4 flex-shrink-0"
           :loading="searching"
           @click="handleSearch(1)"
         >
@@ -110,7 +110,7 @@
               multiple
               density="compact"
               variant="outlined"
-              hide-details
+              hide-details="auto"
               placeholder="全部网盘"
               style="min-width: 150px; max-width: 240px;"
             >
@@ -146,6 +146,7 @@
             color="primary"
             density="compact"
             hide-details
+            inset
           />
         </div>
       </div>
@@ -291,8 +292,8 @@
 
     <!-- ==================== 弹窗：转存历史 ==================== -->
     <v-dialog v-model="historyDialogOpen" max-width="860" scrollable>
-      <v-card rounded="lg">
-        <v-card-title class="d-flex align-center justify-space-between px-4 py-3">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="d-flex align-center justify-space-between px-4 py-2">
           <div class="d-flex align-center ga-2">
             <v-icon icon="mdi-history" color="primary" size="20" />
             <span class="text-subtitle-1 font-weight-bold">转存历史</span>
@@ -318,7 +319,7 @@
         </v-card-title>
         <v-divider />
 
-        <div class="px-4 py-3">
+        <div class="px-4 py-2">
           <v-row dense align="center">
             <v-col cols="12" sm="6">
               <v-text-field
@@ -328,7 +329,7 @@
                 density="compact"
                 variant="outlined"
                 clearable
-                hide-details
+                hide-details="auto"
                 @keyup.enter="fetchHistory(1)"
               />
             </v-col>
@@ -340,7 +341,7 @@
                 density="compact"
                 variant="outlined"
                 clearable
-                hide-details
+                hide-details="auto"
                 @update:model-value="fetchHistory(1)"
               />
             </v-col>
@@ -348,6 +349,7 @@
               <v-btn
                 color="primary"
                 variant="tonal"
+                size="small"
                 block
                 :loading="historyLoading"
                 @click="fetchHistory(1)"
@@ -444,8 +446,8 @@
 
     <!-- ==================== 弹窗：分享文件预览 ==================== -->
     <v-dialog v-model="previewDialog.open" max-width="640">
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>分享文件预览</span>
           <v-chip v-if="previewDialog.data?.share_code" size="x-small" variant="tonal" color="primary">
             {{ previewDialog.data.share_code }}
@@ -514,20 +516,23 @@
     </v-dialog>
 
     <!-- ==================== 弹窗：一键转存 ==================== -->
-    <v-dialog v-model="transferDialog.open" max-width="540">
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center ga-2">
-          <v-icon icon="mdi-cloud-download-outline" color="primary" size="20" />
-          <span>一键转存到网盘</span>
+    <v-dialog v-model="transferDialog.open" max-width="560">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
+          <div class="d-flex align-center ga-2">
+            <v-icon icon="mdi-cloud-download-outline" color="primary" size="20" />
+            <span>一键转存到网盘</span>
+          </div>
+          <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="transferDialog.open = false" />
         </v-card-title>
         <v-divider />
-        <v-card-text class="pt-4">
+        <v-card-text class="pa-4">
           <v-alert
             v-if="transferDialog.result"
             :type="transferDialog.result.type"
             variant="tonal"
-            density="comfortable"
-            class="mb-4"
+            density="compact"
+            class="mb-3 text-caption"
           >
             {{ transferDialog.result.message }}
           </v-alert>
@@ -572,6 +577,7 @@
                 variant="outlined"
                 clearable
                 hide-details="auto"
+                @update:model-value="transferDialog.form.target_cid = '0'"
               />
             </v-col>
             <v-col cols="12" sm="6">
@@ -587,15 +593,28 @@
             </v-col>
 
             <v-col cols="12">
-              <v-text-field
-                v-model="transferDialog.form.target_path"
-                label="目标保存目录"
-                placeholder="/影视/电影"
-                prepend-inner-icon="mdi-folder-outline"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
+              <div class="d-flex align-center ga-2">
+                <v-text-field
+                  v-model="transferDialog.form.target_path"
+                  label="目标保存目录"
+                  placeholder="/影视/电影"
+                  prepend-inner-icon="mdi-folder-outline"
+                  density="compact"
+                  variant="outlined"
+                  hide-details="auto"
+                  class="flex-grow-1"
+                />
+                <v-btn
+                  size="small"
+                  variant="tonal"
+                  color="primary"
+                  prepend-icon="mdi-folder-open-outline"
+                  class="flex-shrink-0"
+                  @click="transferDirPickerOpen = true"
+                >
+                  浏览网盘目录
+                </v-btn>
+              </div>
             </v-col>
 
             <v-col cols="12" sm="6">
@@ -609,13 +628,20 @@
               />
             </v-col>
             <v-col cols="12" sm="6" class="d-flex align-center">
-              <v-switch
-                v-model="transferDialog.form.create_subdir"
-                label="按片名建子目录"
-                color="primary"
-                density="compact"
-                hide-details
-              />
+              <div class="ph-switch-row w-100">
+                <div class="ph-switch-row__text">
+                  <div class="ph-switch-row__title">按片名建子目录</div>
+                </div>
+                <div class="ph-switch-row__control">
+                  <v-switch
+                    v-model="transferDialog.form.create_subdir"
+                    color="primary"
+                    density="compact"
+                    hide-details
+                    inset
+                  />
+                </div>
+              </div>
             </v-col>
 
             <v-col v-if="transferDialog.form.create_subdir" cols="12">
@@ -630,7 +656,7 @@
           </v-row>
         </v-card-text>
         <v-divider />
-        <v-card-actions class="px-4 py-3">
+        <v-card-actions class="px-4 py-2">
           <v-spacer />
           <v-btn variant="text" size="small" @click="transferDialog.open = false">关闭</v-btn>
           <v-btn
@@ -648,6 +674,20 @@
       </v-card>
     </v-dialog>
 
+    <DirectoryPickerDialog
+      v-model="transferDirPickerOpen"
+      :api="api"
+      :plugin-id="pluginId"
+      mode="cloud"
+      :account-id="transferDialog.form.account_id || transferOptions.default_account_id || ''"
+      :account-name="selectedTransferAccount?.name || ''"
+      :provider="selectedTransferAccount?.provider || 'p115'"
+      :initial-path="transferDialog.form.target_path || '/'"
+      :initial-cid="transferDialog.form.target_cid || '0'"
+      title="选择转存目标目录"
+      @select="onTransferDirSelected"
+    />
+
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
@@ -664,6 +704,7 @@ import {
   formatTimestamp,
 } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
+import DirectoryPickerDialog from "../dialogs/DirectoryPickerDialog.vue";
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -751,6 +792,8 @@ const previewDialog = reactive({
   data: null,
 });
 
+const transferDirPickerOpen = ref(false);
+
 const transferDialog = reactive({
   open: false,
   submitting: false,
@@ -764,6 +807,7 @@ const transferDialog = reactive({
     account_id: "",
     media_type: "",
     target_path: "/",
+    target_cid: "0",
     create_subdir: false,
     subdir_name: "",
     conflict_policy: "skip",
@@ -800,6 +844,21 @@ const transferAccountItems = computed(() =>
     value: acc.id,
   })),
 );
+
+const selectedTransferAccount = computed(() => {
+  const id = transferDialog.form.account_id || transferOptions.default_account_id;
+  return (
+    (transferOptions.accounts || []).find((acc) => acc.id === id) ||
+    transferOptions.accounts[0] ||
+    null
+  );
+});
+
+function onTransferDirSelected(sel) {
+  if (!sel) return;
+  transferDialog.form.target_path = sel.path || "/";
+  transferDialog.form.target_cid = sel.cid || "0";
+}
 
 function getClient() {
   return createPanHubClient(props.api, props.pluginId);
@@ -997,6 +1056,7 @@ function openTransferDialog(item) {
     account_id: transferOptions.default_account_id || transferOptions.accounts[0]?.id || "",
     media_type: mType,
     target_path: resolveDefaultPathByMediaType(mType),
+    target_cid: "0",
     create_subdir: false,
     subdir_name: "",
     conflict_policy: "skip",
@@ -1015,6 +1075,7 @@ function switchPreviewToTransfer() {
 
 function onTransferMediaTypeChange(val) {
   transferDialog.form.target_path = resolveDefaultPathByMediaType(val);
+  transferDialog.form.target_cid = "0";
 }
 
 async function submitTransfer() {

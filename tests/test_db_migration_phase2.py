@@ -429,14 +429,17 @@ def test_phase2_config_models_masking_and_compat():
     assert charts.min_rating == 7.5
     assert charts.year_min == 2001
     assert charts.tmdb_api_base == "https://api.themoviedb.org/3"
+    # 历史 tmdb 字段仍可兼容加载，但不再作为插件配置暴露
+    assert charts.tmdb_api_key == "tmdb-key"
+    assert charts.tmdb_bearer_token == "tmdb-bearer"
     charts_public = charts.public_dict()
-    assert charts_public["tmdb_api_key"] == "***"
-    assert charts_public["tmdb_api_key_masked"] is True
-    assert charts_public["tmdb_bearer_token"] == "***"
-    assert charts_public["tmdb_bearer_token_masked"] is True
+    assert "tmdb_api_key" not in charts_public
+    assert "tmdb_api_key_masked" not in charts_public
+    assert "tmdb_bearer_token" not in charts_public
+    assert "tmdb_bearer_token_masked" not in charts_public
     assert charts_public["douban_frodo_api_key"] == "***"
     assert charts_public["douban_frodo_api_key_masked"] is True
-    assert ChartsConfig().public_dict()["tmdb_api_key_masked"] is False
+    assert "tmdb_api_key_masked" not in ChartsConfig().public_dict()
 
     notify_public = NotifyConfig(webhook_token="hook-secret").public_dict()
     assert notify_public["webhook_token"] == "***"
@@ -475,7 +478,7 @@ def test_phase2_config_models_masking_and_compat():
         assert legacy_key in public
     assert public["search"]["pansou_password"] == "***"
     assert public["search"]["pansou_token"] == "***"
-    assert public["charts"]["tmdb_api_key"] == "***"
+    assert "tmdb_api_key" not in public["charts"]
     assert public["notify"]["webhook_token"] == "***"
     assert public["transfer"]["conflict_policy"] == "overwrite"
     assert public["transfer"]["auto_strm_sync"] is True
@@ -493,7 +496,7 @@ def test_phase2_config_models_masking_and_compat():
     dict_public = dict_config.public_dict()
     assert dict_public["search"]["pansou_password"] == "***"
     assert dict_public["search"]["pansou_headers"]["Authorization"] == "***"
-    assert dict_public["charts"]["tmdb_api_key"] == "***"
+    assert "tmdb_api_key" not in dict_public["charts"]
     assert dict_public["charts"]["min_rating"] == 8
 
     # TransferRequest 向后兼容新字段

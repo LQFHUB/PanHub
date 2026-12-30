@@ -316,8 +316,10 @@ def test_h2_redirect_preserves_whitelist_and_strips_auth_cookie_cross_origin():
 # H3：TMDB API Base 不允许私网
 # ---------------------------------------------------------------------------
 def test_h3_tmdb_api_base_rejects_private_address():
-    cfg = _transfer_config(charts={"tmdb_api_key": "k", "tmdb_api_base": "http://127.0.0.1:8080/3"})
-    client = TmdbChartClient(cfg, http=FakeHttp())
+    cfg = _transfer_config(charts={"tmdb_api_base": "http://127.0.0.1:8080/3"})
+    client = TmdbChartClient(
+        cfg, http=FakeHttp(), host_settings=SimpleNamespace(TMDB_API_KEY="k"),
+    )
     with pytest.raises(ChartError) as exc_info:
         client.fetch("trending")
     assert exc_info.value.code == 4504
@@ -723,9 +725,9 @@ def test_m10_genre_vote_count_filters_and_sort_by_discover_only():
              "vote_average": 8.0, "vote_count": 1000, "genre_ids": [10749]},
         ]
     }
-    cfg = _transfer_config(charts=ChartsConfig(enabled=True, tmdb_api_key="k"))
+    cfg = _transfer_config(charts=ChartsConfig(enabled=True))
     fake = FakeHttp({"https://api.themoviedb.org/3/movie/popular": payload})
-    tmdb = TmdbChartClient(cfg, http=fake)
+    tmdb = TmdbChartClient(cfg, http=fake, host_settings=SimpleNamespace(TMDB_API_KEY="k"))
     result = tmdb.fetch(
         "movie-popular", limit=10,
         filters={"sort_by": "vote_average.desc", "genre_ids": [878], "vote_count_gte": 500},

@@ -1,5 +1,5 @@
 <template>
-  <div class="panhub-charts">
+  <div class="panhub-charts panhub-ui">
     <!-- 精简工具条 -->
     <div class="ph-card pa-3 mb-4">
       <div class="d-flex flex-wrap align-center justify-space-between ga-3">
@@ -56,7 +56,7 @@
       density="compact"
       class="mb-4 text-caption"
     >
-      TMDB 凭据未配置，豆瓣榜单可正常使用；如需同步 TMDB 自动榜单，请在插件配置中填写 TMDB API Key。
+      TMDB 凭据未配置，豆瓣榜单可正常使用；如需同步 TMDB 自动榜单，请在 MoviePilot 系统设置中配置 TMDB API Key（PanHub 自动复用）。
     </v-alert>
 
     <!-- 列表状态 -->
@@ -125,6 +125,7 @@
                 color="primary"
                 density="compact"
                 hide-details
+                inset
                 :loading="togglingId === chart.id"
                 @update:model-value="(val) => handleToggleEnable(chart, val)"
               />
@@ -231,8 +232,8 @@
 
     <!-- ==================== 弹窗：同步日志 ==================== -->
     <v-dialog v-model="logsDialogOpen" max-width="800" scrollable>
-      <v-card rounded="lg">
-        <v-card-title class="d-flex align-center justify-space-between px-4 py-3">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="d-flex align-center justify-space-between px-4 py-2">
           <span class="text-subtitle-1 font-weight-bold">自动榜单同步日志</span>
           <div class="d-flex align-center ga-1">
             <v-btn size="small" icon="mdi-refresh" variant="text" :loading="logsLoading" @click="fetchLogs(logsPage)" />
@@ -292,10 +293,10 @@
 
     <!-- ==================== 弹窗：新建 / 编辑榜单规则 ==================== -->
     <v-dialog v-model="editorDialog.open" max-width="700" scrollable>
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>{{ editorDialog.isEdit ? "编辑自动榜单" : "新建自动榜单" }}</span>
-          <v-btn icon="mdi-close" variant="text" size="small" @click="editorDialog.open = false" />
+          <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="editorDialog.open = false" />
         </v-card-title>
         <v-divider />
         <v-card-text class="pa-4">
@@ -370,10 +371,12 @@
 
             <!-- 核心筛选区块 -->
             <v-col cols="12" class="my-1">
-              <div class="ph-card pa-3">
-                <div class="text-caption font-weight-bold mb-2 d-flex align-center ga-1">
-                  <v-icon icon="mdi-filter-check-outline" size="16" color="primary" />
-                  <span>筛选条件</span>
+              <div class="ph-section-card">
+                <div class="ph-section-title">
+                  <div class="d-flex align-center ga-1">
+                    <v-icon icon="mdi-filter-check-outline" size="16" color="primary" />
+                    <span>筛选条件</span>
+                  </div>
                 </div>
                 <v-row dense align="center">
                   <v-col cols="6" sm="4">
@@ -467,33 +470,56 @@
               />
             </v-col>
 
-            <v-col cols="12" class="d-flex flex-wrap ga-4 pt-1">
-              <v-switch
-                v-model="editorDialog.form.auto_subscribe"
-                label="自动建订阅"
-                color="primary"
-                density="compact"
-                hide-details
-              />
-              <v-switch
-                v-model="editorDialog.form.auto_transfer"
-                label="自动转存"
-                color="primary"
-                density="compact"
-                hide-details
-              />
-              <v-switch
-                v-model="editorDialog.form.enabled"
-                label="启用规则"
-                color="success"
-                density="compact"
-                hide-details
-              />
+            <v-col cols="12" class="pt-1">
+              <div class="ph-section-card pa-1">
+                <div class="ph-switch-row">
+                  <div class="ph-switch-row__text">
+                    <div class="ph-switch-row__title">自动建订阅</div>
+                  </div>
+                  <div class="ph-switch-row__control">
+                    <v-switch
+                      v-model="editorDialog.form.auto_subscribe"
+                      color="primary"
+                      density="compact"
+                      hide-details
+                      inset
+                    />
+                  </div>
+                </div>
+                <div class="ph-switch-row">
+                  <div class="ph-switch-row__text">
+                    <div class="ph-switch-row__title">自动转存</div>
+                  </div>
+                  <div class="ph-switch-row__control">
+                    <v-switch
+                      v-model="editorDialog.form.auto_transfer"
+                      color="primary"
+                      density="compact"
+                      hide-details
+                      inset
+                    />
+                  </div>
+                </div>
+                <div class="ph-switch-row">
+                  <div class="ph-switch-row__text">
+                    <div class="ph-switch-row__title">启用规则</div>
+                  </div>
+                  <div class="ph-switch-row__control">
+                    <v-switch
+                      v-model="editorDialog.form.enabled"
+                      color="success"
+                      density="compact"
+                      hide-details
+                      inset
+                    />
+                  </div>
+                </div>
+              </div>
             </v-col>
           </v-row>
         </v-card-text>
         <v-divider />
-        <v-card-actions class="px-4 py-3">
+        <v-card-actions class="px-4 py-2">
           <v-btn
             variant="tonal"
             color="info"
@@ -520,8 +546,8 @@
 
     <!-- ==================== 弹窗：榜单预览 ==================== -->
     <v-dialog v-model="previewDialog.open" max-width="860" scrollable>
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>榜单预览 · {{ previewDialog.title }}</span>
           <v-chip size="x-small" color="primary" variant="tonal">
             命中 {{ previewDialog.items.length }} 条

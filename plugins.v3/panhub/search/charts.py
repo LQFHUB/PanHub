@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 from urllib.parse import urlparse
 
+from .discover import _UNSET, SETUP_HINT_TMDB, resolve_tmdb_settings
 from .http import SearchHttpClient, validate_http_url
 from .types import config_value
 
@@ -735,23 +736,47 @@ class TmdbChartClient:
     CHARTS = TMDB_CHARTS
     DEFAULT_API_BASE = "https://api.themoviedb.org/3"
 
-    def __init__(self, config: Any, http: Optional[SearchHttpClient] = None) -> None:
+    def __init__(
+        self,
+        config: Any,
+        http: Optional[SearchHttpClient] = None,
+        *,
+        host_settings: Any = _UNSET,
+    ) -> None:
         self.config = config
-        self.api_key = str(config_value(config, "charts", "tmdb_api_key", "") or "").strip()
-        self.bearer_token = str(config_value(config, "charts", "tmdb_bearer_token", "") or "").strip()
-        self.api_base = str(
-            config_value(config, "charts", "tmdb_api_base", self.DEFAULT_API_BASE) or self.DEFAULT_API_BASE
-        ).strip().rstrip("/")
-        self.language = str(config_value(config, "charts", "tmdb_language", "zh-CN") or "zh-CN").strip()
-        self.region = str(config_value(config, "charts", "tmdb_region", "CN") or "CN").strip()
-        proxy = str(
-            config_value(config, "charts", "http_proxy", "")
-            or config_value(config, "search", "http_proxy", "")
-            or ""
+        self.host_settings = host_settings
+        self.http = http
+        self._resolved: dict[str, Any] = {}
+        self._refresh_tmdb_settings()
+
+    def _refresh_tmdb_settings(self) -> dict[str, Any]:
+        """每次调用动态解析宿主 MoviePilot TMDB 配置（历史插件字段不生效）。"""
+        try:
+            tmdb = resolve_tmdb_settings(self.config, self.host_settings)
+        except Exception:
+            tmdb = {
+                "api_key": "", "bearer_token": "", "api_base": self.DEFAULT_API_BASE,
+                "language": "zh-CN", "region": "CN", "proxy": "", "configured": False,
+            }
+        self._resolved = tmdb
+        self.api_key = str(tmdb.get("api_key") or "").strip()
+        self.bearer_token = str(tmdb.get("bearer_token") or "").strip()
+        self.api_base = str(tmdb.get("api_base") or self.DEFAULT_API_BASE).strip().rstrip("/")
+        self.api_key = str(tmdb.get("api_key") or "").strip()
+        self.language = str(
+            config_value(self.config, "charts", "tmdb_language", "")
+            or tmdb.get("language")
+            or "zh-CN"
         ).strip()
-        self.http = http or SearchHttpClient(timeout=20.0, proxy=proxy)
+        self.region = str(
+            config_value(self.config, "charts", "tmdb_region", "") or "CN"
+        ).strip()
+        if self.http is None:
+            self.http = SearchHttpClient(timeout=20.0, proxy=str(tmdb.get("proxy") or ""))
+        return tmdb
 
     def is_configured(self) -> bool:
+        self._refresh_tmdb_settings()
         return bool(self.api_key or self.bearer_token)
 
     def _validate_base(self) -> str:
@@ -826,8 +851,9 @@ class TmdbChartClient:
         key = TMDB_CHART_ALIASES.get(key, key)
         if key not in self.CHARTS:
             raise ChartError(f"不支持的 TMDB 榜单: {key}", code=4502)
-        if not self.is_configured():
-            raise ChartError("TMDB API 凭据未配置", code=4503)
+        self._refresh_tmdb_settings()
+        if not (self.api_key or self.bearer_token):
+            raise ChartError(SETUP_HINT_TMDB, code=4503)
         meta = self.CHARTS[key]
         base = self._validate_base()
         limit_i = max(1, int(limit or 20))

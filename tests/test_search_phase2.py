@@ -870,14 +870,14 @@ def test_tmdb_chart_parse_auth_mirror_and_discover_params():
         ],
     }
     config = _base_config(charts={
-        "tmdb_bearer_token": "bearer-xyz",
-        "tmdb_api_key": "api-key-abc",
         "tmdb_api_base": "https://tmdb.mirror.example/3",
         "tmdb_language": "zh-CN",
         "tmdb_region": "CN",
     })
+    from types import SimpleNamespace
+    host = SimpleNamespace(TMDB_API_KEY="host-api-key-abc")
     fake = FakeHttp({"https://tmdb.mirror.example/3/trending/all/week": tmdb_payload})
-    client = TmdbChartClient(config, http=fake)
+    client = TmdbChartClient(config, http=fake, host_settings=host)
     assert client.is_configured()
     items = client.fetch("trending", limit=10)
     assert len(items) == 2  # person 被跳过
@@ -896,14 +896,17 @@ def test_tmdb_chart_parse_auth_mirror_and_discover_params():
     call = fake.calls[-1]
     assert call["method"] == "GET"
     assert call["url"] == "https://tmdb.mirror.example/3/trending/all/week"
-    assert call["headers"]["Authorization"] == "Bearer bearer-xyz"
-    assert "api_key" not in call["params"]  # Bearer 优先
+    assert "Authorization" not in call["headers"]
+    assert call["params"]["api_key"] == "host-api-key-abc"
     assert call["params"]["language"] == "zh-CN"
     assert call["params"]["region"] == "CN"
 
     # api_key 模式 + discover 参数映射 + 后置过滤
     fake2 = FakeHttp({"https://api.themoviedb.org/3/discover/movie": tmdb_payload})
-    client2 = TmdbChartClient(_base_config(charts={"tmdb_api_key": "api-key-abc"}), http=fake2)
+    from types import SimpleNamespace as _SN
+    client2 = TmdbChartClient(
+        _base_config(), http=fake2, host_settings=_SN(TMDB_API_KEY="api-key-abc"),
+    )
     items2 = client2.fetch(
         "discover-movie",
         limit=10,
@@ -1078,7 +1081,10 @@ def test_chart_clients_apply_closed_interval_filters():
         ]
     }
     fake_tmdb = FakeHttp({"https://api.themoviedb.org/3/movie/popular": tmdb_payload})
-    tmdb = TmdbChartClient(_base_config(charts={"tmdb_api_key": "k"}), http=fake_tmdb)
+    from types import SimpleNamespace as _SN2
+    tmdb = TmdbChartClient(
+        _base_config(), http=fake_tmdb, host_settings=_SN2(TMDB_API_KEY="k"),
+    )
     tmdb_items = tmdb.fetch(
         "movie-popular", limit=20,
         filters={"year_min": 2020, "year_max": 2021, "min_rating": 7.0},

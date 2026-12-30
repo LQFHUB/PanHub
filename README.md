@@ -1,12 +1,13 @@
 # PanHub（网盘影视中枢）
 
-PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分）；v0.3.0 彻底修复 115 免依赖多终端扫码登录，新增侧边栏「影视榜单大厅」，并全面重构配置页、概览页与侧边栏信息架构。
+PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分）；v0.3.0 彻底修复 115 免依赖多终端扫码登录，新增侧边栏「影视榜单大厅」，并全面重构配置页、概览页与侧边栏信息架构；v0.4.0 修复 115 签到协议并补齐账号空间信息与生活事件热同步，新增网盘 / 本地可视化目录选择器，统一固定宽高零跳动模态壳层与紧凑精致表单，TMDB 配置直接复用 MoviePilot 系统设置。
 
 - 许可证：**GPL-3.0-or-later**（完整文本见 [`LICENSE`](LICENSE)，第三方致谢见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）
 - Phase 1 架构与接口契约：[`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md)
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
-- 插件版本：`0.3.0`
+- v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
+- 插件版本：`0.4.0`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -28,15 +29,23 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - **独立订阅与洗版**：支持关键词/媒体订阅 CRUD、立即执行与 Cron 自动追更；从标题/标签评估画质评分与集数，仅在首次命中、更高画质或更多集数时触发转存，其余记录为重复/低画质跳过；支持 `active / paused / completed` 状态。
 - **豆瓣 / TMDB 榜单订阅**：内置豆瓣热门/高分/最新等榜单与 TMDB 趋势/热门/高分/发现等榜单；支持 **年份闭区间（`year_min` ~ `year_max`）**、**最低评分（`min_rating`）**、无评分/无年份放行策略与关键词包含/排除；同步自动创建订阅并记录同步日志。
 - **侧边栏三入口**：`main`（PanHub 网盘中枢）、`search`（网盘资源搜索）、`subscribe`（网盘订阅），宿主分别按 `./AppPage`、`./AppPageSearch`、`./AppPageSubscribe` 联邦加载。
-- **配置与密钥脱敏扩展**：`search.pansou_password`、`search.pansou_token`、`search.pansou_headers` 中的敏感请求头、`charts.tmdb_api_key`、`charts.tmdb_bearer_token`、`charts.douban_frodo_api_key`、`notify.webhook_token` 均以 `***` 回传并在保存时防覆盖。
+- **配置与密钥脱敏扩展**：`search.pansou_password`、`search.pansou_token`、`search.pansou_headers` 中的敏感请求头、`charts.douban_frodo_api_key`、`notify.webhook_token` 均以 `***` 回传并在保存时防覆盖；TMDB 凭据统一复用 MoviePilot 系统设置，旧版 `charts.tmdb_api_key` / `charts.tmdb_bearer_token` 仅保留兼容占位、不再作为生效配置。
 
 ### v0.3.0 新增能力
 
 - **侧边栏三大核心入口**：`影视榜单大厅`（默认入口，豆瓣 / TMDB × 电影 / 剧集海报墙）、`网盘搜索`（跨源搜索与一键转存工作台）、`订阅管理`（追更订阅与自动榜单双子标签），三页共享统一视觉规范与简洁头部。
 - **115 免依赖多终端扫码登录**：后端不依赖 `p115client` 或 Python `qrcode` 库，纯 HTTP 对接 115 官方扫码协议，支持支付宝 / 微信小程序、安卓 / iOS / iPad、网页、TV、Windows / macOS / Linux 与鸿蒙等 11 种登录终端；前端使用 `qrcode` 包本地渲染高清纯白底黑码二维码（深色模式同样保证白底与 Quiet Zone），轮询超时平滑保持等待态，确认后自动校验并落盘账号。
 - **影视榜单多维实时筛选与海报代理**：电影 / 剧集严格分离，支持地区、年代（含年代区间与自定义 `year_min` / `year_max`）、最低评分、类型与排序实时筛选；海报统一走插件 `poster-proxy` 只读图片代理（严格域名白名单、SSRF 防护、不跟随重定向、`image/*` 类型与 5MB 上限、`Cache-Control` 日级缓存）；卡片支持一键搜网盘转存与一键保存为自动榜单订阅（`discover_custom`）。
-- **TMDB 自动复用宿主配置**：插件未单独填写 TMDB API Key 时，自动尝试复用 MoviePilot 宿主的 `TMDB_API_KEY`（及宿主可选镜像 / 代理设置）；宿主与插件均未配置时返回友好中文引导，不抛 500。
+- **TMDB 自动复用宿主配置**：自动复用 MoviePilot 系统设置中的 `TMDB_API_KEY`（及宿主可选镜像 `TMDB_API_DOMAIN` / `TMDB_IMAGE_DOMAIN` 与 `PROXY_HOST`）；宿主未配置时返回友好中文引导，不抛 500。
 - **配置页 5 分组 + 高级设置折叠**：配置页收束为「网盘账号 / STRM 与刷新 / 302 与 MediaWarp / 搜索与转存 / 榜单与通知」5 个直觉分组，进阶工程参数统一折叠进各分组底部「高级设置」；概览页改为极简状态驾驶舱（指标卡 + 快捷操作 + 最近任务），消除满屏技术字段。
+
+### v0.4.0 新增能力
+
+- **115 签到协议修复**：签到改走 `proapi.115.com/android/2.0/user/points_sign` 真实协议，先 GET 查询当日状态、未签到再以「UID + 时间戳」SHA1 token 签名 POST 领取；当日已签到按幂等成功返回，Cookie 失效 / 风控 / 超时均给出明确中文原因，单账号签到执行超时调整为 60 秒避免请求挂起。
+- **账号信息与空间 / 生活事件热同步**：账号刷新改用 `user/info` 获取昵称、VIP 与 UID，并通过 `files/index_info` 读取真实空间配额（失败回退用户信息内字段）；新增 / 扫码 / 导入 / 删除账号后热更新 `LifeEventWatcher.update_accounts`，保留既有同步游标与去重窗口，无需重启插件即可生效。
+- **网盘与本地可视化目录选择器**：`CloudProvider` 新增 `list_dirs` 契约，`P115Provider` 纯 HTTP 列举文件夹并自动处理排序不兼容回退（`aps.115.com/natsort/files.php`）；新增 `GET /browse/cloud` 与 `GET /browse/local`（均为 `auth: bear`），支持面包屑、分页、仅返回目录、当前层筛选、动态 `quick_roots`；本地浏览严格拦截空字节、反斜杠、相对路径、盘符注入与 `..` 路径穿越，不暴露个人路径。前端 `DirectoryPickerDialog.vue` 已接入配置页、订阅管理、网盘搜索与快捷转存弹窗等全部目录输入场景。
+- **固定宽高零跳动与紧凑精致 UI**：配置弹窗与插件主页面统一 `.panhub-modal-shell` 固定宽高壳层（桌面 `76vh` / 最小 `620px`，移动端 `85vh`），头部 / 标签 / 主体独立滚动区 / 底部固定，加载与错误态不再撑高抖动；`.panhub-ui` 作用域内统一 34px 紧凑输入框、8px 圆角与 13px 字号，严格限定命名空间，零宿主全局样式污染。
+- **TMDB 配置直接复用 MoviePilot 宿主**：插件内不再要求单独填写 TMDB API Key / Bearer Token；自动读取 MoviePilot 系统设置中的 `TMDB_API_KEY`、`TMDB_API_DOMAIN`、`TMDB_IMAGE_DOMAIN` 与 `PROXY_HOST`（未配置时回退宿主 `PROXY`）。配置页仅展示只读状态（已就绪 / 未配置）并在未配置时提示前往 MoviePilot 系统设置，旧字段保留向后兼容但不参与生效。
 
 ## 架构概览
 
@@ -49,6 +58,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 ├── docs/PHASE1_DESIGN.md            # Phase 1 架构与接口契约
 ├── docs/PHASE2_DESIGN.md            # Phase 2 架构与契约设计
 ├── docs/V03_DESIGN.md               # v0.3.0 问题根因、扫码协议、榜单发现与安全设计
+├── docs/V04_DESIGN.md               # v0.4.0 签到协议、目录选择器、固定壳层 UI 与 TMDB 宿主复用设计
 ├── frontend/                        # Vue 3 模块联邦前端源码（仅本地构建）
 └── plugins.v3/panhub/
     ├── __init__.py                  # PanHub(_PluginBase)：生命周期、API、服务、导航、命令
@@ -101,7 +111,7 @@ PanHub (__init__.py)
 3. 安装后在插件配置页完成：
    - `enabled`：插件总开关；
    - **账号**：新增账号后导入 115 Cookie（`UID` / `CID` / `SEID`），或使用「115 扫码登录」并选择登录终端（默认支付宝小程序，推荐且不互踢）扫码绑定；
-   - **STRM 映射**：配置云端远端路径 → 本地 STRM 目录、媒体类型、扩展名过滤、URL 模式与冲突策略；
+   - **STRM 映射**：配置云端远端路径 → 本地 STRM 目录、媒体类型、扩展名过滤、URL 模式与冲突策略；网盘目录与服务器本地目录均可通过可视化目录选择器逐级浏览 / 面包屑跳转 / 当前层筛选选定（本地模式提供通用快捷挂载点）；
    - **同步与生活事件**：全量 / 增量 Cron、生活事件监听开关与关注事件；
    - **302 网关**：对外可达基址、签名密钥（留空由后端自动生成并持久化）、token 与直链缓存 TTL；
    - **媒体库刷新**：服务器类型、Webhook 地址、API Key 与防抖参数；
@@ -109,13 +119,14 @@ PanHub (__init__.py)
    - **搜索（search）**：PanSou 地址（占位示例 `<PANSOU_BASE_URL>`，不写入个人地址）、登录用户名/密码/Token、自定义 Header 与扩展参数、频道/插件/网盘类型筛选、TG 公开频道名与抓取间隔、缓存 TTL 与结果上限；
    - **转存（transfer）**：默认账号、默认/电影/剧集目标目录、子目录创建、冲突策略、是否跳过已成功转存、是否在转存后触发增量 STRM 同步；
    - **独立订阅（subscriptions）**：Cron、单轮上限、默认来源与网盘类型、体积过滤、通知开关；
-   - **榜单订阅（charts）**：TMDB API Key / Bearer Token / 自定义镜像基址 / 语言与地区（TMDB API Key 留空时自动复用 MoviePilot 宿主 `TMDB_API_KEY`）、豆瓣取数模式（`search_subjects` / `frodo`）与可选 RSSHub 兜底、Cron、默认年份区间与最低评分；
+   - **榜单订阅（charts）**：TMDB 配置自动复用 MoviePilot 系统设置中的 `TMDB_API_KEY` / `TMDB_API_DOMAIN` / `PROXY_HOST`（**无需在 PanHub 插件内单独填写 TMDB API Key / Bearer Token**，配置页仅显示只读就绪状态；旧版插件字段仅保留兼容、不参与生效），可选自定义镜像基址（宿主未配置域名时兜底）、语言与地区、豆瓣取数模式（`search_subjects` / `frodo`）与可选 RSSHub 兜底、Cron、默认年份区间与最低评分；
    - **通知（notify）**：全局开关、宿主 `mtype` 与可选 Webhook 回退地址（含 Bearer Token）。
 
 ### 配置与密钥安全约定
 
 - Cookie、网关签名密钥、媒体服务器 API Key 仅在插件后端保存与使用；配置页与所有 GET API 返回脱敏值（如 `UID=***; CID=***; SEID=***`）。
-- 配置保存时，若前端未重新填写敏感字段（空字符串或 `***` 占位），后端会保留已有密钥，不会被空白覆盖；Phase 2 新增的 PanSou 密码/Token/敏感 Header、TMDB API Key/Bearer Token、豆瓣 frodo API Key 与 Webhook Token 同样适用。
+- 配置保存时，若前端未重新填写敏感字段（空字符串或 `***` 占位），后端会保留已有密钥，不会被空白覆盖；PanSou 密码/Token/敏感 Header、豆瓣 frodo API Key 与 Webhook Token 均适用。
+- TMDB 凭据统一由 MoviePilot 系统设置托管（`TMDB_API_KEY` / `TMDB_API_DOMAIN` / `TMDB_IMAGE_DOMAIN` / `PROXY_HOST`），仅在插件后端读取使用，不回传前端；插件配置页只读展示是否已就绪，不再提供独立填写入口。
 - 仓库内所有外部地址均为占位示例（如 `<PANSOU_BASE_URL>`），**零个人硬编码**：不包含个人内网 IP、个人路径、真实 Cookie/Token 或个人仓库凭据。
 - 配置 JSON Schema 与完整 API 路由清单见 [`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md) 第 4 节。
 
@@ -210,13 +221,22 @@ print('PanHub self-check OK')
 - 侧边栏三入口整页（`main` / `search` / `subscribe`）与 28 个 Phase 2 REST API
 - 详细设计见 [`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 
-### v0.3.0 体验重构（当前版本 0.3.0）
+### v0.3.0 体验重构
 
 - 彻底修复 115 扫码登录（纯 HTTP 协议 + 11 种终端选择 + 前端高清白底二维码）
 - 新增侧边栏「豆瓣 & TMDB 影视榜单大厅」：电影 / 剧集分离、多维实时筛选、安全海报代理、搜网盘转存与自动榜单订阅
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.4.0 稳定性与交互精修（当前版本 0.4.0）
+
+- 115 签到改用 `points_sign` 真实协议（状态查询 + token 签名 + 幂等防重 + 60 秒执行超时），账号信息与空间配额改由 `user/info` + `files/index_info` 获取
+- 新增 / 导入 / 扫码 / 删除账号后热同步 `LifeEventWatcher` 监听账号列表，不丢失游标与去重窗口
+- 新增网盘与本地可视化目录选择器（`GET /browse/cloud`、`GET /browse/local`，含路径安全校验与动态 `quick_roots`），全站目录输入统一接入 `DirectoryPickerDialog.vue`
+- 配置页与概览页统一固定宽高零跳动模态壳层（`.panhub-modal-shell`）与 `.panhub-ui` 紧凑精致表单规范
+- TMDB API Key 等凭据直接复用 MoviePilot 系统设置（`TMDB_API_KEY` / `TMDB_API_DOMAIN` / `PROXY_HOST`），无需在插件内重复填写
+- 详细设计见 [`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
 
 ### Phase 3（规划）
 

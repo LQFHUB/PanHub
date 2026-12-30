@@ -184,6 +184,17 @@ class LifeEventWatcher:
                 if account_id:
                     self._sources.append((provider_id, account_id, None))
 
+    def update_accounts(self, accounts: Optional[Iterable[Any]]) -> int:
+        """热更新监听账号列表（扫码/导入/删除账号后同步，不清空游标与去重窗口）。"""
+        with self._lock:
+            self._sources = []
+            self._parse_accounts(accounts)
+            return len(self._sources)
+
+    # 兼容别名
+    refresh_accounts = update_accounts
+    set_accounts = update_accounts
+
     def _resolve_provider_and_session(self, provider_id: str, account_id: str) -> tuple[Any, Any]:
         """通过同步服务/注册表/注入映射解析驱动与会话。"""
         if self.strm_sync is not None and hasattr(self.strm_sync, "_get_provider_and_session"):

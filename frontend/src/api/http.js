@@ -151,6 +151,22 @@ export function createPanHubClient(api, pluginId = "PanHub") {
       };
       return client.post("auth/p115/qrcode", body);
     },
+
+    /**
+     * 浏览网盘远程目录
+     * @param {{ account_id?: string, provider?: string, parent_id?: string, path?: string, limit?: number, offset?: number }} params
+     */
+    async browseCloudDirs(params = {}) {
+      return client.get("browse/cloud", params);
+    },
+
+    /**
+     * 浏览本地服务器目录
+     * @param {{ path?: string }} params
+     */
+    async browseLocalDirs(params = {}) {
+      return client.get("browse/local", params);
+    },
   };
 
   return client;
@@ -169,4 +185,12 @@ export function queryDiscover(api, params = {}, pluginId = "PanHub") {
 
 export function generateP115Qr(api, payload = {}, pluginId = "PanHub") {
   return createPanHubClient(api, pluginId).generateP115Qr(payload);
+}
+
+export function browseCloudDirs(api, params = {}, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).browseCloudDirs(params);
+}
+
+export function browseLocalDirs(api, params = {}, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).browseLocalDirs(params);
 }

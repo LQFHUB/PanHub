@@ -1,56 +1,57 @@
 <template>
-  <div class="panhub-config">
-    <v-card flat class="ph-card">
-      <!-- 顶部简洁页头 -->
-      <v-card-item class="py-3 px-4">
-        <template #prepend>
-          <v-avatar color="primary" variant="tonal" size="38">
-            <v-icon icon="mdi-hub-outline" size="22" />
-          </v-avatar>
-        </template>
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center ga-2">
-          <span>PanHub 插件配置</span>
-          <v-chip
-            size="x-small"
-            :color="form.enabled ? 'success' : 'warning'"
-            variant="tonal"
-          >
-            {{ form.enabled ? "已启用" : "已停用" }}
-          </v-chip>
-        </v-card-title>
-        <v-card-subtitle class="text-caption">
-          网盘账号 · STRM 与刷新 · 302 与 MediaWarp · 搜索转存 · 榜单通知
-        </v-card-subtitle>
-        <template #append>
+  <v-card flat class="panhub-modal-shell panhub-ui ph-card">
+    <!-- 统一固定高度顶栏（与 Page.vue 完全对齐） -->
+    <div class="panhub-modal-header">
+      <div class="d-flex align-center ga-3 ph-min-w-0">
+        <v-avatar color="primary" variant="tonal" size="34">
+          <v-icon icon="mdi-hub-outline" size="19" />
+        </v-avatar>
+        <div class="ph-min-w-0">
           <div class="d-flex align-center ga-2">
-            <v-btn
-              v-if="showSwitch"
+            <span class="ph-modal-title text-truncate">PanHub 插件配置</span>
+            <v-chip
+              size="x-small"
+              density="compact"
+              :color="form.enabled ? 'success' : 'warning'"
               variant="tonal"
-              size="small"
-              prepend-icon="mdi-view-dashboard-outline"
-              @click="emit('switch')"
             >
-              状态概览
-            </v-btn>
-            <v-btn
-              icon="mdi-close"
-              variant="text"
-              size="small"
-              title="关闭"
-              @click="emit('close')"
-            />
+              {{ form.enabled ? "已启用" : "已停用" }}
+            </v-chip>
           </div>
-        </template>
-      </v-card-item>
+          <div class="ph-modal-subtitle text-truncate">
+            网盘账号 · STRM 与刷新 · 302 与 MediaWarp · 搜索转存 · 榜单通知
+          </div>
+        </div>
+      </div>
 
-      <v-divider />
+      <div class="d-flex align-center ga-2 flex-shrink-0">
+        <v-btn
+          v-if="showSwitch"
+          variant="tonal"
+          size="small"
+          prepend-icon="mdi-view-dashboard-outline"
+          @click="emit('switch')"
+        >
+          状态概览
+        </v-btn>
+        <v-btn
+          icon="mdi-close"
+          variant="text"
+          size="small"
+          density="compact"
+          title="关闭"
+          @click="emit('close')"
+        />
+      </div>
+    </div>
 
-      <!-- 5 个直觉清晰的分组 Tab -->
+    <!-- 固定高度分组 Tab 栏 -->
+    <div class="panhub-modal-tabs">
       <v-tabs
         v-model="activeTab"
         color="primary"
-        density="comfortable"
-        class="px-3"
+        density="compact"
+        class="px-2"
         show-arrows
       >
         <v-tab value="accounts" prepend-icon="mdi-account-key-outline">
@@ -69,39 +70,42 @@
           榜单与通知
         </v-tab>
       </v-tabs>
+    </div>
 
-      <v-divider />
-
-      <v-card-text class="pa-4">
-        <v-window v-model="activeTab">
-          <!-- ==================== Tab 1: 网盘账号 ==================== -->
-          <v-window-item value="accounts">
-            <!-- 插件总开关 -->
-            <div class="ph-card pa-4 mb-4 d-flex flex-wrap align-center justify-space-between ga-3">
-              <div>
-                <div class="text-subtitle-2 font-weight-bold">启用 PanHub 插件</div>
-                <div class="text-caption text-medium-emphasis">
+    <!-- 唯一内容滚动区 -->
+    <div class="panhub-modal-body">
+      <v-window v-model="activeTab" :touch="false">
+        <!-- ==================== Tab 1: 网盘账号 ==================== -->
+        <v-window-item value="accounts">
+          <!-- 插件总开关 -->
+          <div class="ph-section-card">
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">启用 PanHub 插件</div>
+                <div class="ph-switch-row__desc">
                   关闭后将暂停定时 STRM 同步、每日签到、生活事件监听与 302 网关服务
                 </div>
               </div>
-              <v-switch
-                v-model="form.enabled"
-                color="primary"
-                hide-details
-                inset
-                :label="form.enabled ? '已启用' : '已停用'"
-              />
-            </div>
-
-            <!-- 操作栏 -->
-            <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
-              <div>
-                <div class="text-subtitle-2 font-weight-bold">网盘账号列表</div>
-                <div class="text-caption text-medium-emphasis">
-                  推荐使用 115 扫码登录，凭据在后端脱敏安全保存
-                </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.enabled"
+                  color="primary"
+                  density="compact"
+                  hide-details
+                  inset
+                />
               </div>
-              <div class="d-flex flex-wrap ga-2">
+            </div>
+          </div>
+
+          <!-- 网盘账号列表 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <div>
+                <span>网盘账号列表</span>
+                <span class="ph-section-hint ml-2">推荐使用 115 扫码登录，凭据在后端脱敏保存</span>
+              </div>
+              <div class="d-flex flex-wrap ga-1">
                 <v-btn
                   size="small"
                   color="primary"
@@ -146,11 +150,11 @@
               v-if="!form.accounts.length"
               type="info"
               variant="tonal"
-              density="comfortable"
+              density="compact"
               rounded="lg"
-              class="mb-2"
+              class="text-caption"
             >
-              尚未绑定网盘账号。点击上方「115 扫码登录」即可一秒绑定，或通过「导入 Cookie」手动配置。
+              尚未绑定网盘账号。点击右上角「115 扫码登录」即可一秒绑定，或通过「导入 Cookie」手动配置。
             </v-alert>
 
             <v-row v-else dense>
@@ -160,1714 +164,2049 @@
                 cols="12"
                 md="6"
               >
-                <v-card variant="outlined" rounded="lg" class="h-100 d-flex flex-column">
-                  <v-card-item class="pb-2">
-                    <template #prepend>
+                <v-card variant="outlined" rounded="lg" class="h-100 d-flex flex-column ph-acc-card">
+                  <div class="ph-acc-card__head">
+                    <div class="d-flex align-center ga-2 ph-min-w-0">
                       <v-avatar
                         :color="acc.enabled ? 'primary' : 'grey'"
                         variant="tonal"
-                        size="36"
+                        size="30"
                       >
-                        <v-icon icon="mdi-cloud-outline" size="20" />
+                        <v-icon icon="mdi-cloud-outline" size="16" />
                       </v-avatar>
-                    </template>
-                    <v-card-title class="text-subtitle-2 font-weight-bold d-flex align-center ga-2 flex-wrap">
-                      <span>{{ acc.name || "未命名账号" }}</span>
-                      <v-chip size="x-small" variant="tonal" color="primary">
-                        {{ providerLabel(acc.provider) }}
-                      </v-chip>
-                      <v-chip
-                        v-if="remoteAccountInfo(acc.id)?.info?.vip"
-                        size="x-small"
-                        color="amber-darken-2"
-                        variant="tonal"
-                      >
-                        VIP
-                      </v-chip>
-                    </v-card-title>
-                    <v-card-subtitle class="text-caption">
-                      {{ remoteAccountInfo(acc.id)?.info?.nickname || acc.id.slice(0, 8) }}
-                    </v-card-subtitle>
-                    <template #append>
-                      <v-chip
-                        size="x-small"
-                        :color="authStatusColor(remoteAccountInfo(acc.id)?.auth_status)"
-                        variant="tonal"
-                      >
-                        {{ authStatusLabel(remoteAccountInfo(acc.id)?.auth_status) }}
-                      </v-chip>
-                    </template>
-                  </v-card-item>
-
-                  <v-card-text class="pt-1 pb-2 text-caption flex-grow-1">
-                    <div class="d-flex align-center justify-space-between mb-1">
-                      <span class="text-medium-emphasis">凭据状态</span>
-                      <span class="font-weight-medium text-truncate ml-2" style="max-width: 220px;">
-                        {{ maskedCookieText(acc) }}
-                      </span>
+                      <div class="ph-min-w-0">
+                        <div class="d-flex align-center ga-1 flex-wrap">
+                          <span class="ph-acc-card__name text-truncate">{{ acc.name || "未命名账号" }}</span>
+                          <v-chip size="x-small" density="compact" variant="tonal" color="primary">
+                            {{ providerLabel(acc.provider) }}
+                          </v-chip>
+                          <v-chip
+                            v-if="remoteAccountInfo(acc.id)?.info?.vip"
+                            size="x-small"
+                            density="compact"
+                            color="amber-darken-2"
+                            variant="tonal"
+                          >
+                            VIP
+                          </v-chip>
+                        </div>
+                        <div class="ph-acc-card__sub text-truncate">
+                          {{ remoteAccountInfo(acc.id)?.info?.nickname || acc.id.slice(0, 8) }}
+                        </div>
+                      </div>
                     </div>
-                    <div class="d-flex align-center justify-space-between mb-1">
-                      <span class="text-medium-emphasis">每日签到</span>
-                      <span>
+                    <v-chip
+                      size="x-small"
+                      density="compact"
+                      :color="authStatusColor(remoteAccountInfo(acc.id)?.auth_status)"
+                      variant="tonal"
+                      class="flex-shrink-0"
+                    >
+                      {{ authStatusLabel(remoteAccountInfo(acc.id)?.auth_status) }}
+                    </v-chip>
+                  </div>
+
+                  <div class="ph-acc-card__body flex-grow-1">
+                    <div class="ph-kv-row">
+                      <span class="ph-kv-row__k">凭据状态</span>
+                      <span class="ph-kv-row__v text-truncate">{{ maskedCookieText(acc) }}</span>
+                    </div>
+                    <div class="ph-kv-row">
+                      <span class="ph-kv-row__k">每日签到</span>
+                      <span class="ph-kv-row__v">
                         {{ acc.checkin?.enabled ? `开启 (${acc.checkin?.cron || "10 8 * * *"})` : "已关闭" }}
                       </span>
                     </div>
                     <div
                       v-if="remoteAccountInfo(acc.id)?.info?.space_total"
-                      class="d-flex align-center justify-space-between"
+                      class="ph-kv-row"
                     >
-                      <span class="text-medium-emphasis">空间用量</span>
-                      <span>
+                      <span class="ph-kv-row__k">空间用量</span>
+                      <span class="ph-kv-row__v">
                         {{ formatBytes(remoteAccountInfo(acc.id).info.space_used) }} /
                         {{ formatBytes(remoteAccountInfo(acc.id).info.space_total) }}
                       </span>
                     </div>
-                  </v-card-text>
+                  </div>
 
                   <v-divider />
 
-                  <v-card-actions class="px-3 py-2 flex-wrap ga-1">
-                    <v-btn
-                      size="x-small"
-                      variant="tonal"
-                      color="primary"
-                      prepend-icon="mdi-qrcode"
-                      @click="openQrLogin(acc)"
-                    >
-                      扫码重登
-                    </v-btn>
-                    <v-btn
-                      size="x-small"
-                      variant="tonal"
-                      prepend-icon="mdi-cookie-edit-outline"
-                      @click="openCookieDialog(acc)"
-                    >
-                      导入 Cookie
-                    </v-btn>
-                    <v-btn
-                      size="x-small"
-                      variant="tonal"
-                      color="info"
-                      prepend-icon="mdi-refresh"
-                      :loading="busyAccountId === acc.id"
-                      :disabled="!remoteAccountInfo(acc.id)"
-                      :title="remoteAccountInfo(acc.id) ? '刷新账号状态与空间信息' : '请先导入 Cookie、扫码登录或保存配置后再测试刷新'"
-                      @click="handleRefreshAccount(acc.id)"
-                    >
-                      测试刷新
-                    </v-btn>
-                    <v-spacer />
-                    <v-btn
-                      size="x-small"
-                      icon="mdi-pencil-outline"
-                      variant="text"
-                      title="编辑账号与签到计划"
-                      @click="openAccountEditor(idx)"
-                    />
-                    <v-btn
-                      size="x-small"
-                      icon="mdi-delete-outline"
-                      variant="text"
-                      color="error"
-                      title="删除账号"
-                      @click="handleRemoveAccount(idx, acc)"
-                    />
-                  </v-card-actions>
-                </v-card>
-              </v-col>
-            </v-row>
-          </v-window-item>
-
-          <!-- ==================== Tab 2: STRM 与刷新 ==================== -->
-          <v-window-item value="strm">
-            <!-- 3 个直觉核心开关 -->
-            <v-row dense class="mb-4">
-              <v-col cols="12" md="4">
-                <div class="ph-card pa-3 h-100 d-flex align-center justify-space-between ga-2">
-                  <div class="ph-min-w-0">
-                    <div class="text-subtitle-2 font-weight-bold">启用 STRM 同步</div>
-                    <div class="text-caption text-medium-emphasis">
-                      {{
-                        form.strm_mappings.length
-                          ? `已启用 ${enabledMappingCount}/${form.strm_mappings.length} 条目录映射`
-                          : "请先在下方添加目录映射"
-                      }}
-                    </div>
-                  </div>
-                  <v-switch
-                    :model-value="anyMappingEnabled"
-                    color="primary"
-                    inset
-                    hide-details
-                    :disabled="!form.strm_mappings.length"
-                    @update:model-value="toggleAllMappings"
-                  />
-                </div>
-              </v-col>
-
-              <v-col cols="12" md="4">
-                <div class="ph-card pa-3 h-100 d-flex align-center justify-space-between ga-2">
-                  <div class="ph-min-w-0">
-                    <div class="text-subtitle-2 font-weight-bold">115 生活事件实时增量</div>
-                    <div class="text-caption text-medium-emphasis">
-                      网盘文件变更自动触发增量更新
-                    </div>
-                  </div>
-                  <v-switch
-                    v-model="form.life_events.enabled"
-                    color="primary"
-                    inset
-                    hide-details
-                  />
-                </div>
-              </v-col>
-
-              <v-col cols="12" md="4">
-                <div class="ph-card pa-3 h-100 d-flex align-center justify-space-between ga-2">
-                  <div class="ph-min-w-0">
-                    <div class="text-subtitle-2 font-weight-bold">同步后刷新媒体库</div>
-                    <div class="text-caption text-medium-emphasis">
-                      自动通知 Emby / Jellyfin / Plex 扫描
-                    </div>
-                  </div>
-                  <v-switch
-                    v-model="form.media_refresh.enabled"
-                    color="primary"
-                    inset
-                    hide-details
-                  />
-                </div>
-              </v-col>
-            </v-row>
-
-            <!-- 目录映射列表（简洁卡片行 + 弹窗编辑） -->
-            <div class="ph-card pa-4 mb-4">
-              <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
-                <div>
-                  <div class="text-subtitle-2 font-weight-bold">STRM 目录映射列表</div>
-                  <div class="text-caption text-medium-emphasis">
-                    将网盘目录映射为本地 STRM 文件，点击编辑可调整详细过滤与冲突策略
-                  </div>
-                </div>
-                <v-btn
-                  size="small"
-                  color="primary"
-                  variant="flat"
-                  prepend-icon="mdi-plus"
-                  @click="openMappingEditor(null)"
-                >
-                  新增映射
-                </v-btn>
-              </div>
-
-              <v-alert
-                v-if="!form.strm_mappings.length"
-                type="info"
-                variant="tonal"
-                density="compact"
-                rounded="lg"
-              >
-                尚未配置目录映射，点击右上角「新增映射」添加。
-              </v-alert>
-
-              <v-list v-else density="comfortable" class="pa-0 bg-transparent">
-                <v-list-item
-                  v-for="(mapping, idx) in form.strm_mappings"
-                  :key="mapping.id"
-                  class="px-2 py-2 rounded-lg"
-                  :class="{ 'border-t': idx > 0 }"
-                >
-                  <template #prepend>
-                    <v-switch
-                      v-model="mapping.enabled"
-                      color="primary"
-                      density="compact"
-                      hide-details
-                      class="mr-3"
-                    />
-                  </template>
-
-                  <v-list-item-title class="text-body-2 font-weight-bold d-flex align-center ga-2 flex-wrap">
-                    <span class="text-truncate">{{ mapping.remote_path || "/" }}</span>
-                    <v-icon icon="mdi-arrow-right" size="15" class="text-medium-emphasis" />
-                    <span class="text-truncate text-primary">{{ mapping.local_path || "未设置本地路径" }}</span>
-                  </v-list-item-title>
-
-                  <v-list-item-subtitle class="text-caption mt-1 d-flex flex-wrap align-center ga-2">
-                    <span>账号：{{ accountNameById(mapping.account_id) }}</span>
-                    <v-chip size="x-small" variant="tonal" color="info">
-                      {{ mediaTypeLabel(mapping.media_type) }}
-                    </v-chip>
-                    <v-chip size="x-small" variant="outlined">
-                      {{ mapping.url_mode === "direct_302" ? "直链 302" : "网关签名 302" }}
-                    </v-chip>
-                    <v-chip v-if="mapping.cleanup_orphan" size="x-small" variant="tonal" color="warning">
-                      清理孤立 STRM
-                    </v-chip>
-                  </v-list-item-subtitle>
-
-                  <template #append>
-                    <div class="d-flex align-center ga-1">
+                  <div class="ph-acc-card__actions">
+                    <div class="d-flex flex-wrap align-center ga-1">
+                      <v-btn
+                        size="x-small"
+                        variant="tonal"
+                        color="primary"
+                        prepend-icon="mdi-qrcode"
+                        @click="openQrLogin(acc)"
+                      >
+                        扫码重登
+                      </v-btn>
+                      <v-btn
+                        size="x-small"
+                        variant="tonal"
+                        prepend-icon="mdi-cookie-edit-outline"
+                        @click="openCookieDialog(acc)"
+                      >
+                        导入 Cookie
+                      </v-btn>
                       <v-btn
                         size="x-small"
                         variant="tonal"
                         color="info"
-                        prepend-icon="mdi-connection"
-                        :loading="testingMappingId === mapping.id"
-                        @click="testMapping(mapping)"
+                        prepend-icon="mdi-refresh"
+                        :loading="busyAccountId === acc.id"
+                        :disabled="!remoteAccountInfo(acc.id)"
+                        :title="
+                          remoteAccountInfo(acc.id)
+                            ? '刷新账号状态与空间信息'
+                            : '请先导入 Cookie、扫码登录或保存配置后再测试刷新'
+                        "
+                        @click="handleRefreshAccount(acc.id)"
                       >
-                        测试
+                        测试刷新
                       </v-btn>
+                    </div>
+                    <div class="d-flex align-center">
                       <v-btn
                         size="x-small"
+                        density="compact"
                         icon="mdi-pencil-outline"
                         variant="text"
-                        title="编辑映射"
-                        @click="openMappingEditor(idx)"
+                        title="编辑账号与签到计划"
+                        @click="openAccountEditor(idx)"
                       />
                       <v-btn
                         size="x-small"
+                        density="compact"
                         icon="mdi-delete-outline"
                         variant="text"
                         color="error"
-                        title="删除映射"
-                        @click="removeMapping(idx)"
+                        title="删除账号"
+                        @click="handleRemoveAccount(idx, acc)"
                       />
                     </div>
-                  </template>
-                </v-list-item>
-              </v-list>
+                  </div>
+                </v-card>
+              </v-col>
+            </v-row>
+          </div>
+        </v-window-item>
+
+        <!-- ==================== Tab 2: STRM 与刷新 ==================== -->
+        <v-window-item value="strm">
+          <!-- 核心开关分组 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <span>同步与媒体库刷新开关</span>
+            </div>
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">启用 STRM 同步</div>
+                <div class="ph-switch-row__desc">
+                  {{
+                    form.strm_mappings.length
+                      ? `已启用 ${enabledMappingCount}/${form.strm_mappings.length} 条目录映射`
+                      : "请先在下方添加目录映射"
+                  }}
+                </div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  :model-value="anyMappingEnabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                  :disabled="!form.strm_mappings.length"
+                  @update:model-value="toggleAllMappings"
+                />
+              </div>
             </div>
 
-            <!-- 可折叠高级设置 -->
-            <v-expansion-panels variant="accordion" class="ph-advanced-panels">
-              <v-expansion-panel>
-                <v-expansion-panel-title class="text-subtitle-2 font-weight-medium">
-                  <v-icon icon="mdi-tune-variant" size="18" class="mr-2 text-medium-emphasis" />
-                  高级设置（同步调度、并发重试、生活事件与媒体库刷新参数）
-                </v-expansion-panel-title>
-                <v-expansion-panel-text class="pt-3">
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    同步调度与性能参数
-                  </div>
-                  <v-row dense class="mb-3">
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.sync.cron"
-                        label="全量同步 Cron"
-                        placeholder="0 4 * * *"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.sync.incremental_cron"
-                        label="增量同步 Cron"
-                        placeholder="*/30 * * * *"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.sync.concurrency"
-                        label="并发任务数 (1-16)"
-                        type="number"
-                        min="1"
-                        max="16"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.sync.timeout_seconds"
-                        label="单次同步超时（秒）"
-                        type="number"
-                        min="30"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.sync.full_scan_interval_hours"
-                        label="全量扫描间隔（小时）"
-                        type="number"
-                        min="1"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4" class="d-flex align-center">
-                      <v-checkbox
-                        v-model="form.sync.include_hidden"
-                        label="扫描隐藏文件/目录"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model.number="form.sync.retry.max_attempts"
-                        label="失败重试次数"
-                        type="number"
-                        min="0"
-                        max="10"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model.number="form.sync.retry.backoff_seconds"
-                        label="重试退避间隔（秒）"
-                        type="number"
-                        min="1"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                  </v-row>
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">115 生活事件实时增量</div>
+                <div class="ph-switch-row__desc">网盘文件发生变动时自动触发增量 STRM 更新</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.life_events.enabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
+            </div>
 
-                  <v-divider class="my-3" />
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">同步后自动刷新媒体库</div>
+                <div class="ph-switch-row__desc">通知 Emby / Jellyfin / Plex 扫描新增或变更的 STRM 路径</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.media_refresh.enabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
+            </div>
+          </div>
 
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    生活事件进阶参数
-                  </div>
-                  <v-row dense class="mb-3">
-                    <v-col cols="12" sm="8">
-                      <v-select
-                        v-model="form.life_events.watch_events"
-                        :items="LIFE_EVENT_OPTIONS"
-                        label="监听事件类型"
-                        multiple
-                        chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.life_events.debounce_seconds"
-                        label="事件防抖（秒）"
-                        type="number"
-                        min="0"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                  </v-row>
+          <!-- 目录映射列表 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <div>
+                <span>STRM 目录映射列表</span>
+                <span class="ph-section-hint ml-2">可视化点选网盘与本地目录，无需手动输入路径</span>
+              </div>
+              <v-btn
+                size="small"
+                color="primary"
+                variant="flat"
+                prepend-icon="mdi-plus"
+                @click="openMappingEditor(null)"
+              >
+                新增映射
+              </v-btn>
+            </div>
 
-                  <v-divider class="my-3" />
+            <v-alert
+              v-if="!form.strm_mappings.length"
+              type="info"
+              variant="tonal"
+              density="compact"
+              rounded="lg"
+              class="text-caption"
+            >
+              尚未配置目录映射，点击右上角「新增映射」添加。
+            </v-alert>
 
-                  <div class="d-flex align-center justify-space-between mb-2">
-                    <span class="text-caption font-weight-bold text-medium-emphasis">
-                      媒体库刷新详细配置 (Emby / Jellyfin / Plex / Webhook)
-                    </span>
+            <v-list v-else density="compact" class="pa-0 bg-transparent">
+              <v-list-item
+                v-for="(mapping, idx) in form.strm_mappings"
+                :key="mapping.id"
+                class="px-2 py-2 rounded-lg"
+                :class="{ 'border-t': idx > 0 }"
+              >
+                <template #prepend>
+                  <v-switch
+                    v-model="mapping.enabled"
+                    color="primary"
+                    density="compact"
+                    inset
+                    hide-details
+                    class="mr-2"
+                  />
+                </template>
+
+                <v-list-item-title class="ph-mapping-title d-flex align-center ga-2 flex-wrap">
+                  <span class="text-truncate">{{ mapping.remote_path || "/" }}</span>
+                  <v-icon icon="mdi-arrow-right" size="14" class="text-medium-emphasis" />
+                  <span class="text-truncate text-primary">{{ mapping.local_path || "未设置本地路径" }}</span>
+                </v-list-item-title>
+
+                <v-list-item-subtitle class="ph-mapping-sub mt-1 d-flex flex-wrap align-center ga-1">
+                  <span>账号：{{ accountNameById(mapping.account_id) }}</span>
+                  <v-chip size="x-small" density="compact" variant="tonal" color="info">
+                    {{ mediaTypeLabel(mapping.media_type) }}
+                  </v-chip>
+                  <v-chip size="x-small" density="compact" variant="outlined">
+                    {{ mapping.url_mode === "direct_302" ? "直链 302" : "网关签名 302" }}
+                  </v-chip>
+                  <v-chip
+                    v-if="mapping.remote_cid || mapping.cloud_cid"
+                    size="x-small"
+                    density="compact"
+                    variant="tonal"
+                  >
+                    CID: {{ mapping.remote_cid || mapping.cloud_cid }}
+                  </v-chip>
+                  <v-chip
+                    v-if="mapping.cleanup_orphan"
+                    size="x-small"
+                    density="compact"
+                    variant="tonal"
+                    color="warning"
+                  >
+                    清理孤立 STRM
+                  </v-chip>
+                </v-list-item-subtitle>
+
+                <template #append>
+                  <div class="d-flex align-center ga-1">
                     <v-btn
                       size="x-small"
                       variant="tonal"
                       color="info"
                       prepend-icon="mdi-connection"
-                      :loading="testingRefresh"
-                      @click="testMediaRefresh"
+                      :loading="testingMappingId === mapping.id"
+                      @click="testMapping(mapping)"
                     >
-                      测试连通性
+                      测试
                     </v-btn>
+                    <v-btn
+                      size="x-small"
+                      density="compact"
+                      icon="mdi-pencil-outline"
+                      variant="text"
+                      title="编辑映射"
+                      @click="openMappingEditor(idx)"
+                    />
+                    <v-btn
+                      size="x-small"
+                      density="compact"
+                      icon="mdi-delete-outline"
+                      variant="text"
+                      color="error"
+                      title="删除映射"
+                      @click="removeMapping(idx)"
+                    />
                   </div>
-                  <v-row dense>
-                    <v-col cols="12" sm="4">
-                      <v-select
-                        v-model="form.media_refresh.server_type"
-                        :items="MEDIA_REFRESH_SERVER_OPTIONS"
-                        label="媒体服务器类型"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-select
-                        v-model="form.media_refresh.mode"
-                        :items="MEDIA_REFRESH_MODE_OPTIONS"
-                        label="刷新模式"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.media_refresh.debounce_seconds"
-                        label="刷新防抖（秒）"
-                        type="number"
-                        min="0"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.media_refresh.webhook_url"
-                        label="媒体服务器 / Webhook 地址"
-                        placeholder="例如：http://emby:8096"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.media_refresh.api_key"
-                        label="API Key（敏感）"
-                        :placeholder="secretPlaceholder('media_refresh_api_key', form.media_refresh.api_key)"
-                        :type="showRefreshKey ? 'text' : 'password'"
-                        :append-inner-icon="showRefreshKey ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        @click:append-inner="showRefreshKey = !showRefreshKey"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.media_refresh.batch_size"
-                        label="单批最大路径数"
-                        type="number"
-                        min="1"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-combobox
-                        v-model="form.media_refresh.libraries"
-                        label="限定媒体库 ID / 名称"
-                        multiple
-                        chips
-                        closable-chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-combobox
-                        v-model="form.media_refresh.roots"
-                        label="限定刷新根目录"
-                        multiple
-                        chips
-                        closable-chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12">
-                      <v-textarea
-                        v-model="form.media_refresh.path_prefix_map"
-                        label="路径前缀映射（每行一条：本地前缀 => 媒体库前缀）"
-                        placeholder="/media/strm/115 => /data/strm/115"
-                        rows="2"
-                        auto-grow
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                  </v-row>
-                </v-expansion-panel-text>
-              </v-expansion-panel>
-            </v-expansion-panels>
-          </v-window-item>
+                </template>
+              </v-list-item>
+            </v-list>
+          </div>
 
-          <!-- ==================== Tab 3: 302 与 MediaWarp ==================== -->
-          <v-window-item value="gateway">
-            <!-- 核心区：302 网关 -->
-            <div class="ph-card pa-4 mb-4">
-              <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
-                <div>
-                  <div class="text-subtitle-2 font-weight-bold">302 直链签名网关</div>
-                  <div class="text-caption text-medium-emphasis">
-                    为 STRM 文件提供高性能 302 重定向直链，不消耗服务器带宽
-                  </div>
+          <!-- 可折叠高级设置 -->
+          <v-expansion-panels variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel>
+              <v-expansion-panel-title class="ph-adv-title">
+                <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
+                高级设置（同步调度、并发重试、生活事件与媒体库刷新参数）
+              </v-expansion-panel-title>
+              <v-expansion-panel-text class="pt-3">
+                <div class="ph-adv-group-label">同步调度与性能参数</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model="form.sync.cron"
+                      label="全量同步 Cron"
+                      placeholder="0 4 * * *"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model="form.sync.incremental_cron"
+                      label="增量同步 Cron"
+                      placeholder="*/30 * * * *"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.sync.concurrency"
+                      label="并发任务数 (1-16)"
+                      type="number"
+                      min="1"
+                      max="16"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.sync.timeout_seconds"
+                      label="单次同步超时（秒）"
+                      type="number"
+                      min="30"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.sync.full_scan_interval_hours"
+                      label="全量扫描间隔（小时）"
+                      type="number"
+                      min="1"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.sync.retry.max_attempts"
+                      label="失败重试次数"
+                      type="number"
+                      min="0"
+                      max="10"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.sync.retry.backoff_seconds"
+                      label="重试退避间隔（秒）"
+                      type="number"
+                      min="1"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="8">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">扫描隐藏文件与目录</div>
+                        <div class="ph-switch-row__desc">是否包含以点号开头的隐藏路径</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.sync.include_hidden"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                </v-row>
+
+                <v-divider class="my-3" />
+
+                <div class="ph-adv-group-label">生活事件进阶参数</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12" sm="8">
+                    <v-select
+                      v-model="form.life_events.watch_events"
+                      :items="LIFE_EVENT_OPTIONS"
+                      label="监听事件类型"
+                      multiple
+                      chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.life_events.debounce_seconds"
+                      label="事件防抖（秒）"
+                      type="number"
+                      min="0"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                </v-row>
+
+                <v-divider class="my-3" />
+
+                <div class="d-flex align-center justify-space-between mb-2">
+                  <span class="ph-adv-group-label mb-0">
+                    媒体库刷新详细配置 (Emby / Jellyfin / Plex / Webhook)
+                  </span>
+                  <v-btn
+                    size="x-small"
+                    variant="tonal"
+                    color="info"
+                    prepend-icon="mdi-connection"
+                    :loading="testingRefresh"
+                    @click="testMediaRefresh"
+                  >
+                    测试连通性
+                  </v-btn>
                 </div>
+                <v-row dense>
+                  <v-col cols="12" sm="4">
+                    <v-select
+                      v-model="form.media_refresh.server_type"
+                      :items="MEDIA_REFRESH_SERVER_OPTIONS"
+                      label="媒体服务器类型"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-select
+                      v-model="form.media_refresh.mode"
+                      :items="MEDIA_REFRESH_MODE_OPTIONS"
+                      label="刷新模式"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.media_refresh.debounce_seconds"
+                      label="刷新防抖（秒）"
+                      type="number"
+                      min="0"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.media_refresh.webhook_url"
+                      label="媒体服务器 / Webhook 地址"
+                      placeholder="例如：http://emby:8096"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.media_refresh.api_key"
+                      label="API Key（敏感）"
+                      :placeholder="secretPlaceholder('media_refresh_api_key', form.media_refresh.api_key)"
+                      :type="showRefreshKey ? 'text' : 'password'"
+                      :append-inner-icon="showRefreshKey ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      @click:append-inner="showRefreshKey = !showRefreshKey"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.media_refresh.batch_size"
+                      label="单批最大路径数"
+                      type="number"
+                      min="1"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-combobox
+                      v-model="form.media_refresh.libraries"
+                      label="限定媒体库 ID / 名称"
+                      multiple
+                      chips
+                      closable-chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-combobox
+                      v-model="form.media_refresh.roots"
+                      label="限定刷新根目录"
+                      multiple
+                      chips
+                      closable-chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12">
+                    <v-textarea
+                      v-model="form.media_refresh.path_prefix_map"
+                      label="路径前缀映射（每行一条：本地前缀 => 媒体库前缀）"
+                      placeholder="/media/strm/115 => /data/strm/115"
+                      rows="2"
+                      auto-grow
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                </v-row>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
+        </v-window-item>
+
+        <!-- ==================== Tab 3: 302 与 MediaWarp ==================== -->
+        <v-window-item value="gateway">
+          <!-- 核心区：302 网关 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <span>302 直链签名网关</span>
+            </div>
+
+            <div class="ph-switch-row mb-2">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">启用 302 直链网关</div>
+                <div class="ph-switch-row__desc">
+                  为 STRM 文件提供高性能 302 重定向直链，不消耗服务器带宽
+                </div>
+              </div>
+              <div class="ph-switch-row__control">
                 <v-switch
                   v-model="form.gateway.enabled"
                   color="primary"
+                  density="compact"
                   inset
                   hide-details
-                  :label="form.gateway.enabled ? '已启用' : '已关闭'"
                 />
               </div>
-
-              <v-text-field
-                v-model="form.gateway.public_base_url"
-                label="公网 / 外部访问地址 (public_base_url)"
-                placeholder="例如：https://media.example.com"
-                hint="写入 STRM 文件中的 302 跳转基址，确保播放器可访问"
-                persistent-hint
-                density="compact"
-                variant="outlined"
-              />
             </div>
 
-            <!-- 核心区：MediaWarp 托管 -->
-            <div class="ph-card pa-4 mb-4">
-              <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
-                <div>
-                  <div class="text-subtitle-2 font-weight-bold">MediaWarp 托管与增强</div>
-                  <div class="text-caption text-medium-emphasis">
-                    与 Emby 反代协同实现 302 直链播放、外置播放器与共同观影
-                  </div>
-                </div>
-                <div class="d-flex align-center ga-2">
-                  <v-btn
-                    size="small"
-                    variant="tonal"
-                    color="primary"
-                    prepend-icon="mdi-content-save-cog-outline"
-                    :loading="applyingMediaWarp"
-                    :disabled="!form.mediawarp.enabled"
-                    @click="applyMediaWarpConfig"
-                  >
-                    应用配置
-                  </v-btn>
-                  <v-switch
-                    v-model="form.mediawarp.enabled"
-                    color="primary"
-                    inset
-                    hide-details
-                    :label="form.mediawarp.enabled ? '已启用' : '已关闭'"
-                  />
+            <v-text-field
+              v-model="form.gateway.public_base_url"
+              label="公网 / 外部访问地址 (public_base_url)"
+              placeholder="例如：https://media.example.com"
+              hint="写入 STRM 文件中的 302 跳转基址，确保播放器可访问"
+              persistent-hint
+              density="compact"
+              variant="outlined"
+              hide-details="auto"
+            />
+          </div>
+
+          <!-- 核心区：MediaWarp 托管 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <span>MediaWarp 托管与增强</span>
+              <v-btn
+                size="x-small"
+                variant="tonal"
+                color="primary"
+                prepend-icon="mdi-content-save-cog-outline"
+                :loading="applyingMediaWarp"
+                :disabled="!form.mediawarp.enabled"
+                @click="applyMediaWarpConfig"
+              >
+                应用配置
+              </v-btn>
+            </div>
+
+            <div class="ph-switch-row mb-2">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">启用 MediaWarp 协同</div>
+                <div class="ph-switch-row__desc">
+                  与 Emby 反代协同实现 302 直链播放、外置播放器与共同观影
                 </div>
               </div>
-
-              <v-row dense>
-                <v-col cols="12" sm="6">
-                  <v-text-field
-                    v-model="form.mediawarp.base_url"
-                    label="MediaWarp 服务地址"
-                    placeholder="例如：http://127.0.0.1:9099"
-                    density="compact"
-                    variant="outlined"
-                    hide-details="auto"
-                    :disabled="!form.mediawarp.enabled"
-                  />
-                </v-col>
-                <v-col cols="12" sm="6" class="d-flex flex-wrap align-center ga-4">
-                  <v-switch
-                    v-model="form.mediawarp.managed"
-                    label="由插件托管进程"
-                    color="primary"
-                    density="compact"
-                    hide-details
-                    :disabled="!form.mediawarp.enabled"
-                  />
-                  <v-switch
-                    v-model="form.mediawarp.overrides.custom.external_player"
-                    label="外置播放器"
-                    color="primary"
-                    density="compact"
-                    hide-details
-                    :disabled="!form.mediawarp.enabled"
-                  />
-                  <v-switch
-                    v-model="form.mediawarp.overrides.custom.video_together"
-                    label="共同观影"
-                    color="primary"
-                    density="compact"
-                    hide-details
-                    :disabled="!form.mediawarp.enabled"
-                  />
-                </v-col>
-              </v-row>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.mediawarp.enabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
             </div>
 
-            <!-- 可折叠高级设置 -->
-            <v-expansion-panels variant="accordion" class="ph-advanced-panels">
-              <v-expansion-panel>
-                <v-expansion-panel-title class="text-subtitle-2 font-weight-medium">
-                  <v-icon icon="mdi-tune-variant" size="18" class="mr-2 text-medium-emphasis" />
-                  高级设置（签名密钥、缓存 TTL、CIDR/UA 及 MediaWarp 进程与覆写参数）
-                </v-expansion-panel-title>
-                <v-expansion-panel-text class="pt-3">
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    302 网关安全与缓存参数
-                  </div>
-                  <v-row dense class="mb-3">
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.gateway.sign_secret"
-                        label="HMAC 签名密钥 (sign_secret)"
-                        :placeholder="secretPlaceholder('gateway_sign_secret', form.gateway.sign_secret)"
-                        :type="showSignSecret ? 'text' : 'password'"
-                        :append-inner-icon="showSignSecret ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        @click:append-inner="showSignSecret = !showSignSecret"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6" class="d-flex align-center">
-                      <v-switch
-                        v-model="form.gateway.sign_enabled"
-                        label="强制 HMAC 签名校验"
-                        color="primary"
-                        density="compact"
-                        hide-details
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.gateway.token_ttl_seconds"
-                        label="Token 有效期（秒）"
-                        type="number"
-                        min="30"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.gateway.link_cache_ttl_seconds"
-                        label="直链缓存 TTL（秒）"
-                        type="number"
-                        min="0"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.gateway.cache_max_entries"
-                        label="最大缓存条数"
-                        type="number"
-                        min="100"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.gateway.user_agent"
-                        label="默认请求 User-Agent（可选）"
-                        placeholder="留空透传客户端 UA"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-combobox
-                        v-model="form.gateway.allowed_client_cidrs"
-                        label="允许访问的客户端 CIDR 白名单"
-                        placeholder="留空不限制，例如 192.0.2.0/24"
-                        multiple
-                        chips
-                        closable-chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                  </v-row>
+            <v-row dense class="mb-2">
+              <v-col cols="12">
+                <v-text-field
+                  v-model="form.mediawarp.base_url"
+                  label="MediaWarp 服务地址"
+                  placeholder="例如：http://127.0.0.1:9099"
+                  density="compact"
+                  variant="outlined"
+                  hide-details="auto"
+                  :disabled="!form.mediawarp.enabled"
+                />
+              </v-col>
+            </v-row>
 
-                  <v-divider class="my-3" />
-
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    MediaWarp 目录、二进制与高级覆写
-                  </div>
-                  <v-row dense>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.mediawarp.config_dir"
-                        label="配置目录 (config_dir)"
-                        placeholder="/config/mediawarp"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.mediawarp.binary_path"
-                        label="二进制路径 (binary_path)"
-                        placeholder="/usr/local/bin/mediawarp"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.mediawarp.template"
-                        label="配置模板文件名"
-                        placeholder="config.yaml"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.mediawarp.overrides.server.port"
-                        label="监听端口 (server.port)"
-                        type="number"
-                        min="1"
-                        max="65535"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="8">
-                      <v-text-field
-                        v-model="form.mediawarp.overrides.proxy.emby_host"
-                        label="上游 Emby 地址 (proxy.emby_host)"
-                        placeholder="例如：http://emby:8096"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" class="d-flex flex-wrap ga-4">
-                      <v-switch
-                        v-model="form.mediawarp.overrides.proxy.enable"
-                        label="启用反代转发 (proxy.enable)"
-                        color="primary"
-                        density="compact"
-                        hide-details
-                      />
-                      <v-switch
-                        v-model="form.mediawarp.overrides.strm.enable"
-                        label="启用 STRM 直链拦截 (strm.enable)"
-                        color="primary"
-                        density="compact"
-                        hide-details
-                      />
-                    </v-col>
-                  </v-row>
-                </v-expansion-panel-text>
-              </v-expansion-panel>
-            </v-expansion-panels>
-          </v-window-item>
-
-          <!-- ==================== Tab 4: 搜索与转存 ==================== -->
-          <v-window-item value="search">
-            <!-- 核心区：搜索源 -->
-            <div class="ph-card pa-4 mb-4">
-              <div class="text-subtitle-2 font-weight-bold mb-3">网盘搜索源</div>
-              <v-row dense>
-                <v-col cols="12" sm="4" class="d-flex align-center">
-                  <v-switch
-                    v-model="form.search.pansou_enabled"
-                    label="启用 PanSou 聚合搜索"
-                    color="primary"
-                    inset
-                    hide-details
-                  />
-                </v-col>
-                <v-col cols="12" sm="8">
-                  <v-text-field
-                    v-model="form.search.pansou_url"
-                    label="PanSou 服务地址"
-                    placeholder="例如：http://127.0.0.1:8888"
-                    density="compact"
-                    variant="outlined"
-                    hide-details="auto"
-                    :disabled="!form.search.pansou_enabled"
-                  />
-                </v-col>
-
-                <v-col cols="12" class="my-1">
-                  <v-divider />
-                </v-col>
-
-                <v-col cols="12" sm="4" class="d-flex align-center">
-                  <v-switch
-                    v-model="form.search.tg_enabled"
-                    label="启用 Telegram 公开频道"
-                    color="primary"
-                    inset
-                    hide-details
-                  />
-                </v-col>
-                <v-col cols="12" sm="8">
-                  <v-combobox
-                    v-model="form.search.tg_channels"
-                    label="Telegram 公开频道列表"
-                    placeholder="输入频道用户名（如 tgxzy）后按回车添加"
-                    multiple
-                    chips
-                    closable-chips
-                    density="compact"
-                    variant="outlined"
-                    hide-details="auto"
-                    :disabled="!form.search.tg_enabled"
-                  />
-                </v-col>
-              </v-row>
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">由插件托管进程</div>
+                <div class="ph-switch-row__desc">随插件启停自动拉起并监控 MediaWarp 进程</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.mediawarp.managed"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                  :disabled="!form.mediawarp.enabled"
+                />
+              </div>
             </div>
 
-            <!-- 核心区：默认转存目标 -->
-            <div class="ph-card pa-4 mb-4">
-              <div class="text-subtitle-2 font-weight-bold mb-3">默认转存目标</div>
-              <v-row dense>
-                <v-col cols="12" sm="6">
-                  <v-select
-                    v-model="form.transfer.default_account_id"
-                    :items="accountSelectOptions"
-                    label="默认转存网盘账号"
-                    placeholder="留空自动使用首个有效账号"
-                    clearable
-                    density="compact"
-                    variant="outlined"
-                    hide-details="auto"
-                  />
-                </v-col>
-                <v-col cols="12" sm="6">
-                  <v-text-field
-                    v-model="form.transfer.default_target_path"
-                    label="通用默认转存目录"
-                    placeholder="/"
-                    density="compact"
-                    variant="outlined"
-                    hide-details="auto"
-                  />
-                </v-col>
-                <v-col cols="12" sm="6">
-                  <v-text-field
-                    v-model="form.transfer.movie_target_path"
-                    label="电影默认转存目录 (movie_target_path)"
-                    placeholder="例如：/影视/电影"
-                    density="compact"
-                    variant="outlined"
-                    hide-details="auto"
-                  />
-                </v-col>
-                <v-col cols="12" sm="6">
-                  <v-text-field
-                    v-model="form.transfer.tv_target_path"
-                    label="剧集默认转存目录 (tv_target_path)"
-                    placeholder="例如：/影视/剧集"
-                    density="compact"
-                    variant="outlined"
-                    hide-details="auto"
-                  />
-                </v-col>
-              </v-row>
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">外置播放器增强</div>
+                <div class="ph-switch-row__desc">在 Emby 播放页注入 Infuse / PotPlayer / IINA 等外置唤起入口</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.mediawarp.overrides.custom.external_player"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                  :disabled="!form.mediawarp.enabled"
+                />
+              </div>
             </div>
 
-            <!-- 可折叠高级设置 -->
-            <v-expansion-panels variant="accordion" class="ph-advanced-panels">
-              <v-expansion-panel>
-                <v-expansion-panel-title class="text-subtitle-2 font-weight-medium">
-                  <v-icon icon="mdi-tune-variant" size="18" class="mr-2 text-medium-emphasis" />
-                  高级设置（PanSou 认证/过滤、TG 抓取频率、搜索缓存与转存策略）
-                </v-expansion-panel-title>
-                <v-expansion-panel-text class="pt-3">
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    PanSou 认证与过滤参数
-                  </div>
-                  <v-row dense class="mb-3">
-                    <v-col cols="12" sm="4" class="d-flex align-center">
-                      <v-switch
-                        v-model="form.search.pansou_auth_enabled"
-                        label="启用 PanSou 鉴权"
-                        color="primary"
-                        density="compact"
-                        hide-details
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.search.pansou_username"
-                        label="PanSou 用户名"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        :disabled="!form.search.pansou_auth_enabled"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.search.pansou_password"
-                        label="PanSou 密码（敏感）"
-                        :placeholder="secretPlaceholder('pansou_password', form.search.pansou_password)"
-                        :type="secretVisible.pansou_password ? 'text' : 'password'"
-                        :append-inner-icon="secretVisible.pansou_password ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        :disabled="!form.search.pansou_auth_enabled"
-                        @click:append-inner="secretVisible.pansou_password = !secretVisible.pansou_password"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.search.pansou_token"
-                        label="PanSou Bearer Token（敏感）"
-                        :placeholder="secretPlaceholder('pansou_token', form.search.pansou_token)"
-                        :type="secretVisible.pansou_token ? 'text' : 'password'"
-                        :append-inner-icon="secretVisible.pansou_token ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        @click:append-inner="secretVisible.pansou_token = !secretVisible.pansou_token"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-select
-                        v-model="form.search.pansou_cloud_types"
-                        :items="CLOUD_TYPE_OPTIONS"
-                        label="PanSou 云盘类型过滤"
-                        multiple
-                        chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-combobox
-                        v-model="form.search.pansou_channels"
-                        label="限定 PanSou 频道"
-                        multiple
-                        chips
-                        closable-chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-combobox
-                        v-model="form.search.pansou_plugins"
-                        label="限定 PanSou 插件"
-                        multiple
-                        chips
-                        closable-chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-combobox
-                        v-model="form.search.pansou_filter_include"
-                        label="标题必须包含关键词"
-                        multiple
-                        chips
-                        closable-chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-combobox
-                        v-model="form.search.pansou_filter_exclude"
-                        label="标题排除关键词"
-                        multiple
-                        chips
-                        closable-chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.search.pansou_result_limit"
-                        label="PanSou 单次结果上限"
-                        type="number"
-                        min="1"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.search.pansou_timeout_seconds"
-                        label="PanSou 请求超时（秒）"
-                        type="number"
-                        min="5"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4" class="d-flex align-center">
-                      <v-checkbox
-                        v-model="form.search.pansou_refresh"
-                        label="默认请求实时刷新"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-textarea
-                        v-model="jsonDrafts.pansou_headers"
-                        label="自定义请求头 JSON (pansou_headers)"
-                        rows="2"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-textarea
-                        v-model="jsonDrafts.pansou_extra_params"
-                        label="附加请求参数 JSON (pansou_extra_params)"
-                        rows="2"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                  </v-row>
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">共同观影 (VideoTogether)</div>
+                <div class="ph-switch-row__desc">在 Emby 网页端启用多人同步观影插件支持</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.mediawarp.overrides.custom.video_together"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                  :disabled="!form.mediawarp.enabled"
+                />
+              </div>
+            </div>
+          </div>
 
-                  <v-divider class="my-3" />
-
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    Telegram 抓取、搜索缓存与代理
-                  </div>
-                  <v-row dense class="mb-3">
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.search.tg_max_messages"
-                        label="每频道最大抓取条数"
-                        type="number"
-                        min="5"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.search.tg_request_interval"
-                        label="频道请求间隔（秒）"
-                        type="number"
-                        step="0.2"
-                        min="0"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.search.tg_timeout_seconds"
-                        label="TG 请求超时（秒）"
-                        type="number"
-                        min="5"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.search.cache_ttl_seconds"
-                        label="搜索缓存 TTL（秒）"
-                        type="number"
-                        min="0"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.search.max_results"
-                        label="单次搜索最大合并结果数"
-                        type="number"
-                        min="10"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.search.http_proxy"
-                        label="搜索独立 HTTP 代理（可选）"
-                        placeholder="http://127.0.0.1:7890"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                  </v-row>
-
-                  <v-divider class="my-3" />
-
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    转存执行策略
-                  </div>
-                  <v-row dense>
-                    <v-col cols="12" sm="4">
-                      <v-select
-                        v-model="form.transfer.conflict_policy"
-                        :items="TRANSFER_CONFLICT_OPTIONS"
-                        label="重名冲突策略"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.transfer.max_concurrent"
-                        label="最大并发转存数"
-                        type="number"
-                        min="1"
-                        max="8"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.transfer.timeout_seconds"
-                        label="单次转存超时（秒）"
-                        type="number"
-                        min="15"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" class="d-flex flex-wrap ga-4 pt-1">
-                      <v-checkbox
-                        v-model="form.transfer.enabled"
-                        label="启用转存功能"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                      <v-checkbox
-                        v-model="form.transfer.create_subdir"
-                        label="按资源标题自动建子目录"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                      <v-checkbox
-                        v-model="form.transfer.skip_existing"
-                        label="跳过已存在文件"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                      <v-checkbox
-                        v-model="form.transfer.auto_strm_sync"
-                        label="转存后自动触发 STRM 增量同步"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                      <v-checkbox
-                        v-model="form.transfer.notify"
-                        label="转存完成后发送通知"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                    </v-col>
-                  </v-row>
-                </v-expansion-panel-text>
-              </v-expansion-panel>
-            </v-expansion-panels>
-          </v-window-item>
-
-          <!-- ==================== Tab 5: 榜单与通知 ==================== -->
-          <v-window-item value="charts_notify">
-            <!-- 核心区：TMDB & 定时同步 -->
-            <div class="ph-card pa-4 mb-4">
-              <div class="text-subtitle-2 font-weight-bold mb-3">影视榜单与追更核心设置</div>
-              <v-row dense>
-                <v-col cols="12">
-                  <v-text-field
-                    v-model="form.charts.tmdb_api_key"
-                    label="TMDB API Key"
-                    :placeholder="secretPlaceholder('tmdb_api_key', form.charts.tmdb_api_key)"
-                    hint="留空时自动尝试复用 MoviePilot 宿主 TMDB_API_KEY"
-                    persistent-hint
-                    :type="secretVisible.tmdb_api_key ? 'text' : 'password'"
-                    :append-inner-icon="secretVisible.tmdb_api_key ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                    density="compact"
-                    variant="outlined"
-                    class="mb-2"
-                    @click:append-inner="secretVisible.tmdb_api_key = !secretVisible.tmdb_api_key"
-                  />
-                </v-col>
-                <v-col cols="12" sm="6">
-                  <div class="d-flex align-center justify-space-between rounded-lg border pa-3">
-                    <div>
-                      <div class="text-body-2 font-weight-medium">榜单定时同步</div>
-                      <div class="text-caption text-medium-emphasis">
-                        按计划自动同步已启用的自动榜单订阅
+          <!-- 可折叠高级设置 -->
+          <v-expansion-panels variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel>
+              <v-expansion-panel-title class="ph-adv-title">
+                <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
+                高级设置（签名密钥、缓存 TTL、CIDR/UA 及 MediaWarp 目录与覆写参数）
+              </v-expansion-panel-title>
+              <v-expansion-panel-text class="pt-3">
+                <div class="ph-adv-group-label">302 网关安全与缓存参数</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.gateway.sign_secret"
+                      label="HMAC 签名密钥 (sign_secret)"
+                      :placeholder="secretPlaceholder('gateway_sign_secret', form.gateway.sign_secret)"
+                      :type="showSignSecret ? 'text' : 'password'"
+                      :append-inner-icon="showSignSecret ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      @click:append-inner="showSignSecret = !showSignSecret"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">强制 HMAC 签名校验</div>
+                        <div class="ph-switch-row__desc">防止未授权客户端直接请求 302 跳转接口</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.gateway.sign_enabled"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
                       </div>
                     </div>
-                    <v-switch
-                      v-model="form.charts.enabled"
-                      color="primary"
-                      inset
-                      hide-details
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.gateway.token_ttl_seconds"
+                      label="Token 有效期（秒）"
+                      type="number"
+                      min="30"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
                     />
-                  </div>
-                </v-col>
-                <v-col cols="12" sm="6">
-                  <div class="d-flex align-center justify-space-between rounded-lg border pa-3">
-                    <div>
-                      <div class="text-body-2 font-weight-medium">追更定时检查</div>
-                      <div class="text-caption text-medium-emphasis">
-                        定时搜索追更订阅并自动转存新资源
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.gateway.link_cache_ttl_seconds"
+                      label="直链缓存 TTL（秒）"
+                      type="number"
+                      min="0"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.gateway.cache_max_entries"
+                      label="最大缓存条数"
+                      type="number"
+                      min="100"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.gateway.user_agent"
+                      label="默认请求 User-Agent（可选）"
+                      placeholder="留空透传客户端 UA"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-combobox
+                      v-model="form.gateway.allowed_client_cidrs"
+                      label="允许访问的客户端 CIDR 白名单"
+                      placeholder="留空不限制，例如 192.0.2.0/24"
+                      multiple
+                      chips
+                      closable-chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                </v-row>
+
+                <v-divider class="my-3" />
+
+                <div class="ph-adv-group-label">MediaWarp 目录、二进制与高级覆写</div>
+                <v-row dense>
+                  <v-col cols="12">
+                    <div class="ph-field-label">MediaWarp 配置目录 (config_dir)</div>
+                    <div
+                      class="ph-dir-picker-field"
+                      :class="{ 'ph-dir-picker-field--empty': !form.mediawarp.config_dir }"
+                    >
+                      <v-icon
+                        icon="mdi-folder-cog-outline"
+                        size="16"
+                        class="ph-dir-picker-field__icon"
+                      />
+                      <span
+                        class="ph-dir-picker-field__path"
+                        :title="form.mediawarp.config_dir || '未选择本地配置目录'"
+                      >
+                        {{ form.mediawarp.config_dir || "未选择本地配置目录（默认 /config/mediawarp）" }}
+                      </span>
+                      <div class="ph-dir-picker-field__actions">
+                        <v-btn
+                          v-if="form.mediawarp.config_dir"
+                          icon="mdi-close-circle-outline"
+                          variant="text"
+                          size="x-small"
+                          density="compact"
+                          title="清空目录"
+                          @click="form.mediawarp.config_dir = ''"
+                        />
+                        <v-btn
+                          size="x-small"
+                          color="primary"
+                          variant="tonal"
+                          prepend-icon="mdi-folder-search-outline"
+                          @click="openDirPicker('mediawarp_config_dir')"
+                        >
+                          选择目录
+                        </v-btn>
                       </div>
                     </div>
-                    <v-switch
-                      v-model="form.subscriptions.enabled"
-                      color="primary"
-                      inset
-                      hide-details
+                  </v-col>
+
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.mediawarp.binary_path"
+                      label="二进制路径 (binary_path)"
+                      placeholder="/usr/local/bin/mediawarp"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
                     />
-                  </div>
-                </v-col>
-              </v-row>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.mediawarp.template"
+                      label="配置模板文件名"
+                      placeholder="config.yaml"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.mediawarp.overrides.server.port"
+                      label="监听端口 (server.port)"
+                      type="number"
+                      min="1"
+                      max="65535"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="8">
+                    <v-text-field
+                      v-model="form.mediawarp.overrides.proxy.emby_host"
+                      label="上游 Emby 地址 (proxy.emby_host)"
+                      placeholder="例如：http://emby:8096"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">启用反代转发 (proxy.enable)</div>
+                        <div class="ph-switch-row__desc">由 MediaWarp 反向代理上游媒体服务器</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.mediawarp.overrides.proxy.enable"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">启用 STRM 直链拦截 (strm.enable)</div>
+                        <div class="ph-switch-row__desc">拦截 Emby STRM 播放请求并返回 302 直链</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.mediawarp.overrides.strm.enable"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                </v-row>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
+        </v-window-item>
+
+        <!-- ==================== Tab 4: 搜索与转存 ==================== -->
+        <v-window-item value="search">
+          <!-- 核心区：搜索源 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <span>网盘搜索源</span>
             </div>
 
-            <!-- 核心区：通知设置 -->
-            <div class="ph-card pa-4 mb-4">
-              <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-3">
-                <div>
-                  <div class="text-subtitle-2 font-weight-bold">消息通知</div>
-                  <div class="text-caption text-medium-emphasis">
-                    通过 MoviePilot 宿主消息通道推送签到、转存与订阅命中提醒
+            <div class="ph-switch-row mb-2">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">启用 PanSou 聚合搜索</div>
+                <div class="ph-switch-row__desc">对接自建 PanSou 服务实现多渠道网盘资源检索</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.search.pansou_enabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
+            </div>
+
+            <v-text-field
+              v-model="form.search.pansou_url"
+              label="PanSou 服务地址"
+              placeholder="例如：http://127.0.0.1:8888"
+              density="compact"
+              variant="outlined"
+              hide-details="auto"
+              class="mb-3"
+              :disabled="!form.search.pansou_enabled"
+            />
+
+            <v-divider class="my-2" />
+
+            <div class="ph-switch-row mb-2">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">启用 Telegram 公开频道搜索</div>
+                <div class="ph-switch-row__desc">抓取指定公开频道中的网盘分享链接</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.search.tg_enabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
+            </div>
+
+            <v-combobox
+              v-model="form.search.tg_channels"
+              label="Telegram 公开频道列表"
+              placeholder="输入频道用户名（如 tgxzy）后按回车添加"
+              multiple
+              chips
+              closable-chips
+              density="compact"
+              variant="outlined"
+              hide-details="auto"
+              :disabled="!form.search.tg_enabled"
+            />
+          </div>
+
+          <!-- 核心区：默认转存目标（可视化目录选择器） -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <span>默认转存目标</span>
+              <span class="ph-section-hint">点击「选择目录」可直接浏览并选定网盘目标文件夹</span>
+            </div>
+
+            <v-row dense>
+              <v-col cols="12" sm="6">
+                <v-select
+                  v-model="form.transfer.default_account_id"
+                  :items="accountSelectOptions"
+                  label="默认转存网盘账号"
+                  placeholder="留空自动使用首个有效账号"
+                  clearable
+                  density="compact"
+                  variant="outlined"
+                  hide-details="auto"
+                />
+              </v-col>
+
+              <v-col cols="12" sm="6">
+                <div class="ph-field-label">通用默认转存目录</div>
+                <div
+                  class="ph-dir-picker-field"
+                  :class="{ 'ph-dir-picker-field--empty': !form.transfer.default_target_path }"
+                >
+                  <v-icon icon="mdi-cloud-outline" size="16" class="ph-dir-picker-field__icon" />
+                  <span
+                    class="ph-dir-picker-field__path"
+                    :title="form.transfer.default_target_path || '/'"
+                  >
+                    {{ form.transfer.default_target_path || "未选择（默认根目录 /）" }}
+                  </span>
+                  <span
+                    v-if="form.transfer.default_target_cid"
+                    class="ph-dir-picker-field__meta"
+                  >
+                    CID: {{ form.transfer.default_target_cid }}
+                  </span>
+                  <div class="ph-dir-picker-field__actions">
+                    <v-btn
+                      v-if="form.transfer.default_target_path && form.transfer.default_target_path !== '/'"
+                      icon="mdi-close-circle-outline"
+                      variant="text"
+                      size="x-small"
+                      density="compact"
+                      title="重置为根目录"
+                      @click="clearTransferDir('default')"
+                    />
+                    <v-btn
+                      size="x-small"
+                      color="primary"
+                      variant="tonal"
+                      prepend-icon="mdi-folder-search-outline"
+                      @click="openDirPicker('transfer_default')"
+                    >
+                      选择目录
+                    </v-btn>
                   </div>
                 </div>
+              </v-col>
+
+              <v-col cols="12" sm="6">
+                <div class="ph-field-label">电影默认转存目录</div>
+                <div
+                  class="ph-dir-picker-field"
+                  :class="{ 'ph-dir-picker-field--empty': !form.transfer.movie_target_path }"
+                >
+                  <v-icon icon="mdi-movie-open-outline" size="16" class="ph-dir-picker-field__icon" />
+                  <span
+                    class="ph-dir-picker-field__path"
+                    :title="form.transfer.movie_target_path || '未选择电影默认目录'"
+                  >
+                    {{ form.transfer.movie_target_path || "未选择（留空则回退至通用目录）" }}
+                  </span>
+                  <span
+                    v-if="form.transfer.movie_target_cid"
+                    class="ph-dir-picker-field__meta"
+                  >
+                    CID: {{ form.transfer.movie_target_cid }}
+                  </span>
+                  <div class="ph-dir-picker-field__actions">
+                    <v-btn
+                      v-if="form.transfer.movie_target_path"
+                      icon="mdi-close-circle-outline"
+                      variant="text"
+                      size="x-small"
+                      density="compact"
+                      title="清空电影目录"
+                      @click="clearTransferDir('movie')"
+                    />
+                    <v-btn
+                      size="x-small"
+                      color="primary"
+                      variant="tonal"
+                      prepend-icon="mdi-folder-search-outline"
+                      @click="openDirPicker('transfer_movie')"
+                    >
+                      选择目录
+                    </v-btn>
+                  </div>
+                </div>
+              </v-col>
+
+              <v-col cols="12" sm="6">
+                <div class="ph-field-label">剧集默认转存目录</div>
+                <div
+                  class="ph-dir-picker-field"
+                  :class="{ 'ph-dir-picker-field--empty': !form.transfer.tv_target_path }"
+                >
+                  <v-icon icon="mdi-television-classic" size="16" class="ph-dir-picker-field__icon" />
+                  <span
+                    class="ph-dir-picker-field__path"
+                    :title="form.transfer.tv_target_path || '未选择剧集默认目录'"
+                  >
+                    {{ form.transfer.tv_target_path || "未选择（留空则回退至通用目录）" }}
+                  </span>
+                  <span
+                    v-if="form.transfer.tv_target_cid"
+                    class="ph-dir-picker-field__meta"
+                  >
+                    CID: {{ form.transfer.tv_target_cid }}
+                  </span>
+                  <div class="ph-dir-picker-field__actions">
+                    <v-btn
+                      v-if="form.transfer.tv_target_path"
+                      icon="mdi-close-circle-outline"
+                      variant="text"
+                      size="x-small"
+                      density="compact"
+                      title="清空剧集目录"
+                      @click="clearTransferDir('tv')"
+                    />
+                    <v-btn
+                      size="x-small"
+                      color="primary"
+                      variant="tonal"
+                      prepend-icon="mdi-folder-search-outline"
+                      @click="openDirPicker('transfer_tv')"
+                    >
+                      选择目录
+                    </v-btn>
+                  </div>
+                </div>
+              </v-col>
+            </v-row>
+          </div>
+
+          <!-- 可折叠高级设置 -->
+          <v-expansion-panels variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel>
+              <v-expansion-panel-title class="ph-adv-title">
+                <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
+                高级设置（PanSou 认证/过滤、TG 抓取频率、搜索缓存与转存策略）
+              </v-expansion-panel-title>
+              <v-expansion-panel-text class="pt-3">
+                <div class="ph-adv-group-label">PanSou 认证与过滤参数</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">启用 PanSou 鉴权</div>
+                        <div class="ph-switch-row__desc">当 PanSou 开启账号密码认证时启用</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.search.pansou_auth_enabled"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.search.pansou_username"
+                      label="PanSou 用户名"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      :disabled="!form.search.pansou_auth_enabled"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.search.pansou_password"
+                      label="PanSou 密码（敏感）"
+                      :placeholder="secretPlaceholder('pansou_password', form.search.pansou_password)"
+                      :type="secretVisible.pansou_password ? 'text' : 'password'"
+                      :append-inner-icon="secretVisible.pansou_password ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      :disabled="!form.search.pansou_auth_enabled"
+                      @click:append-inner="secretVisible.pansou_password = !secretVisible.pansou_password"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.search.pansou_token"
+                      label="PanSou Bearer Token（敏感）"
+                      :placeholder="secretPlaceholder('pansou_token', form.search.pansou_token)"
+                      :type="secretVisible.pansou_token ? 'text' : 'password'"
+                      :append-inner-icon="secretVisible.pansou_token ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      @click:append-inner="secretVisible.pansou_token = !secretVisible.pansou_token"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-select
+                      v-model="form.search.pansou_cloud_types"
+                      :items="CLOUD_TYPE_OPTIONS"
+                      label="PanSou 云盘类型过滤"
+                      multiple
+                      chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-combobox
+                      v-model="form.search.pansou_channels"
+                      label="限定 PanSou 频道"
+                      multiple
+                      chips
+                      closable-chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-combobox
+                      v-model="form.search.pansou_plugins"
+                      label="限定 PanSou 插件"
+                      multiple
+                      chips
+                      closable-chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-combobox
+                      v-model="form.search.pansou_filter_include"
+                      label="标题必须包含关键词"
+                      multiple
+                      chips
+                      closable-chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-combobox
+                      v-model="form.search.pansou_filter_exclude"
+                      label="标题排除关键词"
+                      multiple
+                      chips
+                      closable-chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.search.pansou_result_limit"
+                      label="PanSou 单次结果上限"
+                      type="number"
+                      min="1"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.search.pansou_timeout_seconds"
+                      label="PanSou 请求超时（秒）"
+                      type="number"
+                      min="5"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">实时刷新</div>
+                        <div class="ph-switch-row__desc">忽略 PanSou 缓存</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.search.pansou_refresh"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-textarea
+                      v-model="jsonDrafts.pansou_headers"
+                      label="自定义请求头 JSON (pansou_headers)"
+                      rows="2"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-textarea
+                      v-model="jsonDrafts.pansou_extra_params"
+                      label="附加请求参数 JSON (pansou_extra_params)"
+                      rows="2"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                </v-row>
+
+                <v-divider class="my-3" />
+
+                <div class="ph-adv-group-label">Telegram 抓取、搜索缓存与代理</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.search.tg_max_messages"
+                      label="每频道最大抓取条数"
+                      type="number"
+                      min="5"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.search.tg_request_interval"
+                      label="频道请求间隔（秒）"
+                      type="number"
+                      step="0.2"
+                      min="0"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.search.tg_timeout_seconds"
+                      label="TG 请求超时（秒）"
+                      type="number"
+                      min="5"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.search.cache_ttl_seconds"
+                      label="搜索缓存 TTL（秒）"
+                      type="number"
+                      min="0"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.search.max_results"
+                      label="单次搜索最大合并结果数"
+                      type="number"
+                      min="10"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model="form.search.http_proxy"
+                      label="搜索独立 HTTP 代理（可选）"
+                      placeholder="http://127.0.0.1:7890"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                </v-row>
+
+                <v-divider class="my-3" />
+
+                <div class="ph-adv-group-label">转存执行策略</div>
+                <v-row dense>
+                  <v-col cols="12" sm="4">
+                    <v-select
+                      v-model="form.transfer.conflict_policy"
+                      :items="TRANSFER_CONFLICT_OPTIONS"
+                      label="重名冲突策略"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.transfer.max_concurrent"
+                      label="最大并发转存数"
+                      type="number"
+                      min="1"
+                      max="8"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.transfer.timeout_seconds"
+                      label="单次转存超时（秒）"
+                      type="number"
+                      min="15"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">启用转存功能</div>
+                        <div class="ph-switch-row__desc">允许一键转存与订阅自动转存</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.transfer.enabled"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">按资源标题自动建子目录</div>
+                        <div class="ph-switch-row__desc">在目标目录下按资源名创建独立文件夹</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.transfer.create_subdir"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">跳过已存在文件</div>
+                        <div class="ph-switch-row__desc">检测到重复文件时自动跳过</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.transfer.skip_existing"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">转存后自动触发 STRM 同步</div>
+                        <div class="ph-switch-row__desc">转存完成立即执行一轮增量 STRM 同步</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.transfer.auto_strm_sync"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">转存完成后发送通知</div>
+                        <div class="ph-switch-row__desc">通过通知通道推送转存结果</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.transfer.notify"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                </v-row>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
+        </v-window-item>
+
+        <!-- ==================== Tab 5: 榜单与通知 ==================== -->
+        <v-window-item value="charts_notify">
+          <!-- 核心区：TMDB 宿主复用状态 + 定时同步开关 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <span>影视榜单与追更核心设置</span>
+            </div>
+
+            <!-- 只读 TMDB 宿主复用状态条（已移除独立 API Key / Bearer Token 配置） -->
+            <div
+              class="ph-readonly-notice mb-2"
+              :title="tmdbNoticeTooltip"
+            >
+              <span class="ph-readonly-notice__dot" :class="tmdbNoticeDotClass" />
+              <span class="ph-readonly-notice__text">{{ tmdbNoticeText }}</span>
+              <v-chip
+                size="x-small"
+                density="compact"
+                :color="tmdbNoticeChipColor"
+                variant="tonal"
+                class="flex-shrink-0"
+              >
+                {{ tmdbNoticeChipLabel }}
+              </v-chip>
+            </div>
+
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">榜单定时同步</div>
+                <div class="ph-switch-row__desc">按计划自动拉取并同步已启用的影视榜单订阅</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.charts.enabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
+            </div>
+
+            <div class="ph-switch-row">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">追更定时检查</div>
+                <div class="ph-switch-row__desc">定时搜索追更订阅并自动转存最新资源</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch
+                  v-model="form.subscriptions.enabled"
+                  color="primary"
+                  density="compact"
+                  inset
+                  hide-details
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- 核心区：消息通知 -->
+          <div class="ph-section-card">
+            <div class="ph-section-title">
+              <span>消息通知</span>
+            </div>
+
+            <div class="ph-switch-row mb-2">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">启用消息通知</div>
+                <div class="ph-switch-row__desc">
+                  通过 MoviePilot 宿主消息通道推送签到、转存与订阅命中提醒
+                </div>
+              </div>
+              <div class="ph-switch-row__control">
                 <v-switch
                   v-model="form.notify.enabled"
                   color="primary"
+                  density="compact"
                   inset
                   hide-details
-                  :label="form.notify.enabled ? '已启用' : '已关闭'"
                 />
               </div>
-
-              <v-select
-                v-model="form.notify.mtype"
-                :items="NOTIFY_MTYPE_OPTIONS"
-                label="通知消息渠道分类"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-                :disabled="!form.notify.enabled"
-              />
             </div>
 
-            <!-- 可折叠高级设置 -->
-            <v-expansion-panels variant="accordion" class="ph-advanced-panels">
-              <v-expansion-panel>
-                <v-expansion-panel-title class="text-subtitle-2 font-weight-medium">
-                  <v-icon icon="mdi-tune-variant" size="18" class="mr-2 text-medium-emphasis" />
-                  高级设置（TMDB/豆瓣进阶参数、榜单过滤默认值、追更与 Webhook）
-                </v-expansion-panel-title>
-                <v-expansion-panel-text class="pt-3">
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    TMDB / 豆瓣与榜单同步进阶
-                  </div>
-                  <v-row dense class="mb-3">
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.charts.cron"
-                        label="榜单同步 Cron"
-                        placeholder="0 8 * * *"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="8">
-                      <v-text-field
-                        v-model="form.charts.tmdb_bearer_token"
-                        label="TMDB Read Access Token (Bearer，敏感)"
-                        :placeholder="secretPlaceholder('tmdb_bearer_token', form.charts.tmdb_bearer_token)"
-                        :type="secretVisible.tmdb_bearer_token ? 'text' : 'password'"
-                        :append-inner-icon="secretVisible.tmdb_bearer_token ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        @click:append-inner="secretVisible.tmdb_bearer_token = !secretVisible.tmdb_bearer_token"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.charts.tmdb_api_base"
-                        label="自定义 TMDB API Base"
-                        placeholder="https://api.themoviedb.org/3"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="3">
-                      <v-text-field
-                        v-model="form.charts.tmdb_language"
-                        label="TMDB 语言"
-                        placeholder="zh-CN"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="3">
-                      <v-text-field
-                        v-model="form.charts.tmdb_region"
-                        label="TMDB 地区"
-                        placeholder="CN"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-select
-                        v-model="form.charts.douban_mode"
-                        :items="DOUBAN_MODE_OPTIONS"
-                        label="豆瓣接口模式"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.charts.douban_frodo_api_key"
-                        label="豆瓣 Frodo API Key（敏感）"
-                        :placeholder="secretPlaceholder('douban_frodo_api_key', form.charts.douban_frodo_api_key)"
-                        :type="secretVisible.douban_frodo_api_key ? 'text' : 'password'"
-                        :append-inner-icon="secretVisible.douban_frodo_api_key ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        @click:append-inner="secretVisible.douban_frodo_api_key = !secretVisible.douban_frodo_api_key"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.charts.douban_rsshub_base"
-                        label="自定义 RSSHub 地址（可选）"
-                        placeholder="https://rsshub.app"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.charts.http_proxy"
-                        label="榜单独立 HTTP 代理（可选）"
-                        placeholder="http://127.0.0.1:7890"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-select
-                        v-model="form.charts.media_type"
-                        :items="CHART_MEDIA_TYPE_OPTIONS"
-                        label="默认榜单媒体类型"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="3">
-                      <v-text-field
-                        v-model.number="form.charts.min_rating"
-                        label="默认最低评分 (0-10)"
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="10"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="3">
-                      <v-text-field
-                        v-model.number="form.charts.year_min"
-                        label="默认起始年份"
-                        type="number"
-                        placeholder="不限"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="3">
-                      <v-text-field
-                        v-model.number="form.charts.year_max"
-                        label="默认截止年份"
-                        type="number"
-                        placeholder="不限"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="3">
-                      <v-text-field
-                        v-model.number="form.charts.limit"
-                        label="默认拉取数量 (1-50)"
-                        type="number"
-                        min="1"
-                        max="50"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" class="d-flex flex-wrap ga-4 pt-1">
-                      <v-checkbox
-                        v-model="form.charts.auto_subscribe"
-                        label="命中自动加入追更"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                      <v-checkbox
-                        v-model="form.charts.auto_transfer"
-                        label="命中自动转存"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                      <v-checkbox
-                        v-model="form.charts.run_after_sync"
-                        label="同步后立即触发追更"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                      <v-checkbox
-                        v-model="form.charts.notify"
-                        label="榜单命中发送通知"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                    </v-col>
-                  </v-row>
+            <v-select
+              v-model="form.notify.mtype"
+              :items="NOTIFY_MTYPE_OPTIONS"
+              label="通知消息渠道分类"
+              density="compact"
+              variant="outlined"
+              hide-details="auto"
+              :disabled="!form.notify.enabled"
+            />
+          </div>
 
-                  <v-divider class="my-3" />
+          <!-- 可折叠高级设置 -->
+          <v-expansion-panels variant="accordion" class="ph-advanced-panels mt-3">
+            <v-expansion-panel>
+              <v-expansion-panel-title class="ph-adv-title">
+                <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
+                高级设置（TMDB/豆瓣进阶参数、榜单过滤默认值、追更与 Webhook）
+              </v-expansion-panel-title>
+              <v-expansion-panel-text class="pt-3">
+                <div class="ph-adv-group-label">TMDB / 豆瓣与榜单同步进阶</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model="form.charts.cron"
+                      label="榜单同步 Cron"
+                      placeholder="0 8 * * *"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model="form.charts.tmdb_language"
+                      label="TMDB 语言"
+                      placeholder="zh-CN"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model="form.charts.tmdb_region"
+                      label="TMDB 地区"
+                      placeholder="CN"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.charts.tmdb_api_base"
+                      label="自定义 TMDB API Base"
+                      placeholder="https://api.themoviedb.org/3"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-select
+                      v-model="form.charts.douban_mode"
+                      :items="DOUBAN_MODE_OPTIONS"
+                      label="豆瓣接口模式"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.charts.douban_frodo_api_key"
+                      label="豆瓣 Frodo API Key（敏感）"
+                      :placeholder="secretPlaceholder('douban_frodo_api_key', form.charts.douban_frodo_api_key)"
+                      :type="secretVisible.douban_frodo_api_key ? 'text' : 'password'"
+                      :append-inner-icon="secretVisible.douban_frodo_api_key ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      @click:append-inner="secretVisible.douban_frodo_api_key = !secretVisible.douban_frodo_api_key"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.charts.douban_rsshub_base"
+                      label="自定义 RSSHub 地址（可选）"
+                      placeholder="https://rsshub.app"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.charts.http_proxy"
+                      label="榜单独立 HTTP 代理（可选）"
+                      placeholder="http://127.0.0.1:7890"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-select
+                      v-model="form.charts.media_type"
+                      :items="CHART_MEDIA_TYPE_OPTIONS"
+                      label="默认榜单媒体类型"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="3">
+                    <v-text-field
+                      v-model.number="form.charts.min_rating"
+                      label="默认最低评分 (0-10)"
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="10"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="3">
+                    <v-text-field
+                      v-model.number="form.charts.year_min"
+                      label="默认起始年份"
+                      type="number"
+                      placeholder="不限"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="3">
+                    <v-text-field
+                      v-model.number="form.charts.year_max"
+                      label="默认截止年份"
+                      type="number"
+                      placeholder="不限"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="3">
+                    <v-text-field
+                      v-model.number="form.charts.limit"
+                      label="默认拉取数量 (1-50)"
+                      type="number"
+                      min="1"
+                      max="50"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">命中自动加入追更</div>
+                        <div class="ph-switch-row__desc">榜单筛选命中后自动创建追更任务</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.charts.auto_subscribe"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">命中自动转存</div>
+                        <div class="ph-switch-row__desc">命中有效网盘资源时自动转存</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.charts.auto_transfer"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">同步后立即触发追更</div>
+                        <div class="ph-switch-row__desc">榜单同步完成后马上执行一轮追更</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.charts.run_after_sync"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">榜单命中发送通知</div>
+                        <div class="ph-switch-row__desc">发现新上榜作品时推送消息</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.charts.notify"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                </v-row>
 
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    追更订阅任务进阶
-                  </div>
-                  <v-row dense class="mb-3">
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model="form.subscriptions.cron"
-                        label="追更检查 Cron"
-                        placeholder="0 * * * *"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.subscriptions.max_per_run"
-                        label="每轮最多处理条数"
-                        type="number"
-                        min="1"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="4">
-                      <v-text-field
-                        v-model.number="form.subscriptions.keep_days"
-                        label="已完成订阅保留天数"
-                        type="number"
-                        min="1"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-select
-                        v-model="form.subscriptions.sources"
-                        :items="SEARCH_SOURCE_OPTIONS"
-                        label="追更搜索来源"
-                        multiple
-                        chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-select
-                        v-model="form.subscriptions.cloud_types"
-                        :items="CLOUD_TYPE_OPTIONS"
-                        label="追更目标网盘"
-                        multiple
-                        chips
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model.number="form.subscriptions.min_size_mb"
-                        label="最小文件体积（MB，0 不限）"
-                        type="number"
-                        min="0"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model.number="form.subscriptions.max_size_mb"
-                        label="最大文件体积（MB，0 不限）"
-                        type="number"
-                        min="0"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" class="d-flex flex-wrap ga-4 pt-1">
-                      <v-checkbox
-                        v-model="form.subscriptions.auto_transfer"
-                        label="命中后自动转存"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                      <v-checkbox
-                        v-model="form.subscriptions.notify"
-                        label="追更命中发送通知"
-                        density="compact"
-                        hide-details
-                        color="primary"
-                      />
-                    </v-col>
-                  </v-row>
+                <v-divider class="my-3" />
 
-                  <v-divider class="my-3" />
+                <div class="ph-adv-group-label">追更订阅任务进阶</div>
+                <v-row dense class="mb-3">
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model="form.subscriptions.cron"
+                      label="追更检查 Cron"
+                      placeholder="0 * * * *"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.subscriptions.max_per_run"
+                      label="每轮最多处理条数"
+                      type="number"
+                      min="1"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="4">
+                    <v-text-field
+                      v-model.number="form.subscriptions.keep_days"
+                      label="已完成订阅保留天数"
+                      type="number"
+                      min="1"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-select
+                      v-model="form.subscriptions.sources"
+                      :items="SEARCH_SOURCE_OPTIONS"
+                      label="追更搜索来源"
+                      multiple
+                      chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-select
+                      v-model="form.subscriptions.cloud_types"
+                      :items="CLOUD_TYPE_OPTIONS"
+                      label="追更目标网盘"
+                      multiple
+                      chips
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model.number="form.subscriptions.min_size_mb"
+                      label="最小文件体积（MB，0 不限）"
+                      type="number"
+                      min="0"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model.number="form.subscriptions.max_size_mb"
+                      label="最大文件体积（MB，0 不限）"
+                      type="number"
+                      min="0"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">命中后自动转存</div>
+                        <div class="ph-switch-row__desc">追更搜索到资源后自动转存至网盘</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.subscriptions.auto_transfer"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <div class="ph-switch-row">
+                      <div class="ph-switch-row__text">
+                        <div class="ph-switch-row__title">追更命中发送通知</div>
+                        <div class="ph-switch-row__desc">追更订阅命中资源时推送提醒</div>
+                      </div>
+                      <div class="ph-switch-row__control">
+                        <v-switch
+                          v-model="form.subscriptions.notify"
+                          color="primary"
+                          density="compact"
+                          inset
+                          hide-details
+                        />
+                      </div>
+                    </div>
+                  </v-col>
+                </v-row>
 
-                  <div class="text-caption font-weight-bold text-medium-emphasis mb-2">
-                    自定义通知 Webhook（可选）
-                  </div>
-                  <v-row dense>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.notify.webhook_url"
-                        label="自定义 Webhook URL"
-                        placeholder="留空则仅使用宿主通道"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                      />
-                    </v-col>
-                    <v-col cols="12" sm="6">
-                      <v-text-field
-                        v-model="form.notify.webhook_token"
-                        label="Webhook Bearer Token（敏感）"
-                        :placeholder="secretPlaceholder('webhook_token', form.notify.webhook_token)"
-                        :type="secretVisible.webhook_token ? 'text' : 'password'"
-                        :append-inner-icon="secretVisible.webhook_token ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                        density="compact"
-                        variant="outlined"
-                        hide-details="auto"
-                        @click:append-inner="secretVisible.webhook_token = !secretVisible.webhook_token"
-                      />
-                    </v-col>
-                  </v-row>
-                </v-expansion-panel-text>
-              </v-expansion-panel>
-            </v-expansion-panels>
-          </v-window-item>
-        </v-window>
-      </v-card-text>
+                <v-divider class="my-3" />
 
-      <!-- 底部固定/醒目保存栏 -->
-      <div class="ph-sticky-bar">
-        <div class="d-flex align-center ga-2">
-          <v-chip
-            size="small"
-            :color="hasUnsavedChanges ? 'warning' : 'success'"
-            variant="tonal"
-            :prepend-icon="hasUnsavedChanges ? 'mdi-circle-edit-outline' : 'mdi-check-circle-outline'"
-          >
-            {{ hasUnsavedChanges ? "有未保存更改" : "当前配置已是最新" }}
-          </v-chip>
-        </div>
-        <div class="d-flex align-center ga-2">
-          <v-btn
-            variant="text"
-            size="small"
-            prepend-icon="mdi-restore"
-            :disabled="!hasUnsavedChanges || saving"
-            @click="handleReset"
-          >
-            重置
-          </v-btn>
-          <v-btn
-            color="primary"
-            variant="flat"
-            size="small"
-            prepend-icon="mdi-content-save-outline"
-            :loading="saving"
-            @click="handleSave"
-          >
-            保存配置
-          </v-btn>
-        </div>
+                <div class="ph-adv-group-label">自定义通知 Webhook（可选）</div>
+                <v-row dense>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.notify.webhook_url"
+                      label="自定义 Webhook URL"
+                      placeholder="留空则仅使用宿主通道"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="form.notify.webhook_token"
+                      label="Webhook Bearer Token（敏感）"
+                      :placeholder="secretPlaceholder('webhook_token', form.notify.webhook_token)"
+                      :type="secretVisible.webhook_token ? 'text' : 'password'"
+                      :append-inner-icon="secretVisible.webhook_token ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
+                      density="compact"
+                      variant="outlined"
+                      hide-details="auto"
+                      @click:append-inner="secretVisible.webhook_token = !secretVisible.webhook_token"
+                    />
+                  </v-col>
+                </v-row>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
+        </v-window-item>
+      </v-window>
+    </div>
+
+    <!-- 统一固定高度底栏（与 Page.vue 高度完全对齐） -->
+    <div class="panhub-modal-footer">
+      <div class="d-flex align-center ga-2 ph-min-w-0">
+        <v-chip
+          size="small"
+          density="compact"
+          :color="hasUnsavedChanges ? 'warning' : 'success'"
+          variant="tonal"
+          :prepend-icon="hasUnsavedChanges ? 'mdi-circle-edit-outline' : 'mdi-check-circle-outline'"
+        >
+          {{ hasUnsavedChanges ? "有未保存更改" : "当前配置已是最新" }}
+        </v-chip>
       </div>
-    </v-card>
+      <div class="d-flex align-center ga-2 flex-shrink-0">
+        <v-btn
+          variant="text"
+          size="small"
+          prepend-icon="mdi-restore"
+          :disabled="!hasUnsavedChanges || saving"
+          @click="handleReset"
+        >
+          重置
+        </v-btn>
+        <v-btn
+          color="primary"
+          variant="flat"
+          size="small"
+          prepend-icon="mdi-content-save-outline"
+          :loading="saving"
+          @click="handleSave"
+        >
+          保存配置
+        </v-btn>
+      </div>
+    </div>
 
     <!-- 账号编辑弹窗 -->
     <v-dialog v-model="accountDialog.open" max-width="480">
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-2 font-weight-bold py-3 px-4">
           {{ accountDialog.index === null ? "新增网盘账号" : "编辑网盘账号" }}
         </v-card-title>
         <v-divider />
-        <v-card-text class="pt-4">
+        <v-card-text class="pa-4">
           <v-row dense>
             <v-col cols="12" sm="6">
               <v-select
@@ -1898,23 +2237,37 @@
                 hide-details="auto"
               />
             </v-col>
-            <v-col cols="12" sm="6">
-              <v-switch
-                v-model="accountDialog.draft.enabled"
-                label="启用此账号"
-                color="primary"
-                density="compact"
-                hide-details
-              />
-            </v-col>
-            <v-col cols="12" sm="6">
-              <v-switch
-                v-model="accountDialog.draft.checkin.enabled"
-                label="开启每日签到"
-                color="primary"
-                density="compact"
-                hide-details
-              />
+            <v-col cols="12">
+              <div class="ph-switch-row">
+                <div class="ph-switch-row__text">
+                  <div class="ph-switch-row__title">启用此账号</div>
+                  <div class="ph-switch-row__desc">参与 STRM 同步、转存与签到任务</div>
+                </div>
+                <div class="ph-switch-row__control">
+                  <v-switch
+                    v-model="accountDialog.draft.enabled"
+                    color="primary"
+                    density="compact"
+                    inset
+                    hide-details
+                  />
+                </div>
+              </div>
+              <div class="ph-switch-row">
+                <div class="ph-switch-row__text">
+                  <div class="ph-switch-row__title">开启每日签到</div>
+                  <div class="ph-switch-row__desc">按下方 Cron 计划自动执行每日签到</div>
+                </div>
+                <div class="ph-switch-row__control">
+                  <v-switch
+                    v-model="accountDialog.draft.checkin.enabled"
+                    color="primary"
+                    density="compact"
+                    inset
+                    hide-details
+                  />
+                </div>
+              </div>
             </v-col>
             <v-col cols="12">
               <v-text-field
@@ -1930,7 +2283,7 @@
           </v-row>
         </v-card-text>
         <v-divider />
-        <v-card-actions class="px-4 py-3">
+        <v-card-actions class="px-4 py-2">
           <v-spacer />
           <v-btn variant="text" size="small" @click="accountDialog.open = false">取消</v-btn>
           <v-btn color="primary" variant="flat" size="small" @click="confirmAccountEditor">确定</v-btn>
@@ -1938,14 +2291,14 @@
       </v-card>
     </v-dialog>
 
-    <!-- STRM 目录映射编辑弹窗 -->
+    <!-- STRM 目录映射编辑弹窗（接入可视化目录选择器） -->
     <v-dialog v-model="mappingDialog.open" max-width="620">
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-2 font-weight-bold py-3 px-4">
           {{ mappingDialog.index === null ? "新增 STRM 目录映射" : "编辑 STRM 目录映射" }}
         </v-card-title>
         <v-divider />
-        <v-card-text class="pt-4">
+        <v-card-text class="pa-4">
           <v-row dense>
             <v-col cols="12" sm="4">
               <v-select
@@ -1978,26 +2331,87 @@
                 hide-details="auto"
               />
             </v-col>
-            <v-col cols="12" sm="6">
-              <v-text-field
-                v-model="mappingDialog.draft.remote_path"
-                label="网盘源目录"
-                placeholder="/影视/电影"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
+
+            <!-- 网盘源目录选择器 -->
+            <v-col cols="12">
+              <div class="ph-field-label">网盘源目录</div>
+              <div
+                class="ph-dir-picker-field"
+                :class="{ 'ph-dir-picker-field--empty': !mappingDialog.draft.remote_path }"
+              >
+                <v-icon icon="mdi-cloud-outline" size="16" class="ph-dir-picker-field__icon" />
+                <span
+                  class="ph-dir-picker-field__path"
+                  :title="mappingDialog.draft.remote_path || '未选择网盘源目录'"
+                >
+                  {{ mappingDialog.draft.remote_path || "未选择网盘源目录" }}
+                </span>
+                <span
+                  v-if="mappingDialog.draft.remote_cid || mappingDialog.draft.cloud_cid"
+                  class="ph-dir-picker-field__meta"
+                >
+                  CID: {{ mappingDialog.draft.remote_cid || mappingDialog.draft.cloud_cid }}
+                </span>
+                <div class="ph-dir-picker-field__actions">
+                  <v-btn
+                    v-if="mappingDialog.draft.remote_path"
+                    icon="mdi-close-circle-outline"
+                    variant="text"
+                    size="x-small"
+                    density="compact"
+                    title="清空网盘目录"
+                    @click="clearMappingDir('remote')"
+                  />
+                  <v-btn
+                    size="x-small"
+                    color="primary"
+                    variant="tonal"
+                    prepend-icon="mdi-folder-search-outline"
+                    @click="openDirPicker('mapping_remote')"
+                  >
+                    选择目录
+                  </v-btn>
+                </div>
+              </div>
             </v-col>
-            <v-col cols="12" sm="6">
-              <v-text-field
-                v-model="mappingDialog.draft.local_path"
-                label="本地 STRM 目录"
-                placeholder="/media/strm/115/movies"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
+
+            <!-- 本地 STRM 目录选择器 -->
+            <v-col cols="12">
+              <div class="ph-field-label">本地 STRM 输出目录</div>
+              <div
+                class="ph-dir-picker-field"
+                :class="{ 'ph-dir-picker-field--empty': !mappingDialog.draft.local_path }"
+              >
+                <v-icon icon="mdi-folder-outline" size="16" class="ph-dir-picker-field__icon" />
+                <span
+                  class="ph-dir-picker-field__path"
+                  :title="mappingDialog.draft.local_path || '未选择本地 STRM 目录'"
+                >
+                  {{ mappingDialog.draft.local_path || "未选择本地 STRM 目录" }}
+                </span>
+                <div class="ph-dir-picker-field__actions">
+                  <v-btn
+                    v-if="mappingDialog.draft.local_path"
+                    icon="mdi-close-circle-outline"
+                    variant="text"
+                    size="x-small"
+                    density="compact"
+                    title="清空本地目录"
+                    @click="clearMappingDir('local')"
+                  />
+                  <v-btn
+                    size="x-small"
+                    color="primary"
+                    variant="tonal"
+                    prepend-icon="mdi-folder-search-outline"
+                    @click="openDirPicker('mapping_local')"
+                  >
+                    选择目录
+                  </v-btn>
+                </div>
+              </div>
             </v-col>
+
             <v-col cols="12" sm="6">
               <v-select
                 v-model="mappingDialog.draft.url_mode"
@@ -2043,33 +2457,57 @@
                 hide-details="auto"
               />
             </v-col>
-            <v-col cols="12" class="d-flex flex-wrap ga-4 pt-1">
-              <v-checkbox
-                v-model="mappingDialog.draft.enabled"
-                label="启用此映射"
-                density="compact"
-                hide-details
-                color="primary"
-              />
-              <v-checkbox
-                v-model="mappingDialog.draft.recursive"
-                label="递归扫描子目录"
-                density="compact"
-                hide-details
-                color="primary"
-              />
-              <v-checkbox
-                v-model="mappingDialog.draft.cleanup_orphan"
-                label="清理本地孤立 STRM（绝不删网盘文件）"
-                density="compact"
-                hide-details
-                color="warning"
-              />
+            <v-col cols="12">
+              <div class="ph-switch-row">
+                <div class="ph-switch-row__text">
+                  <div class="ph-switch-row__title">启用此映射</div>
+                  <div class="ph-switch-row__desc">关闭后同步任务将跳过该目录</div>
+                </div>
+                <div class="ph-switch-row__control">
+                  <v-switch
+                    v-model="mappingDialog.draft.enabled"
+                    color="primary"
+                    density="compact"
+                    inset
+                    hide-details
+                  />
+                </div>
+              </div>
+              <div class="ph-switch-row">
+                <div class="ph-switch-row__text">
+                  <div class="ph-switch-row__title">递归扫描子目录</div>
+                  <div class="ph-switch-row__desc">遍历源目录下的所有嵌套子文件夹</div>
+                </div>
+                <div class="ph-switch-row__control">
+                  <v-switch
+                    v-model="mappingDialog.draft.recursive"
+                    color="primary"
+                    density="compact"
+                    inset
+                    hide-details
+                  />
+                </div>
+              </div>
+              <div class="ph-switch-row">
+                <div class="ph-switch-row__text">
+                  <div class="ph-switch-row__title">清理本地孤立 STRM</div>
+                  <div class="ph-switch-row__desc">仅清理本地失效 STRM 文件，绝不删除网盘源文件</div>
+                </div>
+                <div class="ph-switch-row__control">
+                  <v-switch
+                    v-model="mappingDialog.draft.cleanup_orphan"
+                    color="warning"
+                    density="compact"
+                    inset
+                    hide-details
+                  />
+                </div>
+              </div>
             </v-col>
           </v-row>
         </v-card-text>
         <v-divider />
-        <v-card-actions class="px-4 py-3">
+        <v-card-actions class="px-4 py-2">
           <v-spacer />
           <v-btn variant="text" size="small" @click="mappingDialog.open = false">取消</v-btn>
           <v-btn color="primary" variant="flat" size="small" @click="confirmMappingEditor">确定</v-btn>
@@ -2079,12 +2517,12 @@
 
     <!-- Cookie 导入校验弹窗 -->
     <v-dialog v-model="cookieDialog.open" max-width="520">
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-2 font-weight-bold py-3 px-4">
           导入并校验 Cookie
         </v-card-title>
         <v-divider />
-        <v-card-text class="pt-4">
+        <v-card-text class="pa-4">
           <v-select
             v-if="form.accounts.length > 1 && !cookieDialog.lockedAccount"
             v-model="cookieDialog.accountId"
@@ -2117,7 +2555,7 @@
           </div>
         </v-card-text>
         <v-divider />
-        <v-card-actions class="px-4 py-3">
+        <v-card-actions class="px-4 py-2">
           <v-spacer />
           <v-btn variant="text" size="small" @click="cookieDialog.open = false">取消</v-btn>
           <v-btn
@@ -2145,10 +2583,25 @@
       @error="(msg) => showError(msg)"
     />
 
+    <!-- 可视化目录选择器弹窗（复用单实例） -->
+    <DirectoryPickerDialog
+      v-model="dirPicker.open"
+      :api="api"
+      :plugin-id="pluginId"
+      :mode="dirPicker.mode"
+      :account-id="dirPicker.accountId"
+      :account-name="dirPicker.accountName"
+      :provider="dirPicker.provider"
+      :initial-path="dirPicker.initialPath"
+      :initial-cid="dirPicker.initialCid"
+      :title="dirPicker.title"
+      @select="onDirPickerSelect"
+    />
+
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
-  </div>
+  </v-card>
 </template>
 
 <script setup>
@@ -2178,6 +2631,7 @@ import {
 import { useAccounts } from "../composables/useAccounts.js";
 import { useSnackbar } from "../composables/useSnackbar.js";
 import QrLoginDialog from "./dialogs/QrLoginDialog.vue";
+import DirectoryPickerDialog from "./dialogs/DirectoryPickerDialog.vue";
 
 const props = defineProps({
   api: { type: Object, required: true },
@@ -2196,8 +2650,6 @@ const showRefreshKey = ref(false);
 const secretVisible = reactive({
   pansou_token: false,
   pansou_password: false,
-  tmdb_api_key: false,
-  tmdb_bearer_token: false,
   douban_frodo_api_key: false,
   webhook_token: false,
 });
@@ -2206,8 +2658,6 @@ const maskedFlags = reactive({
   gateway_sign_secret: false,
   pansou_token: false,
   pansou_password: false,
-  tmdb_api_key: false,
-  tmdb_bearer_token: false,
   douban_frodo_api_key: false,
   webhook_token: false,
 });
@@ -2219,6 +2669,8 @@ const jsonDrafts = reactive({
 const testingMappingId = ref("");
 const testingRefresh = ref(false);
 const applyingMediaWarp = ref(false);
+
+const tmdbHostStatus = ref(props.initialConfig?.tmdb_host_status || null);
 
 const form = reactive(normalizeConfig(props.initialConfig));
 const savedSnapshot = ref("");
@@ -2264,6 +2716,18 @@ const qrDialog = reactive({
   accountName: "",
 });
 
+const dirPicker = reactive({
+  open: false,
+  mode: "cloud",
+  title: "",
+  accountId: "",
+  accountName: "",
+  provider: "p115",
+  initialPath: "/",
+  initialCid: "0",
+  target: "",
+});
+
 const accountSelectOptions = computed(() =>
   form.accounts.map((acc) => ({
     title: `${acc.name || "未命名"} (${providerLabel(acc.provider)})`,
@@ -2276,6 +2740,38 @@ const enabledMappingCount = computed(
 );
 
 const anyMappingEnabled = computed(() => enabledMappingCount.value > 0);
+
+const tmdbNoticeDotClass = computed(() => {
+  if (tmdbHostStatus.value?.configured === true) return "ph-readonly-notice__dot--success";
+  if (tmdbHostStatus.value?.configured === false) return "ph-readonly-notice__dot--warning";
+  return "ph-readonly-notice__dot--muted";
+});
+
+const tmdbNoticeText = computed(() => {
+  if (tmdbHostStatus.value?.configured === true) {
+    return "自动复用 MoviePilot 系统 TMDB 配置：已就绪";
+  }
+  if (tmdbHostStatus.value?.configured === false) {
+    return "自动复用 MoviePilot 系统 TMDB 配置：未在 MoviePilot 系统设置中配置";
+  }
+  return "自动复用 MoviePilot 系统 TMDB 配置：将自动读取宿主系统配置";
+});
+
+const tmdbNoticeTooltip = computed(() => {
+  return tmdbHostStatus.value?.message || tmdbNoticeText.value;
+});
+
+const tmdbNoticeChipColor = computed(() => {
+  if (tmdbHostStatus.value?.configured === true) return "success";
+  if (tmdbHostStatus.value?.configured === false) return "warning";
+  return "default";
+});
+
+const tmdbNoticeChipLabel = computed(() => {
+  if (tmdbHostStatus.value?.configured === true) return "已就绪";
+  if (tmdbHostStatus.value?.configured === false) return "未配置";
+  return "宿主托管";
+});
 
 function serializeState() {
   return JSON.stringify({
@@ -2340,12 +2836,14 @@ function syncMaskedAndJsonFromConfig(cfg) {
   maskedFlags.gateway_sign_secret = Boolean(gw.sign_secret_masked || gw.sign_secret === "***");
   maskedFlags.pansou_token = Boolean(s.pansou_token_masked || s.pansou_token === "***");
   maskedFlags.pansou_password = Boolean(s.pansou_password_masked || s.pansou_password === "***");
-  maskedFlags.tmdb_api_key = Boolean(c.tmdb_api_key_masked || c.tmdb_api_key === "***");
-  maskedFlags.tmdb_bearer_token = Boolean(c.tmdb_bearer_token_masked || c.tmdb_bearer_token === "***");
   maskedFlags.douban_frodo_api_key = Boolean(
     c.douban_frodo_api_key_masked || c.douban_frodo_api_key === "***",
   );
   maskedFlags.webhook_token = Boolean(n.webhook_token_masked || n.webhook_token === "***");
+
+  if (cfg?.tmdb_host_status && typeof cfg.tmdb_host_status === "object") {
+    tmdbHostStatus.value = cfg.tmdb_host_status;
+  }
 
   try {
     jsonDrafts.pansou_headers = JSON.stringify(form.search?.pansou_headers || {}, null, 2);
@@ -2381,6 +2879,169 @@ function syncFromInitialConfig(cfg) {
 function handleReset() {
   syncFromInitialConfig(props.initialConfig);
   info("已重置为上次保存的配置");
+}
+
+async function fetchConfigMeta() {
+  try {
+    const client = createPanHubClient(props.api, props.pluginId);
+    const data = await client.get("config");
+    if (data?.tmdb_host_status && typeof data.tmdb_host_status === "object") {
+      tmdbHostStatus.value = data.tmdb_host_status;
+    }
+  } catch {
+    // 宿主或旧版后端未提供该字段时静默降级
+  }
+}
+
+function resolveCloudAccount(preferredId) {
+  if (preferredId) {
+    const localAcc = form.accounts.find((a) => a.id === preferredId);
+    const remoteAcc = remoteAccounts.value.find((a) => a.id === preferredId);
+    if (localAcc || remoteAcc) {
+      return {
+        id: preferredId,
+        name: localAcc?.name || remoteAcc?.name || remoteAcc?.info?.nickname || "",
+        provider: localAcc?.provider || remoteAcc?.provider || "p115",
+      };
+    }
+  }
+  const validRemote = remoteAccounts.value.find((a) => a.auth_status === "valid");
+  if (validRemote) {
+    const localMatch = form.accounts.find((a) => a.id === validRemote.id);
+    return {
+      id: validRemote.id,
+      name: localMatch?.name || validRemote.name || validRemote.info?.nickname || "",
+      provider: localMatch?.provider || validRemote.provider || "p115",
+    };
+  }
+  const enabledLocal = form.accounts.find((a) => a.enabled !== false) || form.accounts[0];
+  if (enabledLocal) {
+    return {
+      id: enabledLocal.id,
+      name: enabledLocal.name || "",
+      provider: enabledLocal.provider || "p115",
+    };
+  }
+  const anyRemote = remoteAccounts.value[0];
+  if (anyRemote) {
+    return {
+      id: anyRemote.id,
+      name: anyRemote.name || anyRemote.info?.nickname || "",
+      provider: anyRemote.provider || "p115",
+    };
+  }
+  return null;
+}
+
+function openDirPicker(target) {
+  const isLocal = target === "mapping_local" || target === "mediawarp_config_dir";
+  dirPicker.target = target;
+  dirPicker.mode = isLocal ? "local" : "cloud";
+
+  if (!isLocal) {
+    const preferredAccountId =
+      target === "mapping_remote"
+        ? mappingDialog.draft.account_id
+        : form.transfer.default_account_id;
+    const acc = resolveCloudAccount(preferredAccountId);
+    if (!acc) {
+      showError("请先在「网盘账号」标签页扫码登录或导入 Cookie 后再选择网盘目录");
+      return;
+    }
+    dirPicker.accountId = acc.id;
+    dirPicker.accountName = acc.name;
+    dirPicker.provider =
+      target === "mapping_remote"
+        ? mappingDialog.draft.provider || acc.provider || "p115"
+        : acc.provider || "p115";
+  } else {
+    dirPicker.accountId = "";
+    dirPicker.accountName = "";
+    dirPicker.provider = "";
+  }
+
+  if (target === "mapping_remote") {
+    dirPicker.title = "选择网盘源目录";
+    dirPicker.initialPath = mappingDialog.draft.remote_path || "/";
+    dirPicker.initialCid = String(
+      mappingDialog.draft.remote_cid || mappingDialog.draft.cloud_cid || "0",
+    );
+  } else if (target === "mapping_local") {
+    dirPicker.title = "选择本地 STRM 输出目录";
+    dirPicker.initialPath = mappingDialog.draft.local_path || "/";
+    dirPicker.initialCid = "";
+  } else if (target === "transfer_default") {
+    dirPicker.title = "选择通用默认转存目录";
+    dirPicker.initialPath = form.transfer.default_target_path || "/";
+    dirPicker.initialCid = String(form.transfer.default_target_cid || "0");
+  } else if (target === "transfer_movie") {
+    dirPicker.title = "选择电影默认转存目录";
+    dirPicker.initialPath = form.transfer.movie_target_path || "/";
+    dirPicker.initialCid = String(form.transfer.movie_target_cid || "0");
+  } else if (target === "transfer_tv") {
+    dirPicker.title = "选择剧集默认转存目录";
+    dirPicker.initialPath = form.transfer.tv_target_path || "/";
+    dirPicker.initialCid = String(form.transfer.tv_target_cid || "0");
+  } else if (target === "mediawarp_config_dir") {
+    dirPicker.title = "选择 MediaWarp 本地配置目录";
+    dirPicker.initialPath = form.mediawarp.config_dir || "/";
+    dirPicker.initialCid = "";
+  }
+
+  dirPicker.open = true;
+}
+
+function onDirPickerSelect(sel) {
+  if (!sel) return;
+  const path = String(sel.path || "/");
+  const cid = String(sel.cid || sel.id || "0");
+
+  if (dirPicker.target === "mapping_remote") {
+    mappingDialog.draft.remote_path = path;
+    mappingDialog.draft.remote_cid = cid;
+    if ("cloud_dir" in mappingDialog.draft) mappingDialog.draft.cloud_dir = path;
+    if ("cloud_cid" in mappingDialog.draft) mappingDialog.draft.cloud_cid = cid;
+    if (!mappingDialog.draft.account_id && dirPicker.accountId) {
+      mappingDialog.draft.account_id = dirPicker.accountId;
+    }
+  } else if (dirPicker.target === "mapping_local") {
+    mappingDialog.draft.local_path = path;
+  } else if (dirPicker.target === "transfer_default") {
+    form.transfer.default_target_path = path;
+    form.transfer.default_target_cid = cid;
+  } else if (dirPicker.target === "transfer_movie") {
+    form.transfer.movie_target_path = path;
+    form.transfer.movie_target_cid = cid;
+  } else if (dirPicker.target === "transfer_tv") {
+    form.transfer.tv_target_path = path;
+    form.transfer.tv_target_cid = cid;
+  } else if (dirPicker.target === "mediawarp_config_dir") {
+    form.mediawarp.config_dir = path;
+  }
+}
+
+function clearTransferDir(kind) {
+  if (kind === "default") {
+    form.transfer.default_target_path = "/";
+    form.transfer.default_target_cid = "";
+  } else if (kind === "movie") {
+    form.transfer.movie_target_path = "";
+    form.transfer.movie_target_cid = "";
+  } else if (kind === "tv") {
+    form.transfer.tv_target_path = "";
+    form.transfer.tv_target_cid = "";
+  }
+}
+
+function clearMappingDir(kind) {
+  if (kind === "remote") {
+    mappingDialog.draft.remote_path = "";
+    mappingDialog.draft.remote_cid = "";
+    if ("cloud_dir" in mappingDialog.draft) mappingDialog.draft.cloud_dir = "";
+    if ("cloud_cid" in mappingDialog.draft) mappingDialog.draft.cloud_cid = "";
+  } else if (kind === "local") {
+    mappingDialog.draft.local_path = "";
+  }
 }
 
 function openAccountEditor(index) {
@@ -2552,6 +3213,8 @@ function openMappingEditor(index) {
     mappingDialog.draft = {
       ...createDefaultMapping(src.account_id || ""),
       ...src,
+      remote_path: src.remote_path || src.cloud_dir || "",
+      remote_cid: src.remote_cid || src.cloud_cid || "",
       extensions: Array.isArray(src.extensions) ? [...src.extensions] : [...DEFAULT_MEDIA_EXTENSIONS],
       exclude_patterns: Array.isArray(src.exclude_patterns) ? [...src.exclude_patterns] : [],
     };
@@ -2561,7 +3224,7 @@ function openMappingEditor(index) {
 
 function confirmMappingEditor() {
   if (!mappingDialog.draft.remote_path?.trim() || !mappingDialog.draft.local_path?.trim()) {
-    showError("请填写网盘源目录和本地 STRM 目录");
+    showError("请先选择网盘源目录和本地 STRM 输出目录");
     return;
   }
   const cloned = {
@@ -2687,9 +3350,11 @@ function buildSavePayload() {
     payload.charts.limit = !Number.isNaN(limit) && limit >= 1 ? Math.min(50, Math.round(limit)) : 20;
     delete payload.charts.min_vote;
     delete payload.charts.min_year;
+    delete payload.charts.tmdb_api_key;
+    delete payload.charts.tmdb_bearer_token;
+    delete payload.charts.tmdb_token;
   }
 
-  // 脱敏字段原样回传 "***"（若后端下发了 "***" 且未修改，保持原样避免覆盖后端密文）
   return payload;
 }
 
@@ -2722,5 +3387,110 @@ onMounted(() => {
   captureSnapshot();
   emit("layout", { maxWidth: 1120 });
   fetchAccounts().catch(() => {});
+  fetchConfigMeta();
 });
 </script>
+
+<style scoped>
+.ph-modal-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.ph-modal-subtitle {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+}
+
+.ph-section-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: rgba(var(--v-theme-on-surface), 0.56);
+}
+
+.ph-field-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: rgba(var(--v-theme-on-surface), 0.68);
+  margin-bottom: 4px;
+}
+
+.ph-adv-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  min-height: 40px;
+}
+
+.ph-adv-group-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(var(--v-theme-on-surface), 0.68);
+  margin-bottom: 8px;
+}
+
+.ph-acc-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 8px;
+}
+
+.ph-acc-card__name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ph-acc-card__sub {
+  font-size: 11.5px;
+  color: rgba(var(--v-theme-on-surface), 0.58);
+  line-height: 1.3;
+}
+
+.ph-acc-card__body {
+  padding: 2px 12px 8px;
+}
+
+.ph-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ph-kv-row__k {
+  color: rgba(var(--v-theme-on-surface), 0.6);
+  flex-shrink: 0;
+}
+
+.ph-kv-row__v {
+  font-weight: 500;
+  max-width: 210px;
+}
+
+.ph-acc-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.ph-mapping-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.ph-mapping-sub {
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+</style>

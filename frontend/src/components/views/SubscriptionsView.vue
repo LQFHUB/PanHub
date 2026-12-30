@@ -1,5 +1,5 @@
 <template>
-  <div class="panhub-subscriptions">
+  <div class="panhub-subscriptions panhub-ui">
     <!-- 精简工具条 -->
     <div class="ph-card pa-3 mb-4">
       <div class="d-flex flex-wrap align-center justify-space-between ga-3">
@@ -11,7 +11,7 @@
             density="compact"
             variant="outlined"
             clearable
-            hide-details
+            hide-details="auto"
             style="min-width: 200px; max-width: 300px;"
             @keyup.enter="fetchSubscriptions(1)"
           />
@@ -107,6 +107,7 @@
                     color="primary"
                     density="compact"
                     hide-details
+                    inset
                     :loading="togglingId === sub.id"
                     @update:model-value="(val) => handleToggleEnable(sub, val)"
                   />
@@ -208,10 +209,10 @@
 
     <!-- ==================== 弹窗：新建 / 编辑订阅 ==================== -->
     <v-dialog v-model="editorDialog.open" max-width="680" scrollable>
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>{{ editorDialog.isEdit ? "编辑追更订阅" : "新建追更订阅" }}</span>
-          <v-btn icon="mdi-close" variant="text" size="small" @click="editorDialog.open = false" />
+          <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="editorDialog.open = false" />
         </v-card-title>
         <v-divider />
         <v-card-text class="pa-4">
@@ -340,34 +341,59 @@
                 variant="outlined"
                 clearable
                 hide-details="auto"
+                @update:model-value="editorTargetCid = '0'"
               />
             </v-col>
-            <v-col cols="12" sm="5">
-              <v-text-field
-                v-model="editorDialog.form.target_path"
-                label="目标目录"
-                placeholder="/影视/电影"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
+            <v-col cols="12" sm="7">
+              <div class="d-flex align-center ga-2">
+                <v-text-field
+                  v-model="editorDialog.form.target_path"
+                  label="目标网盘目录"
+                  placeholder="/影视/电影"
+                  prepend-inner-icon="mdi-folder-outline"
+                  density="compact"
+                  variant="outlined"
+                  hide-details="auto"
+                  class="flex-grow-1"
+                />
+                <v-btn
+                  size="small"
+                  variant="tonal"
+                  color="primary"
+                  prepend-icon="mdi-folder-open-outline"
+                  class="flex-shrink-0"
+                  @click="dirPickerOpen = true"
+                >
+                  浏览网盘目录
+                </v-btn>
+              </div>
             </v-col>
-            <v-col cols="12" sm="2" class="d-flex align-center">
-              <v-switch
-                v-model="editorDialog.form.auto_transfer"
-                label="自动转存"
-                color="primary"
-                density="compact"
-                hide-details
-              />
+            <v-col cols="12">
+              <div class="ph-switch-row">
+                <div class="ph-switch-row__text">
+                  <div class="ph-switch-row__title">命中后自动转存</div>
+                  <div class="ph-switch-row__desc">搜到匹配网盘资源时自动转存到上方目标目录</div>
+                </div>
+                <div class="ph-switch-row__control">
+                  <v-switch
+                    v-model="editorDialog.form.auto_transfer"
+                    color="primary"
+                    density="compact"
+                    hide-details
+                    inset
+                  />
+                </div>
+              </div>
             </v-col>
 
             <!-- 画质与洗版规则 -->
-            <v-col cols="12" class="mt-2">
-              <div class="ph-card pa-3">
-                <div class="text-caption font-weight-bold mb-2 d-flex align-center ga-1">
-                  <v-icon icon="mdi-quality-high" size="16" color="primary" />
-                  <span>画质偏好与洗版</span>
+            <v-col cols="12" class="mt-1">
+              <div class="ph-section-card">
+                <div class="ph-section-title">
+                  <div class="d-flex align-center ga-1">
+                    <v-icon icon="mdi-quality-high" size="16" color="primary" />
+                    <span>画质偏好与洗版</span>
+                  </div>
                 </div>
                 <v-row dense align="center">
                   <v-col cols="12" sm="4">
@@ -377,7 +403,7 @@
                       label="最低画质"
                       density="compact"
                       variant="outlined"
-                      hide-details
+                      hide-details="auto"
                     />
                   </v-col>
                   <v-col cols="6" sm="4">
@@ -388,7 +414,7 @@
                       min="0"
                       density="compact"
                       variant="outlined"
-                      hide-details
+                      hide-details="auto"
                     />
                   </v-col>
                   <v-col cols="6" sm="4">
@@ -399,7 +425,7 @@
                       min="0"
                       density="compact"
                       variant="outlined"
-                      hide-details
+                      hide-details="auto"
                     />
                   </v-col>
                   <v-col cols="12" class="d-flex flex-wrap ga-4 pt-2">
@@ -431,7 +457,7 @@
           </v-row>
         </v-card-text>
         <v-divider />
-        <v-card-actions class="px-4 py-3">
+        <v-card-actions class="px-4 py-2">
           <v-spacer />
           <v-btn variant="text" size="small" @click="editorDialog.open = false">取消</v-btn>
           <v-btn
@@ -447,10 +473,24 @@
       </v-card>
     </v-dialog>
 
+    <DirectoryPickerDialog
+      v-model="dirPickerOpen"
+      :api="api"
+      :plugin-id="pluginId"
+      mode="cloud"
+      :account-id="editorDialog.form.account_id || defaultAccountId || ''"
+      :account-name="selectedEditorAccount?.name || ''"
+      :provider="selectedEditorAccount?.provider || 'p115'"
+      :initial-path="editorDialog.form.target_path || '/'"
+      :initial-cid="editorTargetCid || '0'"
+      title="选择订阅目标网盘目录"
+      @select="onEditorDirSelected"
+    />
+
     <!-- ==================== 弹窗：命中记录 ==================== -->
     <v-dialog v-model="hitsDialog.open" max-width="760" scrollable>
-      <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between">
+      <v-card rounded="lg" class="panhub-ui">
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span class="text-truncate">命中记录 · {{ hitsDialog.sub?.title }}</span>
           <div class="d-flex align-center ga-2">
             <v-select
@@ -458,13 +498,13 @@
               :items="hitStatusOptions"
               density="compact"
               variant="outlined"
-              hide-details
+              hide-details="auto"
               clearable
               placeholder="全部状态"
               style="width: 150px;"
               @update:model-value="fetchHits(1)"
             />
-            <v-btn icon="mdi-close" variant="text" size="small" @click="hitsDialog.open = false" />
+            <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="hitsDialog.open = false" />
           </div>
         </v-card-title>
         <v-divider />
@@ -526,6 +566,7 @@ import {
   formatTimestamp,
 } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
+import DirectoryPickerDialog from "../dialogs/DirectoryPickerDialog.vue";
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -545,6 +586,9 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = 20;
 const accounts = ref([]);
+const defaultAccountId = ref("");
+const dirPickerOpen = ref(false);
+const editorTargetCid = ref("0");
 const brokenPosters = reactive({});
 
 const filters = reactive({
@@ -620,6 +664,17 @@ const accountItems = computed(() =>
   })),
 );
 
+const selectedEditorAccount = computed(() => {
+  const id = editorDialog.form.account_id || defaultAccountId.value;
+  return accounts.value.find((a) => a.id === id) || accounts.value[0] || null;
+});
+
+function onEditorDirSelected(sel) {
+  if (!sel) return;
+  editorDialog.form.target_path = sel.path || "/";
+  editorTargetCid.value = sel.cid || "0";
+}
+
 const filteredItems = computed(() => {
   if (filters.status === "all") return items.value;
   return items.value.filter((sub) => resolveStatus(sub) === filters.status);
@@ -678,8 +733,10 @@ async function fetchAccounts() {
   try {
     const data = await getClient().get("transfer/options");
     accounts.value = Array.isArray(data.accounts) ? data.accounts : [];
+    defaultAccountId.value = data.default_account_id || "";
   } catch {
     accounts.value = [];
+    defaultAccountId.value = "";
   }
 }
 
@@ -722,6 +779,7 @@ function openEditor(sub) {
       },
     };
   }
+  editorTargetCid.value = "0";
   editorDialog.open = true;
 }
 

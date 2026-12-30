@@ -414,9 +414,11 @@ def _tmdb_payload() -> dict[str, Any]:
 
 def test_tmdb_multidim_mapping_movie_and_tv_auth_headers():
     cfg = _base_config()
-    cfg["charts"].update({"tmdb_api_key": "dummy-tmdb-key"})
+    # 历史插件 tmdb_api_key 字段可加载但不再生效，统一复用 MoviePilot 宿主配置
+    cfg["charts"].update({"tmdb_api_key": "legacy-ignored-key"})
+    host = SimpleNamespace(TMDB_API_KEY="dummy-tmdb-key")
     http = DiscoverHttp({"/discover/movie": _tmdb_payload(), "/discover/tv": _tmdb_payload()})
-    service = DiscoverService(cfg, http=http, host_settings=None)
+    service = DiscoverService(cfg, http=http, host_settings=host)
 
     movie = service.query(
         source="tmdb", media_type="movie", region="EU", year="2020",
@@ -472,6 +474,11 @@ def test_tmdb_bearer_token_and_meta_host_reuse_and_graceful_no_key():
     meta = get_discover_meta(_base_config(), host_settings=None)
     assert meta["tmdb_configured"] is False
     assert meta["tmdb_source"] == "none"
+    assert meta["tmdb_host_status"] == {
+        "configured": False,
+        "source": "moviepilot",
+        "message": "未在 MoviePilot 系统设置中配置",
+    }
     for key in ("sources", "media_types", "sorts", "regions", "years", "ratings", "genres"):
         assert key in meta
     assert meta["sources"] == [
@@ -496,7 +503,12 @@ def test_tmdb_bearer_token_and_meta_host_reuse_and_graceful_no_key():
     cfg = _base_config()
     meta_host = get_discover_meta(cfg, host_settings=host)
     assert meta_host["tmdb_configured"] is True
-    assert meta_host["tmdb_source"] == "host"
+    assert meta_host["tmdb_source"] == "moviepilot"
+    assert meta_host["tmdb_host_status"] == {
+        "configured": True,
+        "source": "moviepilot",
+        "message": "已就绪",
+    }
     resolved = resolve_tmdb_settings(cfg, host_settings=host)
     assert resolved["api_key"] == "host-dummy-key"
     assert resolved["api_base"] == "https://api.tmdb.mock/3"
@@ -511,17 +523,26 @@ def test_tmdb_bearer_token_and_meta_host_reuse_and_graceful_no_key():
     assert http.calls[0]["params"]["api_key"] == "host-dummy-key"
     assert result["items"][0]["poster_url"].startswith("https://img.tmdb.mock/t/p/w500/")
 
-    # 插件显式 bearer token 优先于宿主 key
+    # 历史插件单独配置的 tmdb key / bearer token 不再生效，也不再作为插件配置暴露
     cfg_plugin = _base_config()
-    cfg_plugin["charts"].update({"tmdb_bearer_token": "dummy-bearer-token"})
+    cfg_plugin["charts"].update({
+        "tmdb_api_key": "legacy-plugin-key",
+        "tmdb_bearer_token": "dummy-bearer-token",
+    })
+    # 宿主未配置时，旧插件字段不能启动 TMDB，并返回友好中文提示
+    meta_legacy = get_discover_meta(cfg_plugin, host_settings=None)
+    assert meta_legacy["tmdb_configured"] is False
+    assert meta_legacy["tmdb_source"] == "none"
+    assert "MoviePilot 系统设置" in meta_legacy["tmdb_host_status"]["message"]
+    # 宿主已配置时始终使用宿主 TMDB_API_KEY
     meta_plugin = get_discover_meta(cfg_plugin, host_settings=host)
-    assert meta_plugin["tmdb_source"] == "plugin"
+    assert meta_plugin["tmdb_source"] == "moviepilot"
     http2 = DiscoverHttp({"/discover/movie": _tmdb_payload()})
     DiscoverService(cfg_plugin, http=http2, host_settings=host).query(
         source="tmdb", media_type="movie",
     )
-    assert http2.calls[0]["headers"]["Authorization"] == "Bearer dummy-bearer-token"
-    assert "api_key" not in http2.calls[0]["params"]
+    assert "Authorization" not in http2.calls[0]["headers"]
+    assert http2.calls[0]["params"]["api_key"] == "host-dummy-key"
 
 
 def test_plugin_discover_subscribed_marking_and_discover_custom_subscription(

@@ -286,8 +286,6 @@ export function createDefaultConfig() {
     charts: {
       enabled: false,
       cron: "0 8 * * *",
-      tmdb_api_key: "",
-      tmdb_bearer_token: "",
       tmdb_api_base: "https://api.themoviedb.org/3",
       tmdb_language: "zh-CN",
       tmdb_region: "CN",

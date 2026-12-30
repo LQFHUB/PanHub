@@ -5,9 +5,9 @@
     scrollable
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <v-card rounded="lg" class="ph-quick-dialog">
+    <v-card rounded="lg" class="panhub-ui ph-quick-dialog">
       <!-- 顶部片名与关闭 -->
-      <v-card-title class="d-flex align-center justify-space-between px-4 py-3">
+      <v-card-title class="d-flex align-center justify-space-between px-4 py-2">
         <div class="d-flex align-center ga-3 ph-min-w-0">
           <div class="ph-quick-thumb flex-shrink-0">
             <img
@@ -44,21 +44,21 @@
       <v-divider />
 
       <!-- 搜索词与转存目标条 -->
-      <div class="px-4 py-3 ph-quick-toolbar">
+      <div class="px-4 py-2 ph-quick-toolbar">
         <v-row dense align="center">
-          <v-col cols="12" sm="5">
+          <v-col cols="12" sm="4">
             <v-text-field
               v-model="keyword"
               label="搜索关键词（纯片名）"
               prepend-inner-icon="mdi-magnify"
               density="compact"
               variant="outlined"
-              hide-details
+              hide-details="auto"
               clearable
               @keyup.enter="runSearch(false)"
             />
           </v-col>
-          <v-col cols="6" sm="3">
+          <v-col cols="12" sm="3">
             <v-select
               v-model="selectedAccountId"
               :items="accountItems"
@@ -66,19 +66,33 @@
               placeholder="默认账号"
               density="compact"
               variant="outlined"
-              hide-details
+              hide-details="auto"
               clearable
+              @update:model-value="targetCid = '0'"
             />
           </v-col>
-          <v-col cols="6" sm="4">
-            <v-text-field
-              v-model="targetPath"
-              label="目标目录"
-              prepend-inner-icon="mdi-folder-outline"
-              density="compact"
-              variant="outlined"
-              hide-details
-            />
+          <v-col cols="12" sm="5">
+            <div class="d-flex align-center ga-1">
+              <v-text-field
+                v-model="targetPath"
+                label="目标目录"
+                prepend-inner-icon="mdi-folder-outline"
+                density="compact"
+                variant="outlined"
+                hide-details="auto"
+                class="flex-grow-1"
+              />
+              <v-btn
+                size="small"
+                variant="tonal"
+                color="primary"
+                prepend-icon="mdi-folder-open-outline"
+                class="flex-shrink-0"
+                @click="openDirPicker"
+              >
+                浏览目录
+              </v-btn>
+            </div>
           </v-col>
         </v-row>
 
@@ -129,8 +143,8 @@
           v-else-if="searchError"
           type="error"
           variant="tonal"
-          density="comfortable"
-          class="mb-0"
+          density="compact"
+          class="mb-0 text-caption"
         >
           {{ searchError }}
         </v-alert>
@@ -233,6 +247,20 @@
       </v-card-actions>
     </v-card>
 
+    <DirectoryPickerDialog
+      v-model="dirPickerOpen"
+      :api="api"
+      :plugin-id="pluginId"
+      mode="cloud"
+      :account-id="selectedAccountId || transferOptions.default_account_id || ''"
+      :account-name="selectedAccount?.name || ''"
+      :provider="selectedAccount?.provider || 'p115'"
+      :initial-path="targetPath || '/'"
+      :initial-cid="targetCid || '0'"
+      title="选择转存目标目录"
+      @select="onDirSelected"
+    />
+
     <v-snackbar v-model="snackbar.show" :color="snackbar.color" :timeout="snackbar.timeout" location="top">
       {{ snackbar.text }}
     </v-snackbar>
@@ -248,6 +276,7 @@ import {
 } from "../../api/http.js";
 import { CLOUD_TYPE_OPTIONS, formatBytes } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
+import DirectoryPickerDialog from "./DirectoryPickerDialog.vue";
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -279,6 +308,8 @@ const transferOptions = reactive({
 });
 const selectedAccountId = ref("");
 const targetPath = ref("/");
+const targetCid = ref("0");
+const dirPickerOpen = ref(false);
 
 const transferringKey = ref("");
 const transferredMap = reactive({});
@@ -311,6 +342,25 @@ const accountItems = computed(() =>
     value: acc.id,
   })),
 );
+
+const selectedAccount = computed(() => {
+  const id = selectedAccountId.value || transferOptions.default_account_id;
+  return (
+    (transferOptions.accounts || []).find((acc) => acc.id === id) ||
+    transferOptions.accounts[0] ||
+    null
+  );
+});
+
+function openDirPicker() {
+  dirPickerOpen.value = true;
+}
+
+function onDirSelected(sel) {
+  if (!sel) return;
+  targetPath.value = sel.path || "/";
+  targetCid.value = sel.cid || "0";
+}
 
 function getClient() {
   return createPanHubClient(props.api, props.pluginId);
@@ -450,6 +500,7 @@ watch(
     selectedAccountId.value =
       transferOptions.default_account_id || transferOptions.accounts[0]?.id || "";
     targetPath.value = resolveDefaultPath(item.media_type);
+    targetCid.value = "0";
     await runSearch(false);
   },
 );

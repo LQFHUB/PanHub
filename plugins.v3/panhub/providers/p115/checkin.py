@@ -2,6 +2,7 @@
 """115 网盘每日自动签到：按账号 + 本地日期防重、结果持久化与通知文案。"""
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from datetime import datetime
@@ -9,13 +10,146 @@ from typing import Any, Callable, Optional
 
 try:
     from ...core.models import AuthSession, CheckinResult
-    from ...core.provider import ProviderAuthError
+    from ...core.provider import ProviderAuthError, ProviderError, ProviderRiskControlError
+    from .auth import normalize_cookie_fields
+    from .client import map_p115_error
 except ImportError:  # pragma: no cover
     from core.models import AuthSession, CheckinResult
-    from core.provider import ProviderAuthError
+    from core.provider import ProviderAuthError, ProviderError, ProviderRiskControlError
+    from providers.p115.auth import normalize_cookie_fields
+    from providers.p115.client import map_p115_error
 
 PROVIDER_ID = "p115"
-CHECKIN_ENDPOINT = "users/checkin"
+# 真实 115 签到接口（p115client 协议）：GET 查询签到状态，POST 携带签名领取。
+# 旧的 webapi users/checkin 接口无效，会导致请求挂起/超时。
+CHECKIN_BASE_URL = "https://proapi.115.com"
+CHECKIN_STATUS_ENDPOINT = "android/2.0/user/points_sign"
+CHECKIN_ENDPOINT = CHECKIN_STATUS_ENDPOINT
+CHECKIN_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36 115Browser/27.0"
+)
+CHECKIN_HEADERS = {
+    "User-Agent": CHECKIN_USER_AGENT,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "https://115.com/",
+}
+ALREADY_CHECKED_KEYWORDS = ("今日已签到", "今日已签", "已经签到", "已签到")
+# 外层签到超时为 90s；签到最多两次接口调用（GET 状态 + POST 领取），
+# 单次 HTTP 超时 15s、最多重试 1 次（即单接口最多 2 次尝试）、退避上限 2s：
+# 最坏耗时 <= 2 * (2 * 15 + 2) = 64s < 90s，不会被外层提前截断。
+CHECKIN_HTTP_TIMEOUT = 15.0
+CHECKIN_MAX_RETRIES = 1
+CHECKIN_BACKOFF_MAX = 2.0
+
+
+def _cookie_uid(cookie: Optional[str]) -> str:
+    if not cookie:
+        return ""
+    try:
+        fields = normalize_cookie_fields(cookie)
+    except Exception:
+        fields = {}
+    uid = fields.get("UID")
+    if uid:
+        return str(uid)
+    for part in str(cookie).split(";"):
+        if "=" in part:
+            key, value = part.split("=", 1)
+            if key.strip().upper() == "UID":
+                return value.strip()
+    return ""
+
+
+def _payload_error_code(payload: Any) -> Optional[int]:
+    if not isinstance(payload, dict):
+        return None
+    for key in ("errno", "errNo", "errcode", "code", "error_code"):
+        value = payload.get(key)
+        if value in (None, "", 0, "0"):
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _payload_failed(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return True
+    if payload.get("state") is False:
+        return True
+    return _payload_error_code(payload) is not None
+
+
+def _payload_data(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {}
+    data = payload.get("data")
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0]
+    return {}
+
+
+def _is_already_checked_message(message: str) -> bool:
+    text = str(message or "")
+    return any(word in text for word in ALREADY_CHECKED_KEYWORDS)
+
+
+def _first_int(*values: Any) -> Optional[int]:
+    for value in values:
+        if value in (None, ""):
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            try:
+                return int(float(value))
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _extract_days(data: dict[str, Any]) -> Optional[int]:
+    for key in ("continuous_day", "continuous_days", "signin_days", "sign_days", "days", "continuous"):
+        value = _first_int(data.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _extract_total_points(data: dict[str, Any], payload: dict[str, Any] = None) -> Optional[int]:
+    sources = [data, payload if isinstance(payload, dict) else {}]
+    for source in sources:
+        for key in ("total_points", "balance", "points_total", "all_points", "user_points", "points"):
+            value = _first_int(source.get(key))
+            if value is not None:
+                return value
+    return None
+
+
+def _call_checkin_api(client: Any, endpoint: str, *, method: str = "GET", data: Optional[dict[str, Any]] = None) -> Any:
+    headers = dict(CHECKIN_HEADERS)
+    kwargs: dict[str, Any] = {"method": method, "headers": headers}
+    if data is not None:
+        kwargs["data"] = data
+    limits: dict[str, Any] = {
+        "timeout": CHECKIN_HTTP_TIMEOUT,
+        "max_retries": CHECKIN_MAX_RETRIES,
+        "backoff_max": CHECKIN_BACKOFF_MAX,
+    }
+    try:
+        return client.call(endpoint, base_url=CHECKIN_BASE_URL, **limits, **kwargs)
+    except TypeError:
+        pass
+    try:
+        return client.call(endpoint, base_url=CHECKIN_BASE_URL, **kwargs)
+    except TypeError:
+        return client.call(endpoint, **kwargs)
 
 
 def local_date_str(ts: Optional[float] = None) -> str:
@@ -161,42 +295,32 @@ class P115CheckinService:
             self._maybe_notify(result, account_name, notify)
             return result
 
-        payload: Any = {}
-        error_message = ""
+        result: CheckinResult
         try:
             if self._checkin_fn is not None:
-                payload = self._checkin_fn(account_id=account_id, client=resolved_client, session=session, cookie=cookie)
+                payload = self._checkin_fn(
+                    account_id=account_id, client=resolved_client, session=session, cookie=cookie
+                )
+                result = _result_from_payload(payload, account_id, now)
             else:
-                try:
-                    payload = resolved_client.call(CHECKIN_ENDPOINT, method="POST", data={"aid": 1})
-                except TypeError:
-                    payload = resolved_client.call(CHECKIN_ENDPOINT, params={"aid": 1})
-                if not isinstance(payload, dict):
-                    payload = {"state": True, "data": payload}
-                if payload.get("state") is False:
-                    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-                    error_message = str(
-                        payload.get("message") or payload.get("msg") or data.get("message") or "签到失败"
-                    )
+                result = _remote_checkin(
+                    resolved_client,
+                    account_id=account_id,
+                    session=session,
+                    cookie=cookie or getattr(resolved_client, "cookie", None),
+                    now=now,
+                )
         except Exception as exc:
-            error_message = f"{type(exc).__name__}: {exc}"
-            payload = {}
-
-        success = not error_message and (not isinstance(payload, dict) or payload.get("state") is not False)
-        data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
-        reward = _extract_reward(data, payload if isinstance(payload, dict) else {})
-        points_delta = _extract_points(data, payload if isinstance(payload, dict) else {})
-        message = error_message or _extract_message(data, payload if isinstance(payload, dict) else {})
-        if success and not message:
-            message = "签到成功"
-        result = CheckinResult(
-            account_id=account_id,
-            success=success,
-            reward=reward,
-            points_delta=points_delta,
-            message=message,
-            checked_at=now,
-        )
+            if _is_timeout_error(exc):
+                error_message = f"签到失败: 网络请求超时: {type(exc).__name__}: {exc}"
+            else:
+                error_message = f"签到失败: {type(exc).__name__}: {exc}"
+            result = CheckinResult(
+                account_id=account_id,
+                success=False,
+                message=error_message,
+                checked_at=now,
+            )
         self._save_result(account_id, day, result)
         self._maybe_notify(result, account_name, notify)
         return result
@@ -216,9 +340,214 @@ class P115CheckinService:
             self._memory_state.clear()
 
 
+def _is_timeout_error(exc: BaseException) -> bool:
+    name = type(exc).__name__.lower()
+    if "timeout" in name:
+        return True
+    text = str(exc).lower()
+    return "timeout" in text or "timed out" in text or "超时" in text
+
+
+def _result_from_payload(payload: Any, account_id: str, now: int) -> CheckinResult:
+    """兼容注入 checkin_fn 的通用 payload 结果解析。"""
+    if not isinstance(payload, dict):
+        payload = {"state": True, "data": payload}
+    data = _payload_data(payload)
+    if _payload_failed(payload):
+        message_text = _extract_message(data, payload)
+        if _is_already_checked_message(message_text):
+            days = _extract_days(data)
+            total = _extract_total_points(data, payload)
+            return CheckinResult(
+                account_id=account_id,
+                success=True,
+                reward=f"连续签到 {days} 天" if days else None,
+                points_delta=0,
+                message=_already_checked_message(days, total),
+                checked_at=now,
+            )
+        mapped, _is_auth = map_p115_error(payload, "签到")
+        return CheckinResult(
+            account_id=account_id,
+            success=False,
+            message=f"签到失败: {mapped}" if not mapped.startswith("签到失败") else mapped,
+            checked_at=now,
+        )
+    reward = _extract_reward(data, payload)
+    points_delta = _extract_points(data, payload)
+    message = _extract_message(data, payload)
+    if not message:
+        message = "签到成功"
+    return CheckinResult(
+        account_id=account_id,
+        success=True,
+        reward=reward,
+        points_delta=points_delta,
+        message=message,
+        checked_at=now,
+    )
+
+
+def _already_checked_message(days: Optional[int], total: Optional[int]) -> str:
+    parts = ["今日已签到"]
+    if days is not None:
+        parts.append(f"连续签到 {days} 天")
+    if total is not None:
+        parts.append(f"当前积分 {total}")
+    return "，".join(parts)
+
+
+def _failure_from_exception(exc: Exception, account_id: str, now: int) -> CheckinResult:
+    prefix = "签到失败"
+    if isinstance(exc, ProviderRiskControlError):
+        detail = f"115 风控拦截: {exc}"
+    elif isinstance(exc, ProviderAuthError):
+        detail = f"115 Cookie 已失效，请重新登录: {exc}"
+    elif _is_timeout_error(exc):
+        detail = f"网络请求超时: {type(exc).__name__}: {exc}"
+    elif isinstance(exc, ProviderError):
+        detail = f"{type(exc).__name__}: {exc}"
+        if "Cookie" not in detail and ("登录超时" in detail or "重新登录" in detail):
+            detail = f"115 Cookie 已失效，请重新登录: {detail}"
+    else:
+        detail = f"{type(exc).__name__}: {exc}"
+    return CheckinResult(account_id=account_id, success=False, message=f"{prefix}: {detail}", checked_at=now)
+
+
+def _remote_checkin(
+    client: Any,
+    *,
+    account_id: str,
+    session: Optional[AuthSession],
+    cookie: Optional[str],
+    now: int,
+) -> CheckinResult:
+    """按 115 真实协议执行签到：先查询今日状态，未签到再带签名 POST。"""
+    # 1. 查询签到状态
+    try:
+        status_payload = _call_checkin_api(client, CHECKIN_STATUS_ENDPOINT, method="GET")
+    except Exception as exc:
+        return _failure_from_exception(exc, account_id, now)
+    if _payload_failed(status_payload):
+        mapped, is_auth = map_p115_error(status_payload, "签到状态查询")
+        if not is_auth:
+            raw_msg = str(
+                status_payload.get("message") or status_payload.get("error") or status_payload.get("msg") or ""
+            ) if isinstance(status_payload, dict) else ""
+            if _is_already_checked_message(raw_msg):
+                return CheckinResult(
+                    account_id=account_id,
+                    success=True,
+                    reward=None,
+                    points_delta=0,
+                    message=_already_checked_message(None, None),
+                    checked_at=now,
+                )
+        return CheckinResult(
+            account_id=account_id,
+            success=False,
+            message=f"签到失败: {mapped}",
+            checked_at=now,
+        )
+
+    data = _payload_data(status_payload)
+    days = _extract_days(data)
+    total_points = _extract_total_points(data, status_payload if isinstance(status_payload, dict) else None)
+    sign_today = data.get("is_sign_today")
+    already = sign_today in (1, True, "1", "true", "True")
+    if not already:
+        # 某些返回体直接给出状态文本
+        already = _is_already_checked_message(_extract_message(data, status_payload if isinstance(status_payload, dict) else {}))
+    if already:
+        return CheckinResult(
+            account_id=account_id,
+            success=True,
+            reward=f"连续签到 {days} 天" if days is not None else None,
+            points_delta=0,
+            message=_already_checked_message(days, total_points),
+            checked_at=now,
+        )
+
+    # 2. 未签到：生成 token 签名并 POST 签到
+    uid = ""
+    if session is not None:
+        uid = str(getattr(session, "user_id", None) or "")
+    if not uid:
+        uid = _cookie_uid(cookie)
+    if not uid:
+        uid = _cookie_uid(getattr(client, "cookie", None))
+    if not uid:
+        return CheckinResult(
+            account_id=account_id,
+            success=False,
+            message="签到失败: Cookie 缺少 UID，无法生成签到签名",
+            checked_at=now,
+        )
+    timestamp = int(time.time())
+    token_source = f"{uid}-Points_Sign@#115-{timestamp}".encode("utf-8")
+    token = hashlib.sha1(token_source).hexdigest()
+    try:
+        sign_payload = _call_checkin_api(
+            client,
+            CHECKIN_ENDPOINT,
+            method="POST",
+            data={"token": token, "token_time": timestamp},
+        )
+    except Exception as exc:
+        return _failure_from_exception(exc, account_id, now)
+
+    if _payload_failed(sign_payload):
+        raw_msg = str(
+            sign_payload.get("message") or sign_payload.get("error") or sign_payload.get("msg") or ""
+        ) if isinstance(sign_payload, dict) else ""
+        if _is_already_checked_message(raw_msg):
+            return CheckinResult(
+                account_id=account_id,
+                success=True,
+                reward=f"连续签到 {days} 天" if days is not None else None,
+                points_delta=0,
+                message=_already_checked_message(days, total_points),
+                checked_at=now,
+            )
+        mapped, _is_auth = map_p115_error(sign_payload, "签到")
+        return CheckinResult(
+            account_id=account_id,
+            success=False,
+            message=f"签到失败: {mapped}",
+            checked_at=now,
+        )
+
+    result_data = _payload_data(sign_payload)
+    points = _extract_points(result_data, sign_payload if isinstance(sign_payload, dict) else {})
+    days_after = _extract_days(result_data) or days
+    total_after = _extract_total_points(result_data, sign_payload if isinstance(sign_payload, dict) else None)
+    if total_after is None and total_points is not None and points is not None:
+        total_after = total_points + points
+    reward = _extract_reward(result_data, sign_payload if isinstance(sign_payload, dict) else {})
+    if not reward and points is not None:
+        reward = f"{points} 枫叶"
+    if not reward and days_after is not None:
+        reward = f"连续签到 {days_after} 天"
+    message_parts = ["签到成功"]
+    if points is not None:
+        message_parts.append(f"获得 {points} 枫叶")
+    if days_after is not None:
+        message_parts.append(f"连续签到 {days_after} 天")
+    if total_after is not None:
+        message_parts.append(f"当前积分 {total_after}")
+    return CheckinResult(
+        account_id=account_id,
+        success=True,
+        reward=reward,
+        points_delta=points if points is not None else 0,
+        message="，".join(message_parts),
+        checked_at=now,
+    )
+
+
 def _extract_reward(data: dict[str, Any], payload: dict[str, Any]) -> Optional[str]:
     for source in (data, payload):
-        for key in ("reward", "reward_name", "prize", "award"):
+        for key in ("reward", "reward_name", "prize", "award", "sign_reward"):
             value = source.get(key)
             if value:
                 return str(value)
@@ -230,7 +559,7 @@ def _extract_reward(data: dict[str, Any], payload: dict[str, Any]) -> Optional[s
 
 def _extract_points(data: dict[str, Any], payload: dict[str, Any]) -> Optional[int]:
     for source in (data, payload):
-        for key in ("points_delta", "points", "point", "integral", "score"):
+        for key in ("points_delta", "points_num", "points", "point", "integral", "score", "signin_points"):
             value = source.get(key)
             if value is not None:
                 try:

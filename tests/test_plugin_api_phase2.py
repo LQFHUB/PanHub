@@ -275,10 +275,11 @@ def test_phase2_config_masking_and_no_overwrite(monkeypatch, tmp_path):
         for key in ("Authorization", "Cookie", "X-Api-Key", "X-Token", "X-Secret", "X-Password"):
             assert headers[key] == "***", key
         assert headers["X-Custom"] == "public-header-value"
-        assert public["charts"]["tmdb_api_key"] == "***"
-        assert public["charts"]["tmdb_api_key_masked"] is True
-        assert public["charts"]["tmdb_bearer_token"] == "***"
-        assert public["charts"]["tmdb_bearer_token_masked"] is True
+        # TMDB API Key 统一复用 MoviePilot 宿主配置，不再暴露旧插件字段
+        assert "tmdb_api_key" not in public["charts"]
+        assert "tmdb_bearer_token" not in public["charts"]
+        assert "tmdb_api_key_masked" not in public["charts"]
+        assert "tmdb_bearer_token_masked" not in public["charts"]
         assert public["charts"]["douban_frodo_api_key"] == "***"
         assert public["charts"]["douban_frodo_api_key_masked"] is True
         assert public["notify"]["webhook_token"] == "***"
@@ -514,7 +515,7 @@ def test_phase2_search_transfer_subscriptions_charts_overview_e2e(monkeypatch, t
         overview = instance.api_overview()
         assert overview["code"] == 0
         data = overview["data"]
-        assert data["version"] == "0.3.0"
+        assert data["version"] == "0.4.0"
         assert {"assets", "gateway", "mediawarp", "media_refresh"}.issubset(data)
         phase2 = data["phase2"]
         assert phase2["transfer_history_total"] >= 2

@@ -5,11 +5,11 @@
     persistent
     @update:model-value="onDialogToggle"
   >
-    <v-card rounded="lg" class="qr-dialog-card">
-      <v-card-item class="py-3 px-4">
+    <v-card rounded="lg" class="panhub-ui qr-dialog-card">
+      <v-card-item class="py-2 px-4">
         <template #prepend>
-          <v-avatar color="primary" variant="tonal" size="36">
-            <v-icon icon="mdi-qrcode-scan" size="20" />
+          <v-avatar color="primary" variant="tonal" size="34">
+            <v-icon icon="mdi-qrcode-scan" size="18" />
           </v-avatar>
         </template>
         <v-card-title class="text-subtitle-1 font-weight-bold">
@@ -19,13 +19,13 @@
           {{ accountId ? `重新授权账号：${accountName || accountId}` : "扫码确认后自动保存账号凭据" }}
         </v-card-subtitle>
         <template #append>
-          <v-btn icon="mdi-close" variant="text" size="small" @click="handleClose" />
+          <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="handleClose" />
         </template>
       </v-card-item>
 
       <v-divider />
 
-      <v-card-text class="px-5 pt-4 pb-3">
+      <v-card-text class="px-4 pt-3 pb-3">
         <!-- 简明 3 步提示 -->
         <div class="qr-steps mb-4">
           <div class="qr-step" :class="{ 'qr-step--active': currentStep >= 1 }">
@@ -177,7 +177,7 @@
 
       <v-divider />
 
-      <v-card-actions class="px-4 py-3">
+      <v-card-actions class="px-4 py-2">
         <v-btn
           variant="tonal"
           color="primary"

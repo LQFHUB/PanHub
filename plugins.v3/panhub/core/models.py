@@ -645,6 +645,7 @@ class ChartsConfig(_PanHubModel):
     cron: str = "0 8 * * *"
     tmdb_api_key: str = ""
     tmdb_bearer_token: str = ""
+    tmdb_token: str = ""
     tmdb_api_base: str = "https://api.themoviedb.org/3"
     tmdb_language: str = "zh-CN"
     tmdb_region: str = "CN"
@@ -705,8 +706,13 @@ class ChartsConfig(_PanHubModel):
 
     def public_dict(self) -> dict[str, Any]:
         data = self.model_dump()
-        _apply_secret_mask(data, "tmdb_api_key")
-        _apply_secret_mask(data, "tmdb_bearer_token")
+        # TMDB API Key 已统一复用 MoviePilot 宿主配置：历史字段仅保留向后兼容加载，
+        # 不再作为插件配置暴露给用户（脱敏配置中直接移除，避免引导单独填写）。
+        for legacy_key in (
+            "tmdb_api_key", "tmdb_bearer_token", "tmdb_token",
+            "tmdb_api_key_masked", "tmdb_bearer_token_masked",
+        ):
+            data.pop(legacy_key, None)
         _apply_secret_mask(data, "douban_frodo_api_key")
         return data
 

@@ -1,9 +1,9 @@
 {
   "PanHub": {
     "name": "PanHub 网盘影视中枢",
-    "description": "开源多网盘一体化插件：Phase 1 提供多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou/Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣/TMDB 榜单订阅（年份区间与最低评分过滤）。",
+    "description": "开源多网盘一体化插件：Phase 1 提供多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou/Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣/TMDB 榜单订阅（年份区间与最低评分过滤）；v0.4.0 修复 115 签到协议并新增网盘/本地可视化目录选择器、固定宽高零跳动紧凑 UI 与 TMDB 宿主配置自动复用。",
     "labels": "网盘,115,STRM,302,媒体库,签到,搜索,转存,订阅,榜单,工具",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "icon": "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png",
     "author": "LQFHUB",
     "level": 1,
@@ -12,7 +12,8 @@
     "history": {
       "v0.1.0": "首个 MVP 版本：CloudProvider 抽象与 115 驱动、SQLite 资产库、STRM 全量/增量同步、生活事件监听、媒体库局部刷新、302 直链网关、MediaWarp 托管、Vue3 模块联邦前端",
       "v0.2.0": "Phase 2：PanSou（关键词不拼年份）/Telegram 公开频道搜索聚合与链接解析、115 分享预览与转存（去重/子目录/可选增量 STRM）、独立订阅与画质/集数洗版、豆瓣与 TMDB 榜单订阅（年份闭区间 + 最低评分 + 自动建订阅）、Schema v4 迁移、侧栏三入口独立页与 28 个 REST API",
-      "v0.3.0": "v0.3.0 体验重构与实机问题修复：彻底修复 115 扫码登录（纯 HTTP 直连 115 官方协议、支持 11 种登录终端选择、前端本地渲染高清白底二维码、轮询超时平滑等待）；新增侧边栏「豆瓣 & TMDB 影视榜单大厅」（电影/剧集严格分离，支持地区/年代/评分/类型多维实时筛选、安全海报代理、一键搜网盘转存与一键保存为自动榜单订阅）；全面重构插件配置页（5 分组 + 高级设置折叠）、概览页与侧边栏信息架构。"
+      "v0.3.0": "v0.3.0 体验重构与实机问题修复：彻底修复 115 扫码登录（纯 HTTP 直连 115 官方协议、支持 11 种登录终端选择、前端本地渲染高清白底二维码、轮询超时平滑等待）；新增侧边栏「豆瓣 & TMDB 影视榜单大厅」（电影/剧集严格分离，支持地区/年代/评分/类型多维实时筛选、安全海报代理、一键搜网盘转存与一键保存为自动榜单订阅）；全面重构插件配置页（5 分组 + 高级设置折叠）、概览页与侧边栏信息架构。",
+      "v0.4.0": "v0.4.0 稳定性与交互精修：115 签到改用 android/2.0/user/points_sign 真实协议（状态查询 + token 签名 + 幂等防重 + 合理超时），账号信息改由 user/info 与 files/index_info 获取并热同步 LifeEventWatcher 监听账号；新增网盘与本地可视化目录选择器（CloudProvider.list_dirs、GET /browse/cloud 与 GET /browse/local，含空字节/路径穿越拦截与动态 quick_roots）；配置/概览统一固定宽高模态壳层（.panhub-modal-shell）与 .panhub-ui 紧凑精致表单规范，消除加载抖动与宿主样式污染；TMDB 凭据自动复用 MoviePilot 系统设置（TMDB_API_KEY/TMDB_API_DOMAIN/PROXY_HOST），无需在插件内重复填写。"
     }
   }
 }

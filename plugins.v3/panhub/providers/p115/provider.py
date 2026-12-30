@@ -11,17 +11,29 @@ try:
         CloudFile, DeleteResult, DirectLink, PageResult, ProviderCapabilities,
         QRCodeSession, TransferRequest, TransferResult,
     )
-    from ...core.provider import CloudProvider, ProviderAuthError, ProviderError
+    from ...core.provider import (
+        CloudProvider, ProviderAuthError, ProviderError, ProviderNotSupportedError,
+        ProviderRiskControlError,
+    )
 except ImportError:  # pragma: no cover
     from core.models import (
         AccountInfo, AuthCredential, AuthSession, ChangeEvent, ChangePage, CheckinResult,
         CloudFile, DeleteResult, DirectLink, PageResult, ProviderCapabilities,
         QRCodeSession, TransferRequest, TransferResult,
     )
-    from core.provider import CloudProvider, ProviderAuthError, ProviderError
+    from core.provider import (
+        CloudProvider, ProviderAuthError, ProviderError, ProviderNotSupportedError,
+        ProviderRiskControlError,
+    )
 from .auth import P115QRLoginManager, normalize_cookie_fields, validate_cookie_credential
 from .checkin import P115CheckinService
-from .client import DEFAULT_USER_AGENT, P115RateLimitedClient, get_sdk_status
+from .client import (
+    DEFAULT_USER_AGENT,
+    P115RateLimitedClient,
+    get_sdk_status,
+    is_risk_control_response,
+    map_p115_error,
+)
 from .transfer import P115ShareService, P115TransferError, ShareSnapshot
 
 PROVIDER_ID = "p115"
@@ -29,8 +41,11 @@ ENDPOINT_FILES = "files"
 ENDPOINT_FILE_INFO = "files/get_info"
 ENDPOINT_FIND_BY_PATH = "files/find_by_path"
 ENDPOINT_DOWNLOAD = "files/download"
-ENDPOINT_ACCOUNT_INFO = "users/info"
+ENDPOINT_ACCOUNT_INFO = "user/info"
+ENDPOINT_SPACE_INFO = "files/index_info"
 ENDPOINT_LIFE_EVENTS = "life/list"
+APS_FILES_URL = "https://aps.115.com/natsort/files.php"
+FILES_SORT_INCOMPAT_CODES = {20130827}
 
 
 def _to_int(value: Any) -> Optional[int]:
@@ -90,6 +105,27 @@ def _parse_cloud_file(item: dict[str, Any], provider: str = PROVIDER_ID, parent_
         path=item.get("path") or item.get("remote_path") or path,
         mtime=_to_int(item.get("mtime", item.get("te", item.get("t")))),
     )
+
+
+def _error_code(payload: Any) -> Optional[int]:
+    if not isinstance(payload, dict):
+        return None
+    for key in ("errNo", "errno", "errcode", "code", "error_code"):
+        value = payload.get(key)
+        try:
+            if value is not None and int(value) != 0:
+                return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _payload_has_error(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("state") is False:
+        return True
+    return _error_code(payload) is not None
 
 
 class P115Provider(CloudProvider):
@@ -226,6 +262,7 @@ class P115Provider(CloudProvider):
         if not session.authenticated:
             raise ProviderAuthError("115 会话未认证")
         if session.credential is not None and session.credential.cookie:
+            self.cookie = session.credential.cookie
             if self._client is not None and hasattr(self._client, "set_cookie"):
                 self._client.set_cookie(session.credential.cookie)
 
@@ -244,22 +281,93 @@ class P115Provider(CloudProvider):
         return result if isinstance(result, dict) else {"state": True, "data": result}
 
     def get_account_info(self, session: AuthSession) -> AccountInfo:
-        payload = self._call(ENDPOINT_ACCOUNT_INFO, session=session)
+        self._require_authenticated(session)
+        client = self._get_client()
+        try:
+            result = client.call(ENDPOINT_ACCOUNT_INFO)
+        except (ProviderAuthError, ProviderRiskControlError):
+            raise
+        except ProviderError as exc:
+            text = str(exc)
+            error_payload: dict[str, Any] = {"state": False, "error": text}
+            if any(marker in text for marker in ("HTTP 401", "HTTP 403", "认证失败")):
+                error_payload["errno"] = 401
+            mapped, is_auth = map_p115_error(error_payload, "账号信息获取")
+            if is_auth:
+                raise ProviderAuthError(f"115 Cookie 已失效或登录超时: {mapped}") from exc
+            raise
+        except Exception as exc:
+            raise ProviderError(
+                f"115 接口调用失败({ENDPOINT_ACCOUNT_INFO}): {type(exc).__name__}: {exc}"
+            ) from exc
+        if isinstance(result, dict) and result.get("state") is False:
+            mapped, is_auth = map_p115_error(result, "账号信息获取")
+            if is_auth:
+                raise ProviderAuthError(f"115 Cookie 已失效或登录超时: {mapped}")
+            if is_risk_control_response(result):
+                raise ProviderRiskControlError(mapped, code=_error_code(result))
+            raise ProviderError(mapped)
+        payload = result if isinstance(result, dict) else {"state": True, "data": result}
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         uid = str(data.get("user_id") or data.get("uid") or session.user_id or session.account_id)
-        nickname = data.get("nickname") or data.get("user_name") or data.get("name")
-        name = str(data.get("name") or nickname or session.account_id)
-        vip = _to_bool(data.get("vip") or data.get("is_vip") or data.get("svip") or data.get("is_svip") or data.get("vip_info"))
-        space_info = data.get("space_info") if isinstance(data.get("space_info"), dict) else {}
+        vip_raw = data.get("vip")
+        vip_dict = vip_raw if isinstance(vip_raw, dict) else (data.get("vip_info") if isinstance(data.get("vip_info"), dict) else {})
+        user_nested = data.get("user") if isinstance(data.get("user"), dict) else {}
+        nickname = (
+            data.get("nickname")
+            or data.get("user_name")
+            or data.get("uname")
+            or data.get("name")
+            or user_nested.get("nickname")
+            or user_nested.get("name")
+            or user_nested.get("uname")
+        )
+        name = str(data.get("name") or nickname or data.get("uname") or session.account_id)
+        vip = _to_bool(
+            data.get("is_vip")
+            or data.get("svip")
+            or data.get("is_svip")
+            or (vip_dict.get("is_vip") if vip_dict else None)
+            or (vip_dict.get("is_forever") if vip_dict else None)
+            or (vip_raw if not isinstance(vip_raw, dict) else False)
+        )
         space_used = _to_int(data.get("space_used", data.get("space_use")))
         space_total = _to_int(data.get("space_total", data.get("space_all")))
-        if isinstance(space_info, dict):
-            all_total = space_info.get("all_total")
-            all_use = space_info.get("all_use") or space_info.get("all_remain")
+
+        def apply_space(space_payload: Any) -> None:
+            nonlocal space_used, space_total
+            if not isinstance(space_payload, dict):
+                return
+            space_root = space_payload.get("data") if isinstance(space_payload.get("data"), dict) else space_payload
+            space_info = space_root.get("space_info")
+            if not isinstance(space_info, dict):
+                space_info = space_root if ("all_total" in space_root or "all_use" in space_root) else {}
+            if not space_info:
+                space_info = space_root.get("space") if isinstance(space_root.get("space"), dict) else {}
+            all_total = space_info.get("all_total") or space_info.get("total")
+            all_use = space_info.get("all_use") or space_info.get("used")
             if isinstance(all_total, dict):
                 space_total = _to_int(all_total.get("size", all_total.get("total"))) or space_total
+            elif all_total is not None:
+                space_total = _to_int(all_total) or space_total
             if isinstance(all_use, dict):
                 space_used = _to_int(all_use.get("size", all_use.get("used"))) or space_used
+            elif all_use is not None:
+                space_used = _to_int(all_use) or space_used
+            space_used = _to_int(space_root.get("space_used")) or space_used
+            space_total = _to_int(space_root.get("space_total")) or space_total
+
+        apply_space(data)
+        # 空间配额使用真实端点 files/index_info，失败时保留用户信息内的空间字段
+        try:
+            space_payload = self._call(
+                ENDPOINT_SPACE_INFO,
+                session=session,
+                params={"count_space_nums": 0},
+            )
+            apply_space(space_payload)
+        except Exception:
+            pass
         return AccountInfo(
             account_id=session.account_id,
             provider=PROVIDER_ID,
@@ -315,6 +423,277 @@ class P115Provider(CloudProvider):
         elif len(items) >= int(limit) and items:
             next_cursor = str(next_offset)
         return PageResult(items=items, next_cursor=next_cursor)
+
+    @staticmethod
+    def _is_dir_item(raw: Any) -> bool:
+        if not isinstance(raw, dict):
+            return False
+        if raw.get("is_dir") is not None:
+            return _to_bool(raw.get("is_dir"))
+        if raw.get("file_type") is not None:
+            return str(raw.get("file_type")) in {"1", "folder", "dir"}
+        if raw.get("type") is not None:
+            return str(raw.get("type")).lower() in {"1", "folder", "dir"}
+        return (
+            ("cid" in raw or "dir_id" in raw)
+            and not raw.get("fid")
+            and not raw.get("file_id")
+            and raw.get("size") in (None, "")
+            and raw.get("s") in (None, "")
+        )
+
+    @staticmethod
+    def _normalize_dir_path(path: Any) -> str:
+        segments = [seg for seg in str(path or "/").split("/") if seg]
+        return "/" + "/".join(segments)
+
+    @staticmethod
+    def _extract_upstream_path_entries(payload: Any, container: Any) -> list[dict[str, str]]:
+        """提取 115 /files 与 /natsort/files.php 响应体中的 path 祖先数组。"""
+        candidates: list[Any] = []
+        for source in (payload, container):
+            if not isinstance(source, dict):
+                continue
+            candidates.append(source.get("path"))
+            nested = source.get("data")
+            if isinstance(nested, dict):
+                candidates.append(nested.get("path"))
+        raw_entries: Any = None
+        for candidate in candidates:
+            if isinstance(candidate, list):
+                raw_entries = candidate
+                break
+        if not raw_entries:
+            return []
+        entries: list[dict[str, str]] = []
+        for raw in raw_entries:
+            if isinstance(raw, str):
+                name = raw.strip().strip("/")
+                if name:
+                    entries.append({"id": "", "name": name})
+                continue
+            if not isinstance(raw, dict):
+                continue
+            raw_id = raw.get("cid")
+            if raw_id in (None, ""):
+                raw_id = raw.get("id")
+            if raw_id in (None, ""):
+                raw_id = raw.get("dir_id")
+            id_str = str(raw_id).strip() if raw_id not in (None, "") else ""
+            raw_name = raw.get("name") or raw.get("n") or raw.get("fn") or raw.get("file_name") or ""
+            name_str = str(raw_name).strip().strip("/")
+            # 根节点固定由调用方补齐，跳过上游重复的根条目
+            if raw.get("is_root") is True or id_str == "0":
+                continue
+            if not id_str and not name_str:
+                continue
+            entries.append({"id": id_str, "name": name_str})
+        return entries
+
+    @classmethod
+    def _build_breadcrumbs(
+        cls,
+        current_path: str,
+        current_id: str,
+        upstream_path: Optional[list[dict[str, str]]] = None,
+    ) -> list[dict[str, str]]:
+        current_id = str(current_id if current_id not in (None, "") else "0")
+        normalized_path = cls._normalize_dir_path(current_path)
+        segments = [seg for seg in normalized_path.split("/") if seg]
+        crumbs: list[dict[str, str]] = [{"id": "0", "name": "根目录", "path": "/"}]
+        if current_id == "0":
+            return crumbs
+        acc = ""
+        used_current = False
+        for entry in upstream_path or []:
+            if not isinstance(entry, dict):
+                continue
+            entry_id = str(entry.get("id") or "").strip()
+            if not entry_id or entry_id == "0":
+                continue
+            entry_name = str(entry.get("name") or "").strip().strip("/")
+            if not entry_name:
+                idx = len(crumbs) - 1
+                entry_name = segments[idx] if idx < len(segments) else entry_id
+            if entry_id == current_id and crumbs and crumbs[-1]["id"] == current_id:
+                used_current = True
+                continue
+            acc = f"{acc}/{entry_name}"
+            crumbs.append({"id": entry_id, "name": entry_name, "path": acc})
+            if entry_id == current_id:
+                used_current = True
+        if not used_current:
+            current_name = segments[-1] if segments else current_id
+            if normalized_path != "/":
+                crumb_path = normalized_path
+            elif acc:
+                crumb_path = f"{acc}/{current_name}"
+            else:
+                crumb_path = "/"
+            crumbs.append({"id": current_id, "name": current_name, "path": crumb_path})
+        return crumbs
+
+    @staticmethod
+    def _extract_file_items(payload: Any) -> tuple[list[Any], dict[str, Any]]:
+        if not isinstance(payload, dict):
+            return (payload if isinstance(payload, list) else []), {}
+        data = payload.get("data")
+        if isinstance(data, list):
+            return data, payload
+        if isinstance(data, dict):
+            for key in ("data", "list", "items", "files"):
+                value = data.get(key)
+                if isinstance(value, list):
+                    return value, data
+            return [], data
+        for key in ("list", "items", "files"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value, payload
+        return [], payload
+
+    @staticmethod
+    def _is_sort_incompat(payload: Any) -> bool:
+        if not isinstance(payload, dict):
+            return False
+        for key in ("errNo", "errno", "errcode", "code", "error_code"):
+            value = payload.get(key)
+            try:
+                if value is not None and int(value) in FILES_SORT_INCOMPAT_CODES:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        message = str(payload.get("message") or payload.get("msg") or payload.get("error") or "")
+        return "排序" in message and ("不兼容" in message or "不支持" in message or "失败" in message)
+
+    def list_dirs(
+        self,
+        account: Any,
+        parent_id: str = "0",
+        path: str = "/",
+        limit: int = 200,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """纯 httpx 列举 115 目录（仅返回文件夹），兼容排序不兼容自动回退 aps。"""
+        session = account
+        if isinstance(account, AuthCredential):
+            session = self.validate_auth(account)
+        if not isinstance(session, AuthSession):
+            session = AuthSession(provider=PROVIDER_ID, account_id=str(self.account_id), authenticated=bool(self.cookie))
+        self._require_authenticated(session)
+        try:
+            offset_i = max(0, int(offset))
+        except (TypeError, ValueError):
+            offset_i = 0
+        try:
+            limit_i = max(1, min(500, int(limit)))
+        except (TypeError, ValueError):
+            limit_i = 200
+        current_id = str(parent_id if parent_id not in (None, "") else "0")
+        current_path = self._normalize_dir_path(path)
+        params = {
+            "aid": 1,
+            "cid": current_id,
+            "offset": offset_i,
+            "limit": limit_i,
+            "show_dir": 1,
+            "nf": 1,
+        }
+        client = self._get_client()
+
+        def _raw_call(endpoint: str, req_params: dict[str, Any]) -> dict[str, Any]:
+            try:
+                result = client.call(endpoint, params=req_params, method="GET")
+            except (ProviderAuthError, ProviderRiskControlError, ProviderError):
+                raise
+            except Exception as exc:
+                message = f"115 目录列举失败: {type(exc).__name__}: {exc}"
+                if "timeout" in type(exc).__name__.lower() or "超时" in str(exc):
+                    message = f"115 目录列举网络超时: {type(exc).__name__}: {exc}"
+                raise ProviderError(message) from exc
+            return result if isinstance(result, dict) else {"state": True, "data": result}
+
+        try:
+            payload = _raw_call(ENDPOINT_FILES, params)
+        except ProviderAuthError:
+            raise
+        except ProviderRiskControlError as exc:
+            raise ProviderRiskControlError(f"115 目录列举触发风控: {exc}", code=getattr(exc, "code", None)) from exc
+        except ProviderError as exc:
+            if "HTTP 405" in str(exc) or "排序" in str(exc):
+                payload = {"state": False, "errNo": 20130827, "error": str(exc)}
+            else:
+                raise ProviderError(str(exc)) from exc
+
+        if self._is_sort_incompat(payload):
+            try:
+                payload = _raw_call(APS_FILES_URL, {**params, "record_open_time": 1})
+            except ProviderRiskControlError as exc:
+                raise ProviderRiskControlError(f"115 目录列举触发风控: {exc}", code=getattr(exc, "code", None)) from exc
+            except ProviderAuthError:
+                raise
+            except ProviderError as exc:
+                raise ProviderError(f"115 排序回退接口失败: {exc}") from exc
+
+        if isinstance(payload, dict) and (payload.get("state") is False or _payload_has_error(payload)):
+            mapped, is_auth = map_p115_error(payload, "目录列举")
+            if is_risk_control_response(payload):
+                raise ProviderRiskControlError(mapped, code=_error_code(payload))
+            if is_auth:
+                raise ProviderAuthError(mapped)
+            raise ProviderError(mapped)
+
+        raw_items, container = self._extract_file_items(payload)
+        upstream_path_entries = self._extract_upstream_path_entries(payload, container)
+        breadcrumbs = self._build_breadcrumbs(current_path, current_id, upstream_path_entries)
+        if current_id != "0" and breadcrumbs and breadcrumbs[-1].get("id") == current_id:
+            if upstream_path_entries or current_path == "/":
+                current_path = self._normalize_dir_path(breadcrumbs[-1].get("path") or current_path)
+        if current_id == "0":
+            parent_id = "0"
+        elif len(breadcrumbs) >= 2 and breadcrumbs[-2].get("id"):
+            parent_id = str(breadcrumbs[-2]["id"])
+            if parent_id == current_id:
+                parent_id = "0"
+        else:
+            parent_id = "0"
+        dirs: list[dict[str, Any]] = []
+        for raw in raw_items:
+            if not isinstance(raw, dict):
+                continue
+            if not self._is_dir_item(raw):
+                continue
+            parsed = _parse_cloud_file(raw, provider=PROVIDER_ID, parent_id=current_id, path=current_path)
+            if parsed is None:
+                continue
+            dir_id = str(parsed.file_id)
+            dir_name = str(parsed.name or "")
+            dir_path = f"/{dir_name}" if current_path == "/" else f"{current_path.rstrip('/')}/{dir_name}"
+            dirs.append({
+                "id": dir_id,
+                "cid": dir_id,
+                "name": dir_name,
+                "path": dir_path,
+                "parent_id": current_id,
+            })
+        total = _to_int(payload.get("count")) if isinstance(payload, dict) else None
+        if total is None:
+            total = _to_int(container.get("count"))
+        if total is None:
+            total = len(raw_items)
+        raw_len = len(raw_items)
+        has_more = (offset_i + raw_len) < total if total is not None else (raw_len >= limit_i)
+        return {
+            "current_id": current_id,
+            "current_path": current_path,
+            "parent_id": parent_id,
+            "breadcrumbs": breadcrumbs,
+            "dirs": dirs,
+            "total": total,
+            "has_more": bool(has_more),
+            "offset": offset_i,
+            "limit": limit_i,
+        }
 
     def stat(self, session: AuthSession, file_id: str) -> Optional[CloudFile]:
         try:
