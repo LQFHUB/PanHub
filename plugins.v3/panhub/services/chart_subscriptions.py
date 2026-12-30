@@ -29,6 +29,7 @@ from ..search.charts import (
     filter_chart_items,
     normalize_chart_filters,
 )
+from ..search.discover import DiscoverService, SETUP_HINT_TMDB
 from ..search.matching import infer_media_type
 from .subscriptions import (
     SubscriptionError,
@@ -156,6 +157,7 @@ class ChartSubscriptionService:
         *,
         douban_client: Optional[Any] = None,
         tmdb_client: Optional[Any] = None,
+        discover_service: Optional[Any] = None,
         notification: Optional[Callable[[str, str, str], None]] = None,
     ) -> None:
         self.config = config
@@ -163,6 +165,7 @@ class ChartSubscriptionService:
         self.subscription_service = subscription_service
         self.douban = douban_client if douban_client is not None else DoubanChartClient(config)
         self.tmdb = tmdb_client if tmdb_client is not None else TmdbChartClient(config)
+        self.discover = discover_service if discover_service is not None else DiscoverService(config)
         self.notification = notification
         try:
             self.store.ensure_initialized()
@@ -203,8 +206,12 @@ class ChartSubscriptionService:
     # ------------------------------------------------------------------
     # 过滤条件与校验
     # ------------------------------------------------------------------
-    def _filters_with_defaults(self, raw_filters: Any) -> dict[str, Any]:
+    def _filters_with_defaults(
+        self, raw_filters: Any, *, apply_defaults: bool = True
+    ) -> dict[str, Any]:
         raw = dict(raw_filters or {}) if isinstance(raw_filters, dict) else {}
+        if not apply_defaults:
+            return normalize_chart_filters(raw)
         cfg = self.charts_config
         if "min_rating" not in raw and "min_vote" not in raw:
             default_rating = _safe_float(cfg.get("min_rating"), 0.0)
@@ -220,8 +227,12 @@ class ChartSubscriptionService:
                 raw["year_max"] = default_year_max
         return normalize_chart_filters(raw)
 
-    def _stored_filters(self, filters: Any) -> dict[str, Any]:
+    def _stored_filters(
+        self, filters: Any, *, apply_defaults: bool = True
+    ) -> dict[str, Any]:
         raw = dict(filters or {}) if isinstance(filters, dict) else {}
+        if not apply_defaults:
+            return normalize_chart_filters(raw)
         cfg = self.charts_config
         if "min_rating" not in raw and "min_vote" not in raw:
             default_rating = _safe_float(cfg.get("min_rating"), 0.0)
@@ -247,6 +258,8 @@ class ChartSubscriptionService:
     @staticmethod
     def _normalize_chart_key(source: str, chart_key: Any) -> str:
         key = str(chart_key or "").strip()
+        if key == "discover_custom":
+            return key
         if source == "tmdb":
             key = TMDB_CHART_ALIASES.get(key, key)
             if key not in TMDB_CHARTS:
@@ -258,6 +271,8 @@ class ChartSubscriptionService:
 
     @staticmethod
     def _chart_meta(source: str, chart_key: str) -> dict[str, Any]:
+        if chart_key == "discover_custom":
+            return {"name": "自动榜单订阅", "media_type": "all"}
         charts = DOUBAN_CHARTS if source == "douban" else TMDB_CHARTS
         return dict(charts.get(chart_key) or {})
 
@@ -414,6 +429,111 @@ class ChartSubscriptionService:
     def _get_client(self, source: str) -> Any:
         return self.douban if source == "douban" else self.tmdb
 
+    @staticmethod
+    def _discover_item_key(item: ChartItem) -> str:
+        """构造 discover 合并去重键（豆瓣 ID 全局唯一，TMDB 按媒体类型命名空间）。"""
+        if item.douban_id:
+            return f"douban:{item.douban_id}"
+        if item.tmdb_id is not None:
+            return f"tmdb:{item.media_type}:{item.tmdb_id}"
+        return (
+            f"title:{item.media_type}:"
+            f"{str(item.title or '').strip().lower()}:{item.year}"
+        )
+
+    def _fetch_discover_items(
+        self,
+        source: str,
+        media_type: str,
+        filters: dict[str, Any],
+        limit: int,
+    ) -> list[ChartItem]:
+        """调用 discover 模块获取 discover_custom 自动榜单条目。
+
+        ``media_type == "all"`` 时分别查询 movie 与 tv 并按 limit 均匀合并去重，
+        不再静默退化为仅电影。
+        """
+        media_n = str(media_type or "all").strip().lower()
+        target_media = [media_n] if media_n in {"movie", "tv"} else ["movie", "tv"]
+        limit_i = max(1, int(limit or 20))
+        page_size = max(1, min(40, limit_i))
+        query_source = "tmdb" if source == "tmdb" else "douban"
+
+        per_media: list[list[ChartItem]] = []
+        for media in target_media:
+            result = self.discover.query(
+                source=query_source,
+                media_type=media,
+                region=str(filters.get("region") or "all"),
+                year=filters.get("year") or "all",
+                year_min=filters.get("year_min"),
+                year_max=filters.get("year_max"),
+                min_rating=filters.get("min_rating") or 0,
+                genre=str(filters.get("genre") or "all"),
+                sort=str(filters.get("sort") or "hot"),
+                page=1,
+                page_size=page_size,
+            )
+            if not result.get("configured", True):
+                raise ChartError(str(result.get("setup_hint") or SETUP_HINT_TMDB), code=4503)
+            raw_items = list(result.get("items") or [])
+            items: list[ChartItem] = []
+            for entry in raw_items[:limit_i]:
+                if not isinstance(entry, dict):
+                    continue
+                tmdb_raw = entry.get("tmdb_id")
+                try:
+                    tmdb_id = int(str(tmdb_raw)) if tmdb_raw not in (None, "") else None
+                except (TypeError, ValueError):
+                    tmdb_id = None
+                douban_raw = entry.get("douban_id")
+                douban_id = str(douban_raw) if douban_raw not in (None, "") else None
+                entry_media = str(entry.get("media_type") or media).strip().lower()
+                if entry_media not in {"movie", "tv"}:
+                    entry_media = media
+                items.append(ChartItem(
+                    source=query_source,
+                    chart_key="discover_custom",
+                    media_type=entry_media,
+                    title=str(entry.get("title") or ""),
+                    original_title=str(entry.get("original_title") or ""),
+                    year=_optional_int(entry.get("year")),
+                    tmdb_id=tmdb_id,
+                    douban_id=douban_id,
+                    rating=_safe_float(entry.get("rating"), 0.0),
+                    vote_count=0,
+                    poster=str(entry.get("poster_url") or ""),
+                    overview=str(entry.get("overview") or ""),
+                    url=str(entry.get("external_url") or ""),
+                    rank=0,
+                    genre_ids=[],
+                ))
+            per_media.append(items)
+
+        merged: list[ChartItem] = []
+        if len(per_media) == 1:
+            merged = per_media[0][:limit_i]
+        else:
+            seen: set[str] = set()
+            max_len = max((len(items) for items in per_media), default=0)
+            for idx in range(max_len):
+                for items in per_media:
+                    if idx >= len(items):
+                        continue
+                    item = items[idx]
+                    key = self._discover_item_key(item)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    merged.append(item)
+                    if len(merged) >= limit_i:
+                        break
+                if len(merged) >= limit_i:
+                    break
+        for rank, item in enumerate(merged, start=1):
+            item.rank = rank
+        return merged
+
     def preview(
         self,
         source: str,
@@ -429,12 +549,17 @@ class ChartSubscriptionService:
         if media_n not in VALID_MEDIA_TYPES:
             raise ChartSubscriptionError(f"不支持的媒体类型: {media_type}", 4501)
         limit_i = max(1, min(200, _safe_int(limit, 20)))
-        normalized = self._filters_with_defaults(filters)
+        normalized = self._filters_with_defaults(
+            filters, apply_defaults=(key != "discover_custom")
+        )
         client = self._get_client(source_n)
         try:
-            raw_items = client.fetch(
-                key, limit=limit_i, media_type=media_n, filters=normalized
-            )
+            if key == "discover_custom":
+                raw_items = self._fetch_discover_items(source_n, media_n, normalized, limit_i)
+            else:
+                raw_items = client.fetch(
+                    key, limit=limit_i, media_type=media_n, filters=normalized
+                )
         except ChartError as exc:
             raise ChartSubscriptionError(str(exc), code=int(getattr(exc, "code", 4504) or 4504)) from exc
         except ChartSubscriptionError:
@@ -442,21 +567,24 @@ class ChartSubscriptionService:
         except Exception as exc:
             raise ChartSubscriptionError(f"榜单抓取失败: {exc}", code=4504) from exc
         items = [self._coerce_item(item, source_n, key) for item in (raw_items or [])]
-        # 二次统一过滤，确保注入的客户端未过滤时依然满足精准闭区间边界
-        items = filter_chart_items(
-            items,
-            media_type=media_n,
-            year_min=normalized.get("year_min"),
-            year_max=normalized.get("year_max"),
-            min_rating=normalized.get("min_rating"),
-            allow_unrated=normalized.get("allow_unrated", False),
-            allow_missing_year=normalized.get("allow_missing_year", False),
-            include_keywords=normalized.get("include_keywords"),
-            exclude_keywords=normalized.get("exclude_keywords"),
-            genre_ids=normalized.get("genre_ids"),
-            vote_count_gte=normalized.get("vote_count_gte"),
-            limit=limit_i,
-        )
+        if key == "discover_custom":
+            items = items[:limit_i]
+        else:
+            # 二次统一过滤，确保注入的客户端未过滤时依然满足精准闭区间边界
+            items = filter_chart_items(
+                items,
+                media_type=media_n,
+                year_min=normalized.get("year_min"),
+                year_max=normalized.get("year_max"),
+                min_rating=normalized.get("min_rating"),
+                allow_unrated=normalized.get("allow_unrated", False),
+                allow_missing_year=normalized.get("allow_missing_year", False),
+                include_keywords=normalized.get("include_keywords"),
+                exclude_keywords=normalized.get("exclude_keywords"),
+                genre_ids=normalized.get("genre_ids"),
+                vote_count_gte=normalized.get("vote_count_gte"),
+                limit=limit_i,
+            )
         return {"items": [item.to_dict() for item in items], "total": len(items)}
 
     # ------------------------------------------------------------------
@@ -496,13 +624,17 @@ class ChartSubscriptionService:
 
     def create(self, payload: dict[str, Any]) -> dict[str, Any]:
         raw = dict(payload or {})
+        if not raw.get("chart_key") and raw.get("chart_id"):
+            raw["chart_key"] = raw.get("chart_id")
         source = self._normalize_source(raw.get("source"))
         chart_key = self._normalize_chart_key(source, raw.get("chart_key"))
         meta = self._chart_meta(source, chart_key)
         media_type = str(raw.get("media_type") or meta.get("media_type") or "all").strip().lower()
         if media_type not in VALID_MEDIA_TYPES:
             raise ChartSubscriptionError(f"不支持的媒体类型: {media_type}", 4501)
-        filters = self._filters_with_defaults(raw.get("filters"))
+        filters = self._filters_with_defaults(
+            raw.get("filters"), apply_defaults=(chart_key != "discover_custom")
+        )
         self._validate_custom_filters(source, chart_key, filters)
         name = str(raw.get("name") or meta.get("name") or chart_key).strip()
         record = self._item_status_payload(raw, source, chart_key, media_type, filters, name)
@@ -514,6 +646,10 @@ class ChartSubscriptionService:
         if existing is None:
             raise ChartSubscriptionError("榜单订阅不存在", 4404)
         patch = dict(payload or {})
+        if not patch.get("chart_key") and not patch.get("chart_id"):
+            pass
+        elif not patch.get("chart_key") and patch.get("chart_id") == "discover_custom":
+            patch["chart_key"] = "discover_custom"
         source = self._normalize_source(patch.get("source", existing.get("source")))
         chart_key = self._normalize_chart_key(
             source, patch.get("chart_key", existing.get("chart_key"))
@@ -522,7 +658,9 @@ class ChartSubscriptionService:
         merged_filters_raw = (
             patch.get("filters") if "filters" in patch else existing.get("filters")
         )
-        filters = self._filters_with_defaults(merged_filters_raw)
+        filters = self._filters_with_defaults(
+            merged_filters_raw, apply_defaults=(chart_key != "discover_custom")
+        )
         self._validate_custom_filters(source, chart_key, filters)
         media_type = str(
             patch.get("media_type", existing.get("media_type") or meta.get("media_type") or "all")
@@ -668,13 +806,20 @@ class ChartSubscriptionService:
         if media_type not in VALID_MEDIA_TYPES:
             media_type = "all"
         limit_count = max(1, min(200, _safe_int(chart.get("limit_count"), 20)))
-        filters = self._stored_filters(chart.get("filters"))
+        filters = self._stored_filters(
+            chart.get("filters"), apply_defaults=(chart_key != "discover_custom")
+        )
         client = self._get_client(source)
 
         try:
-            raw_items = client.fetch(
-                chart_key, limit=limit_count, media_type=media_type, filters=filters
-            )
+            if chart_key == "discover_custom":
+                raw_items = self._fetch_discover_items(
+                    source, media_type, filters, limit_count
+                )
+            else:
+                raw_items = client.fetch(
+                    chart_key, limit=limit_count, media_type=media_type, filters=filters
+                )
         except Exception as exc:
             message = str(getattr(exc, "message", "") or exc) or "榜单抓取失败"
             finished = _now()
@@ -699,20 +844,23 @@ class ChartSubscriptionService:
             return {"log": log, "subscriptions": [], "error_code": int(getattr(exc, "code", 4504) or 4504)}
 
         items = [self._coerce_item(item, source, chart_key) for item in (raw_items or [])]
-        items = filter_chart_items(
-            items,
-            media_type=media_type,
-            year_min=filters.get("year_min"),
-            year_max=filters.get("year_max"),
-            min_rating=filters.get("min_rating"),
-            allow_unrated=filters.get("allow_unrated", False),
-            allow_missing_year=filters.get("allow_missing_year", False),
-            include_keywords=filters.get("include_keywords"),
-            exclude_keywords=filters.get("exclude_keywords"),
-            genre_ids=filters.get("genre_ids"),
-            vote_count_gte=filters.get("vote_count_gte"),
-            limit=None,
-        )
+        if chart_key == "discover_custom":
+            items = items[:limit_count]
+        else:
+            items = filter_chart_items(
+                items,
+                media_type=media_type,
+                year_min=filters.get("year_min"),
+                year_max=filters.get("year_max"),
+                min_rating=filters.get("min_rating"),
+                allow_unrated=filters.get("allow_unrated", False),
+                allow_missing_year=filters.get("allow_missing_year", False),
+                include_keywords=filters.get("include_keywords"),
+                exclude_keywords=filters.get("exclude_keywords"),
+                genre_ids=filters.get("genre_ids"),
+                vote_count_gte=filters.get("vote_count_gte"),
+                limit=None,
+            )
         items_total = len(items)
 
         by_dedupe, by_tmdb, by_douban, by_title_year = self._all_existing_subscriptions()

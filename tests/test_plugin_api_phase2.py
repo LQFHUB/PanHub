@@ -185,8 +185,14 @@ def test_phase2_routes_all_registered_and_auth_bear(monkeypatch, tmp_path):
         )
         assert sub_run_idx < sub_dynamic_idx
         none_routes = [r for r in routes if r["auth"] == "none"]
-        assert [r["path"] for r in none_routes] == ["/direct-link/{token}"]
-        assert all(r["auth"] == "bear" for r in routes if r["path"] != "/direct-link/{token}")
+        assert sorted(r["path"] for r in none_routes) == ["/direct-link/{token}", "/poster-proxy"]
+        poster_route = [r for r in routes if r["path"] == "/poster-proxy"][0]
+        assert poster_route.get("allow_anonymous") is True
+        assert all(
+            r["auth"] == "bear"
+            for r in routes
+            if r["path"] not in {"/direct-link/{token}", "/poster-proxy"}
+        )
         # 图表启用时追加榜单同步定时任务
         service_ids = [item["id"] for item in instance.get_service()]
         assert "PanHub_SubscriptionRun" in service_ids
@@ -201,11 +207,11 @@ def test_sidebar_nav_three_entries_match_vite_exposes(monkeypatch, tmp_path, rep
     try:
         sidebar = instance.get_sidebar_nav()
         assert sidebar == [
-            {"nav_key": "main", "title": "PanHub 网盘中枢", "icon": "mdi-hub-outline",
-             "section": "system", "permission": "manage", "order": 30},
-            {"nav_key": "search", "title": "网盘资源搜索", "icon": "mdi-cloud-search-outline",
+            {"nav_key": "main", "title": "影视榜单", "icon": "mdi-movie-filter-outline",
+             "section": "discovery", "permission": "discovery", "order": 30},
+            {"nav_key": "search", "title": "网盘搜索", "icon": "mdi-cloud-search-outline",
              "section": "discovery", "permission": "discovery", "order": 31},
-            {"nav_key": "subscribe", "title": "网盘订阅", "icon": "mdi-cloud-sync-outline",
+            {"nav_key": "subscribe", "title": "订阅管理", "icon": "mdi-bookmark-check-outline",
              "section": "subscribe", "permission": "subscribe", "order": 32},
         ]
         vite_text = (repo_root / "frontend" / "vite.config.js").read_text(encoding="utf-8")
@@ -508,7 +514,7 @@ def test_phase2_search_transfer_subscriptions_charts_overview_e2e(monkeypatch, t
         overview = instance.api_overview()
         assert overview["code"] == 0
         data = overview["data"]
-        assert data["version"] == "0.2.0"
+        assert data["version"] == "0.3.0"
         assert {"assets", "gateway", "mediawarp", "media_refresh"}.issubset(data)
         phase2 = data["phase2"]
         assert phase2["transfer_history_total"] >= 2

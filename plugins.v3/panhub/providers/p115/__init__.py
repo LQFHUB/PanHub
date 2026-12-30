@@ -10,9 +10,13 @@ except ImportError:  # pragma: no cover
     from core.registry import default_registry
 
 from .auth import (
+    DEFAULT_CLIENT_TYPE,
+    QR_CLIENT_TYPES,
+    P115QRLoginError,
     P115QRLoginManager,
     build_cookie,
     mask_cookie,
+    normalize_client_type,
     normalize_cookie_fields,
     parse_cookie_fields,
     validate_cookie,
@@ -25,7 +29,10 @@ from .transfer import P115ShareService, P115TransferError, ShareSnapshot
 
 __all__ = [
     "P115Provider",
+    "P115QRLoginError",
     "P115QRLoginManager",
+    "QR_CLIENT_TYPES",
+    "DEFAULT_CLIENT_TYPE",
     "P115ShareService",
     "P115TransferError",
     "ShareSnapshot",
@@ -37,6 +44,7 @@ __all__ = [
     "get_sdk_status",
     "local_date_str",
     "mask_cookie",
+    "normalize_client_type",
     "normalize_cookie_fields",
     "parse_cookie_fields",
     "register_p115",

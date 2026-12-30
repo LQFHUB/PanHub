@@ -1,111 +1,101 @@
 <template>
   <div class="panhub-subscriptions">
-    <!-- 顶部工具栏 -->
-    <v-card variant="outlined" rounded="lg" class="mb-4">
-      <v-card-text class="pa-3">
-        <v-row dense align="center">
-          <v-col cols="12" md="4">
-            <v-text-field
-              v-model="filters.keyword"
-              label="搜索订阅标题 / 关键词"
-              prepend-inner-icon="mdi-magnify"
-              density="compact"
-              variant="outlined"
-              clearable
-              hide-details
-              @keyup.enter="fetchSubscriptions(1)"
-            />
-          </v-col>
-          <v-col cols="12" sm="6" md="4">
-            <v-btn-toggle
-              v-model="filters.status"
-              mandatory
-              density="compact"
-              color="primary"
-              variant="outlined"
-              class="w-100"
-            >
-              <v-btn value="all" size="small" class="flex-grow-1">全部</v-btn>
-              <v-btn value="active" size="small" class="flex-grow-1">追更中</v-btn>
-              <v-btn value="paused" size="small" class="flex-grow-1">已暂停</v-btn>
-              <v-btn value="completed" size="small" class="flex-grow-1">已完成</v-btn>
-            </v-btn-toggle>
-          </v-col>
-          <v-col cols="12" sm="6" md="4" class="d-flex flex-wrap justify-md-end ga-2">
-            <v-btn
-              size="small"
-              variant="tonal"
-              color="success"
-              prepend-icon="mdi-play-circle-outline"
-              :loading="runningAll"
-              @click="handleRunAll"
-            >
-              全部立即追更
-            </v-btn>
-            <v-btn
-              size="small"
-              variant="flat"
-              color="primary"
-              prepend-icon="mdi-plus"
-              @click="openEditor(null)"
-            >
-              新建订阅
-            </v-btn>
-          </v-col>
-        </v-row>
-      </v-card-text>
-    </v-card>
+    <!-- 精简工具条 -->
+    <div class="ph-card pa-3 mb-4">
+      <div class="d-flex flex-wrap align-center justify-space-between ga-3">
+        <div class="d-flex flex-wrap align-center ga-2 flex-grow-1">
+          <v-text-field
+            v-model="filters.keyword"
+            placeholder="搜索订阅标题或关键词"
+            prepend-inner-icon="mdi-magnify"
+            density="compact"
+            variant="outlined"
+            clearable
+            hide-details
+            style="min-width: 200px; max-width: 300px;"
+            @keyup.enter="fetchSubscriptions(1)"
+          />
 
-    <!-- 列表状态 -->
-    <div v-if="loading" class="py-10 text-center">
-      <v-progress-circular indeterminate color="primary" />
-      <div class="text-caption text-medium-emphasis mt-2">正在加载订阅列表...</div>
+          <div class="d-flex align-center ga-1">
+            <button
+              v-for="opt in statusFilterOptions"
+              :key="opt.value"
+              type="button"
+              class="ph-chip"
+              :class="{ 'ph-chip--active': filters.status === opt.value }"
+              @click="filters.status = opt.value"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="d-flex align-center ga-2">
+          <v-btn
+            size="small"
+            variant="tonal"
+            color="success"
+            prepend-icon="mdi-play-circle-outline"
+            :loading="runningAll"
+            @click="handleRunAll"
+          >
+            全部追更
+          </v-btn>
+          <v-btn
+            size="small"
+            variant="flat"
+            color="primary"
+            prepend-icon="mdi-plus"
+            @click="openEditor(null)"
+          >
+            新建订阅
+          </v-btn>
+        </div>
+      </div>
     </div>
 
-    <v-card
-      v-else-if="!filteredItems.length"
-      variant="outlined"
-      rounded="lg"
-      class="pa-8 text-center"
-    >
-      <v-avatar color="primary" variant="tonal" size="56" class="mb-3">
-        <v-icon icon="mdi-bookmark-multiple-outline" size="28" />
+    <!-- 列表状态 -->
+    <div v-if="loading" class="py-12 text-center">
+      <v-progress-circular indeterminate color="primary" size="38" />
+      <div class="text-caption text-medium-emphasis mt-2">正在加载追更订阅...</div>
+    </div>
+
+    <div v-else-if="!filteredItems.length" class="ph-card pa-10 text-center">
+      <v-avatar color="primary" variant="tonal" size="52" class="mb-3">
+        <v-icon icon="mdi-bookmark-multiple-outline" size="26" />
       </v-avatar>
-      <div class="text-subtitle-1 font-weight-bold mb-1">暂无匹配的独立订阅</div>
+      <div class="text-subtitle-1 font-weight-bold mb-1">暂无追更订阅</div>
       <div class="text-caption text-medium-emphasis mb-4">
-        点击右上角「新建订阅」创建关键词或影视追更规则，支持画质筛选与自动洗版升级。
+        可直接在「影视榜单」点击订阅，或在此手动创建追更规则。
       </div>
       <v-btn color="primary" variant="flat" size="small" prepend-icon="mdi-plus" @click="openEditor(null)">
-        立即新建订阅
+        新建订阅
       </v-btn>
-    </v-card>
+    </div>
 
     <!-- 订阅卡片列表 -->
     <v-row v-else dense>
       <v-col v-for="sub in filteredItems" :key="sub.id" cols="12" lg="6">
-        <v-card variant="outlined" rounded="lg" class="h-100 d-flex flex-column">
-          <v-card-text class="pa-3 flex-grow-1">
+        <div class="ph-card h-100 d-flex flex-column">
+          <div class="pa-3 flex-grow-1">
             <div class="d-flex ga-3">
               <!-- 海报缩略图 -->
-              <v-avatar rounded="lg" size="68" color="surface-variant" class="flex-shrink-0">
-                <v-img
-                  v-if="sub.poster"
-                  :src="proxyImageUrl(sub.poster)"
-                  cover
-                >
-                  <template #error>
-                    <div class="d-flex align-center justify-center fill-height">
-                      <v-icon icon="mdi-movie-open-outline" color="medium-emphasis" />
-                    </div>
-                  </template>
-                </v-img>
-                <v-icon v-else icon="mdi-movie-open-outline" color="medium-emphasis" size="28" />
-              </v-avatar>
+              <div class="ph-sub-poster flex-shrink-0">
+                <img
+                  v-if="sub.poster && !brokenPosters[sub.id]"
+                  :src="buildPosterProxyUrl(sub.poster, pluginId)"
+                  :alt="sub.title"
+                  loading="lazy"
+                  class="ph-sub-poster-img"
+                  @error="brokenPosters[sub.id] = true"
+                />
+                <v-icon v-else icon="mdi-movie-open-outline" color="medium-emphasis" size="24" />
+              </div>
 
-              <div class="flex-grow-1 min-width-0">
-                <div class="d-flex flex-wrap align-center justify-space-between ga-1 mb-1">
-                  <div class="d-flex align-center ga-2 min-width-0">
-                    <span class="text-subtitle-2 font-weight-bold text-truncate">
+              <div class="flex-grow-1 ph-min-w-0">
+                <div class="d-flex align-center justify-space-between ga-2 mb-1">
+                  <div class="d-flex align-center ga-2 ph-min-w-0">
+                    <span class="text-subtitle-2 font-weight-bold text-truncate" :title="sub.title">
                       {{ sub.title }}
                     </span>
                     <v-chip size="x-small" :color="statusColor(resolveStatus(sub))" variant="tonal">
@@ -122,11 +112,7 @@
                   />
                 </div>
 
-                <div v-if="sub.original_title" class="text-caption text-medium-emphasis text-truncate mb-1">
-                  {{ sub.original_title }}
-                </div>
-
-                <!-- 标签区 -->
+                <!-- 精简标签区 -->
                 <div class="d-flex flex-wrap ga-1 mb-2">
                   <v-chip size="x-small" variant="outlined">
                     {{ mediaTypeLabel(sub.media_type) }}
@@ -135,27 +121,13 @@
                   <v-chip v-if="sub.season" size="x-small" variant="tonal">
                     第 {{ sub.season }} 季
                   </v-chip>
-                  <v-chip v-if="sub.tmdb_id" size="x-small" color="info" variant="tonal">
-                    TMDB:{{ sub.tmdb_id }}
-                  </v-chip>
-                  <v-chip v-if="sub.douban_id" size="x-small" color="success" variant="tonal">
-                    豆瓣:{{ sub.douban_id }}
-                  </v-chip>
                   <v-chip
                     v-if="sub.quality_rules?.prefer_4k"
                     size="x-small"
                     color="amber-darken-2"
                     variant="tonal"
                   >
-                    优先 4K
-                  </v-chip>
-                  <v-chip
-                    v-if="sub.quality_rules?.prefer_remux"
-                    size="x-small"
-                    color="deep-purple"
-                    variant="tonal"
-                  >
-                    优先 Remux
+                    4K
                   </v-chip>
                   <v-chip
                     v-if="sub.quality_rules?.upgrade_enabled"
@@ -167,24 +139,23 @@
                   </v-chip>
                 </div>
 
-                <!-- 统计信息 -->
+                <!-- 统计摘要 -->
                 <div class="d-flex flex-wrap ga-3 text-caption text-medium-emphasis">
                   <span>目录：{{ sub.target_path || "默认目录" }}</span>
-                  <span>执行：{{ sub.run_count ?? 0 }} 次</span>
-                  <span>命中：<strong>{{ sub.hit_count ?? 0 }}</strong></span>
-                  <span>已转存：<strong class="text-success">{{ sub.transferred_count ?? 0 }}</strong></span>
+                  <span>命中 <strong>{{ sub.hit_count ?? 0 }}</strong></span>
+                  <span>已转存 <strong class="text-success">{{ sub.transferred_count ?? 0 }}</strong></span>
+                  <span v-if="sub.last_run_at">{{ formatTimestamp(sub.last_run_at) }}</span>
                 </div>
-                <div class="text-caption text-medium-emphasis mt-1">
-                  最近追更：{{ formatTimestamp(sub.last_run_at) }}
-                  <span v-if="sub.last_error" class="text-error ml-2">{{ sub.last_error }}</span>
+                <div v-if="sub.last_error" class="text-caption text-error mt-1 text-truncate" :title="sub.last_error">
+                  {{ sub.last_error }}
                 </div>
               </div>
             </div>
-          </v-card-text>
+          </div>
 
           <v-divider />
 
-          <v-card-actions class="px-3 py-2 flex-wrap ga-1">
+          <div class="px-3 py-2 d-flex align-center ga-1">
             <v-btn
               size="x-small"
               variant="tonal"
@@ -197,12 +168,11 @@
             </v-btn>
             <v-btn
               size="x-small"
-              variant="tonal"
-              color="info"
+              variant="text"
               prepend-icon="mdi-format-list-bulleted"
               @click="openHitsDialog(sub)"
             >
-              命中历史
+              命中记录
             </v-btn>
             <v-spacer />
             <v-btn
@@ -221,12 +191,12 @@
               :loading="deletingId === sub.id"
               @click="handleDelete(sub)"
             />
-          </v-card-actions>
-        </v-card>
+          </div>
+        </div>
       </v-col>
     </v-row>
 
-    <div v-if="totalPages > 1" class="d-flex justify-center mt-4">
+    <div v-if="totalPages > 1" class="d-flex justify-center mt-5">
       <v-pagination
         v-model="page"
         :length="totalPages"
@@ -237,10 +207,11 @@
     </div>
 
     <!-- ==================== 弹窗：新建 / 编辑订阅 ==================== -->
-    <v-dialog v-model="editorDialog.open" max-width="720" scrollable>
+    <v-dialog v-model="editorDialog.open" max-width="680" scrollable>
       <v-card rounded="lg">
-        <v-card-title class="text-subtitle-1 font-weight-bold">
-          {{ editorDialog.isEdit ? "编辑独立订阅" : "新建独立订阅" }}
+        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between">
+          <span>{{ editorDialog.isEdit ? "编辑追更订阅" : "新建追更订阅" }}</span>
+          <v-btn icon="mdi-close" variant="text" size="small" @click="editorDialog.open = false" />
         </v-card-title>
         <v-divider />
         <v-card-text class="pa-4">
@@ -248,7 +219,7 @@
             <v-col cols="12" sm="6">
               <v-text-field
                 v-model="editorDialog.form.title"
-                label="订阅标题（必填，纯片名）"
+                label="订阅标题（纯片名）"
                 placeholder="例如：流浪地球2"
                 density="compact"
                 variant="outlined"
@@ -258,7 +229,7 @@
             <v-col cols="12" sm="6">
               <v-text-field
                 v-model="editorDialog.form.original_title"
-                label="原始标题（可选，用于英文/别名匹配）"
+                label="原始标题（可选）"
                 placeholder="例如：The Wandering Earth II"
                 density="compact"
                 variant="outlined"
@@ -289,7 +260,7 @@
             <v-col cols="6" sm="3">
               <v-text-field
                 v-model.number="editorDialog.form.year"
-                label="年份（后置过滤）"
+                label="年份"
                 type="number"
                 density="compact"
                 variant="outlined"
@@ -300,7 +271,7 @@
             <v-col cols="6" sm="3">
               <v-text-field
                 v-model.number="editorDialog.form.season"
-                label="季数（剧集）"
+                label="季数"
                 type="number"
                 min="1"
                 density="compact"
@@ -310,42 +281,10 @@
               />
             </v-col>
 
-            <v-col cols="6" sm="4">
-              <v-text-field
-                v-model.number="editorDialog.form.tmdb_id"
-                label="TMDB ID（可选）"
-                type="number"
-                density="compact"
-                variant="outlined"
-                clearable
-                hide-details="auto"
-              />
-            </v-col>
-            <v-col cols="6" sm="4">
-              <v-text-field
-                v-model="editorDialog.form.douban_id"
-                label="豆瓣 ID（可选）"
-                density="compact"
-                variant="outlined"
-                clearable
-                hide-details="auto"
-              />
-            </v-col>
-            <v-col cols="12" sm="4">
-              <v-text-field
-                v-model="editorDialog.form.cron"
-                label="独立 Cron（留空跟随全局）"
-                placeholder="0 * * * *"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
-            </v-col>
-
             <v-col cols="12" sm="6">
               <v-combobox
                 v-model="editorDialog.form.keywords"
-                label="自定义搜索关键词（回车添加，留空用标题）"
+                label="自定义搜索词（回车添加）"
                 multiple
                 chips
                 closable-chips
@@ -357,7 +296,7 @@
             <v-col cols="12" sm="6">
               <v-combobox
                 v-model="editorDialog.form.exclude_keywords"
-                label="排除关键词（回车添加，如 枪版、TC）"
+                label="排除关键词（如 枪版、TC）"
                 multiple
                 chips
                 closable-chips
@@ -396,7 +335,7 @@
               <v-select
                 v-model="editorDialog.form.account_id"
                 :items="accountItems"
-                label="目标网盘账号（留空用默认）"
+                label="目标账号（留空用默认）"
                 density="compact"
                 variant="outlined"
                 clearable
@@ -406,7 +345,7 @@
             <v-col cols="12" sm="5">
               <v-text-field
                 v-model="editorDialog.form.target_path"
-                label="目标保存目录"
+                label="目标目录"
                 placeholder="/影视/电影"
                 density="compact"
                 variant="outlined"
@@ -425,72 +364,69 @@
 
             <!-- 画质与洗版规则 -->
             <v-col cols="12" class="mt-2">
-              <v-card variant="tonal" color="primary" rounded="lg" class="pa-3">
+              <div class="ph-card pa-3">
                 <div class="text-caption font-weight-bold mb-2 d-flex align-center ga-1">
-                  <v-icon icon="mdi-quality-high" size="16" />
-                  <span>画质偏好与自动洗版规则</span>
+                  <v-icon icon="mdi-quality-high" size="16" color="primary" />
+                  <span>画质偏好与洗版</span>
                 </div>
                 <v-row dense align="center">
                   <v-col cols="12" sm="4">
                     <v-select
                       v-model="editorDialog.form.quality_rules.min_quality"
                       :items="QUALITY_LEVEL_OPTIONS"
-                      label="最低画质要求"
+                      label="最低画质"
                       density="compact"
                       variant="outlined"
-                      bg-color="surface"
                       hide-details
                     />
                   </v-col>
                   <v-col cols="6" sm="4">
                     <v-text-field
                       v-model.number="editorDialog.form.min_size_mb"
-                      label="最小体积 (MB, 0不限)"
+                      label="最小体积 (MB)"
                       type="number"
                       min="0"
                       density="compact"
                       variant="outlined"
-                      bg-color="surface"
                       hide-details
                     />
                   </v-col>
                   <v-col cols="6" sm="4">
                     <v-text-field
                       v-model.number="editorDialog.form.max_size_mb"
-                      label="最大体积 (MB, 0不限)"
+                      label="最大体积 (MB)"
                       type="number"
                       min="0"
                       density="compact"
                       variant="outlined"
-                      bg-color="surface"
                       hide-details
                     />
                   </v-col>
                   <v-col cols="12" class="d-flex flex-wrap ga-4 pt-2">
                     <v-checkbox
                       v-model="editorDialog.form.quality_rules.prefer_4k"
-                      label="优先 4K / 2160p"
+                      label="优先 4K"
                       density="compact"
                       hide-details
                       color="primary"
                     />
                     <v-checkbox
                       v-model="editorDialog.form.quality_rules.prefer_remux"
-                      label="优先 Remux / 蓝光原盘"
+                      label="优先 Remux"
                       density="compact"
                       hide-details
                       color="primary"
                     />
                     <v-checkbox
                       v-model="editorDialog.form.quality_rules.upgrade_enabled"
-                      label="开启自动洗版升级（发现更高画质或更多集数时自动转存）"
+                      label="自动洗版升级"
                       density="compact"
                       hide-details
                       color="primary"
                     />
                   </v-col>
                 </v-row>
-              </v-card>
+              </div>
             </v-col>
           </v-row>
         </v-card-text>
@@ -511,32 +447,35 @@
       </v-card>
     </v-dialog>
 
-    <!-- ==================== 弹窗：命中历史 ==================== -->
+    <!-- ==================== 弹窗：命中记录 ==================== -->
     <v-dialog v-model="hitsDialog.open" max-width="760" scrollable>
       <v-card rounded="lg">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between">
-          <span>命中历史 · {{ hitsDialog.sub?.title }}</span>
-          <v-select
-            v-model="hitsDialog.status"
-            :items="hitStatusOptions"
-            density="compact"
-            variant="outlined"
-            hide-details
-            clearable
-            placeholder="全部状态"
-            style="max-width: 180px;"
-            @update:model-value="fetchHits(1)"
-          />
+          <span class="text-truncate">命中记录 · {{ hitsDialog.sub?.title }}</span>
+          <div class="d-flex align-center ga-2">
+            <v-select
+              v-model="hitsDialog.status"
+              :items="hitStatusOptions"
+              density="compact"
+              variant="outlined"
+              hide-details
+              clearable
+              placeholder="全部状态"
+              style="width: 150px;"
+              @update:model-value="fetchHits(1)"
+            />
+            <v-btn icon="mdi-close" variant="text" size="small" @click="hitsDialog.open = false" />
+          </div>
         </v-card-title>
         <v-divider />
-        <v-card-text class="pa-3">
-          <v-progress-linear v-if="hitsDialog.loading" indeterminate color="primary" class="mb-2" />
-          <div v-if="!hitsDialog.items.length && !hitsDialog.loading" class="py-8 text-center text-caption text-medium-emphasis">
+        <v-card-text class="pa-0" style="min-height: 240px; max-height: 58vh;">
+          <v-progress-linear v-if="hitsDialog.loading" indeterminate color="primary" />
+          <div v-if="!hitsDialog.items.length && !hitsDialog.loading" class="py-10 text-center text-caption text-medium-emphasis">
             暂无命中记录
           </div>
-          <v-list v-else lines="two" density="compact">
+          <v-list v-else lines="two" density="compact" class="py-0">
             <template v-for="(hit, idx) in hitsDialog.items" :key="hit.id">
-              <v-list-item>
+              <v-list-item class="px-4 py-2">
                 <v-list-item-title class="text-body-2 font-weight-medium d-flex flex-wrap align-center ga-2">
                   <span>{{ hit.title || hit.share_url }}</span>
                   <v-chip size="x-small" :color="hitStatusColor(hit.status)" variant="tonal">
@@ -544,14 +483,11 @@
                   </v-chip>
                 </v-list-item-title>
                 <v-list-item-subtitle class="text-caption mt-1">
-                  来源：{{ hit.source || "-" }}
-                  <span v-if="hit.size_text || hit.size_bytes" class="ml-2">
-                    体积：{{ hit.size_text || formatBytes(hit.size_bytes) }}
+                  <span>来源：{{ hit.source || "-" }}</span>
+                  <span v-if="hit.size_text || hit.size_bytes" class="ml-3">
+                    {{ hit.size_text || formatBytes(hit.size_bytes) }}
                   </span>
-                  <span v-if="hit.matched_keyword" class="ml-2">
-                    匹配词：{{ hit.matched_keyword }}
-                  </span>
-                  <span class="ml-2">时间：{{ formatTimestamp(hit.first_seen_at || hit.created_at) }}</span>
+                  <span class="ml-3">{{ formatTimestamp(hit.first_seen_at || hit.created_at) }}</span>
                 </v-list-item-subtitle>
               </v-list-item>
               <v-divider v-if="idx < hitsDialog.items.length - 1" />
@@ -575,7 +511,11 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from "vue";
-import { createPanHubClient, extractErrorMessage, proxyImageUrl } from "../../api/http.js";
+import {
+  buildPosterProxyUrl,
+  createPanHubClient,
+  extractErrorMessage,
+} from "../../api/http.js";
 import {
   CLOUD_TYPE_OPTIONS,
   MEDIA_TYPE_OPTIONS,
@@ -605,17 +545,25 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = 20;
 const accounts = ref([]);
+const brokenPosters = reactive({});
 
 const filters = reactive({
   keyword: "",
   status: "all",
 });
 
+const statusFilterOptions = [
+  { value: "all", label: "全部" },
+  { value: "active", label: "追更中" },
+  { value: "paused", label: "已暂停" },
+  { value: "completed", label: "已完成" },
+];
+
 const hitStatusOptions = [
   { title: "新命中", value: "new" },
   { title: "已转存", value: "transferred" },
   { title: "重复跳过", value: "skipped_duplicate" },
-  { title: "画质不足跳过", value: "skipped_lower_quality" },
+  { title: "画质不足", value: "skipped_lower_quality" },
   { title: "转存失败", value: "failed" },
 ];
 
@@ -720,7 +668,7 @@ function hitStatusLabel(status) {
     transferred: "已转存",
     new: "新命中",
     skipped_duplicate: "重复跳过",
-    skipped_lower_quality: "画质不足跳过",
+    skipped_lower_quality: "画质不足",
     failed: "失败",
   };
   return map[status] || status || "未知";
@@ -833,7 +781,7 @@ async function handleToggleEnable(sub, active) {
       status: nextStatus,
       enabled: active,
     });
-    success(active ? `已恢复订阅「${sub.title}」` : `已暂停订阅「${sub.title}」`);
+    success(active ? `已恢复「${sub.title}」` : `已暂停「${sub.title}」`);
     await fetchSubscriptions();
   } catch (err) {
     showError(extractErrorMessage(err, "更新订阅状态失败"));
@@ -848,7 +796,7 @@ async function handleRunOne(sub) {
     const res = await getClient().post(`subscriptions/${sub.id}/run`, { force: true });
     const run = res.run || res;
     success(
-      `「${sub.title}」追更完成：搜索 ${run.searched ?? 0}，命中 ${run.matched ?? 0}，转存 ${run.transferred ?? 0}`,
+      `「${sub.title}」追更完成：命中 ${run.matched ?? 0}，转存 ${run.transferred ?? 0}`,
     );
     await fetchSubscriptions();
   } catch (err) {
@@ -863,7 +811,7 @@ async function handleRunAll() {
   try {
     const res = await getClient().post("subscriptions/run", { force: false });
     success(
-      `批量追更完成：共搜索 ${res.total_searched ?? 0}，命中 ${res.total_matched ?? 0}，转存 ${res.total_transferred ?? 0}`,
+      `批量追更完成：命中 ${res.total_matched ?? 0}，转存 ${res.total_transferred ?? 0}`,
     );
     await fetchSubscriptions();
   } catch (err) {
@@ -877,7 +825,7 @@ async function handleDelete(sub) {
   deletingId.value = sub.id;
   try {
     await getClient().del(`subscriptions/${sub.id}`);
-    success(`已删除订阅「${sub.title}」`);
+    success(`已删除「${sub.title}」`);
     await fetchSubscriptions();
   } catch (err) {
     showError(extractErrorMessage(err, "删除订阅失败"));
@@ -905,7 +853,7 @@ async function fetchHits(targetPage = 1) {
     hitsDialog.items = Array.isArray(data.items) ? data.items : [];
     hitsDialog.total = data.total ?? hitsDialog.items.length;
   } catch (err) {
-    showError(extractErrorMessage(err, "获取命中历史失败"));
+    showError(extractErrorMessage(err, "获取命中记录失败"));
   } finally {
     hitsDialog.loading = false;
   }
@@ -918,7 +866,21 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.min-width-0 {
-  min-width: 0;
+.ph-sub-poster {
+  width: 52px;
+  height: 76px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(var(--v-theme-on-surface), 0.06);
+}
+
+.ph-sub-poster-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 </style>

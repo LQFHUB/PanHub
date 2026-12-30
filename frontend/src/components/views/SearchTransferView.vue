@@ -1,432 +1,329 @@
 <template>
-  <div class="panhub-search-transfer">
-    <!-- 顶部子导航：资源搜索 / 转存历史 -->
-    <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-4">
-      <v-btn-toggle
-        v-model="subTab"
-        mandatory
-        color="primary"
-        variant="outlined"
-        density="comfortable"
-        rounded="lg"
-      >
-        <v-btn value="search" prepend-icon="mdi-cloud-search-outline">
-          资源搜索
-        </v-btn>
-        <v-btn value="history" prepend-icon="mdi-history">
+  <div class="ph-page">
+    <!-- 简洁单行页头 -->
+    <div class="ph-page-header">
+      <div class="d-flex align-center ga-2">
+        <span class="ph-page-title">网盘搜索</span>
+        <span v-if="hasSearched && !searching" class="text-caption text-medium-emphasis">
+          · 命中 {{ searchMeta.total }} 条（{{ searchMeta.took_ms ?? 0 }}ms）
+        </span>
+      </div>
+
+      <div class="d-flex align-center ga-2">
+        <v-btn
+          size="small"
+          variant="outlined"
+          icon="mdi-broom"
+          title="清空搜索缓存"
+          :loading="clearingCache"
+          @click="handleClearCache"
+        />
+        <v-btn
+          size="small"
+          variant="tonal"
+          color="primary"
+          prepend-icon="mdi-history"
+          @click="openHistoryDialog"
+        >
           转存历史
           <v-chip
             v-if="historyTotal > 0"
             size="x-small"
-            variant="tonal"
+            variant="flat"
             color="primary"
             class="ml-2"
           >
             {{ historyTotal }}
           </v-chip>
         </v-btn>
-      </v-btn-toggle>
-
-      <div class="d-flex align-center ga-2">
-        <v-btn
-          v-if="subTab === 'search'"
-          size="small"
-          variant="tonal"
-          color="warning"
-          prepend-icon="mdi-broom"
-          :loading="clearingCache"
-          @click="handleClearCache"
-        >
-          清空搜索缓存
-        </v-btn>
-        <v-btn
-          v-else
-          size="small"
-          variant="tonal"
-          prepend-icon="mdi-refresh"
-          :loading="historyLoading"
-          @click="fetchHistory"
-        >
-          刷新历史
-        </v-btn>
       </div>
     </div>
 
-    <!-- ==================== 子视图 1：资源搜索 ==================== -->
-    <div v-if="subTab === 'search'">
-      <!-- 搜索控制卡片 -->
-      <v-card variant="outlined" rounded="lg" class="mb-4">
-        <v-card-text class="pa-4">
-          <v-row dense align="center">
-            <v-col cols="12" md="7">
-              <v-text-field
-                v-model="searchForm.keyword"
-                label="搜索关键词（仅输入纯片名或关键词，切勿拼接年份）"
-                placeholder="例如：流浪地球、沙丘、三体"
-                prepend-inner-icon="mdi-magnify"
-                variant="outlined"
-                density="comfortable"
-                clearable
-                hide-details="auto"
-                @keyup.enter="handleSearch(1)"
-              />
-            </v-col>
-            <v-col cols="6" sm="4" md="2">
-              <v-select
-                v-model="searchForm.media_type"
-                :items="searchMediaTypeOptions"
-                label="媒体类型"
-                variant="outlined"
-                density="comfortable"
-                clearable
-                hide-details="auto"
-              />
-            </v-col>
-            <v-col cols="6" sm="4" md="3" class="d-flex align-center ga-2">
-              <v-btn
-                color="primary"
-                variant="flat"
-                size="large"
-                block
-                prepend-icon="mdi-magnify"
-                :loading="searching"
-                @click="handleSearch(1)"
-              >
-                搜索资源
-              </v-btn>
-            </v-col>
-          </v-row>
-
-          <!-- 来源、网盘类型与高级后置过滤 -->
-          <v-row dense class="mt-3" align="center">
-            <v-col cols="12" md="5">
-              <div class="text-caption text-medium-emphasis mb-1">搜索源</div>
-              <div class="d-flex flex-wrap ga-2">
-                <v-chip
-                  v-for="src in sourceOptions"
-                  :key="src.id"
-                  :color="searchForm.sources.includes(src.id) ? 'primary' : 'default'"
-                  :variant="searchForm.sources.includes(src.id) ? 'flat' : 'outlined'"
-                  size="small"
-                  filter
-                  @click="toggleSource(src.id)"
-                >
-                  {{ src.label || src.id }}
-                  <span v-if="src.configured === false" class="ml-1 text-caption opacity-70">
-                    (未配置)
-                  </span>
-                </v-chip>
-              </div>
-            </v-col>
-
-            <v-col cols="12" md="4">
-              <v-select
-                v-model="searchForm.cloud_types"
-                :items="cloudTypeOptions"
-                item-title="label"
-                item-value="value"
-                label="网盘类型筛选"
-                multiple
-                chips
-                closable-chips
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
-            </v-col>
-
-            <v-col cols="12" md="3" class="d-flex align-center justify-md-end ga-3">
-              <v-switch
-                v-model="searchForm.refresh"
-                label="跳过缓存"
-                color="primary"
-                density="compact"
-                hide-details
-              />
-              <v-btn
-                variant="text"
-                size="small"
-                :prepend-icon="showAdvancedFilter ? 'mdi-chevron-up' : 'mdi-tune'"
-                @click="showAdvancedFilter = !showAdvancedFilter"
-              >
-                后置过滤
-              </v-btn>
-            </v-col>
-          </v-row>
-
-          <v-expand-transition>
-            <div v-if="showAdvancedFilter" class="mt-3 pt-3 border-t">
-              <v-row dense align="center">
-                <v-col cols="6" sm="3">
-                  <v-text-field
-                    v-model.number="searchForm.year"
-                    label="年份过滤（仅后置匹配）"
-                    placeholder="如 2023"
-                    type="number"
-                    min="1900"
-                    max="2100"
-                    density="compact"
-                    variant="outlined"
-                    clearable
-                    hide-details="auto"
-                  />
-                </v-col>
-                <v-col cols="6" sm="3">
-                  <v-text-field
-                    v-model.number="searchForm.season"
-                    label="季数过滤（仅后置匹配）"
-                    placeholder="如 1"
-                    type="number"
-                    min="1"
-                    max="99"
-                    density="compact"
-                    variant="outlined"
-                    clearable
-                    hide-details="auto"
-                  />
-                </v-col>
-                <v-col cols="12" sm="6">
-                  <div class="text-caption text-medium-emphasis">
-                    提示：年份与季数仅用于搜索结果的后置精准匹配，绝不会拼接到 PanSou 或 TG 关键词中。
-                  </div>
-                </v-col>
-              </v-row>
-            </div>
-          </v-expand-transition>
-        </v-card-text>
-      </v-card>
-
-      <!-- 源级诊断条 -->
-      <v-card
-        v-if="hasSearched"
-        variant="tonal"
-        color="surface-variant"
-        rounded="lg"
-        class="mb-4 px-4 py-2"
-      >
-        <div class="d-flex flex-wrap align-center justify-space-between ga-2 text-caption">
-          <div class="d-flex flex-wrap align-center ga-3">
-            <span>
-              共命中 <strong>{{ searchMeta.total }}</strong> 条结果
-            </span>
-            <span>
-              耗时 <strong>{{ searchMeta.took_ms ?? 0 }} ms</strong>
-            </span>
-            <v-chip
-              size="x-small"
-              :color="searchMeta.cached ? 'info' : 'success'"
-              variant="tonal"
-            >
-              {{ searchMeta.cached ? "命中缓存" : "实时检索" }}
-            </v-chip>
-          </div>
-
-          <div v-if="sourceDiagnostics.length" class="d-flex flex-wrap align-center ga-2">
-            <v-chip
-              v-for="diag in sourceDiagnostics"
-              :key="diag.source"
-              size="x-small"
-              :color="diag.error ? 'error' : 'primary'"
-              variant="outlined"
-            >
-              {{ diag.label || diag.source }}:
-              <template v-if="diag.error">{{ diag.error }}</template>
-              <template v-else>
-                {{ diag.hit_count ?? 0 }} 条 · {{ diag.took_ms ?? 0 }}ms
-              </template>
-            </v-chip>
-          </div>
-        </div>
-
-        <v-alert
-          v-if="searchMeta.errors?.length"
-          type="warning"
-          variant="tonal"
+    <!-- 单行聚焦搜索栏 + 一行紧凑过滤条 -->
+    <div class="ph-card pa-3 mb-4">
+      <div class="d-flex flex-column flex-sm-row align-stretch align-sm-center ga-2">
+        <v-text-field
+          v-model="searchForm.keyword"
+          placeholder="输入片名或关键词（请勿拼接年份，如：流浪地球、沙丘）"
+          prepend-inner-icon="mdi-magnify"
+          variant="outlined"
           density="compact"
-          class="mt-2 text-caption"
-        >
-          <div v-for="(errItem, idx) in searchMeta.errors" :key="idx">
-            <strong>{{ errItem.source || "搜索源" }}：</strong>
-            {{ errItem.message || errItem.error || String(errItem) }}
-          </div>
-        </v-alert>
-      </v-card>
+          clearable
+          hide-details
+          class="flex-grow-1"
+          @keyup.enter="handleSearch(1)"
+        />
 
-      <!-- 搜索结果列表 -->
-      <div v-if="searching" class="py-10 text-center">
-        <v-progress-circular indeterminate color="primary" size="42" />
-        <div class="text-body-2 text-medium-emphasis mt-3">正在聚合检索各网盘搜索源...</div>
+        <v-btn-toggle
+          v-model="searchForm.media_type"
+          mandatory
+          color="primary"
+          variant="outlined"
+          density="compact"
+          rounded="lg"
+          class="flex-shrink-0"
+        >
+          <v-btn value="" size="small">全部</v-btn>
+          <v-btn value="movie" size="small">电影</v-btn>
+          <v-btn value="tv" size="small">剧集</v-btn>
+        </v-btn-toggle>
+
+        <v-btn
+          color="primary"
+          variant="flat"
+          size="default"
+          prepend-icon="mdi-magnify"
+          class="px-5 flex-shrink-0"
+          :loading="searching"
+          @click="handleSearch(1)"
+        >
+          搜索
+        </v-btn>
       </div>
 
-      <v-card
-        v-else-if="!hasSearched"
-        variant="outlined"
-        rounded="lg"
-        class="pa-8 text-center"
-      >
-        <v-avatar color="primary" variant="tonal" size="56" class="mb-3">
-          <v-icon icon="mdi-cloud-search-outline" size="30" />
-        </v-avatar>
-        <div class="text-subtitle-1 font-weight-bold mb-1">跨源网盘资源聚合搜索</div>
-        <div class="text-body-2 text-medium-emphasis mx-auto" style="max-width: 520px;">
-          输入片名或关键词即可同时检索 PanSou 与 Telegram 公开频道，支持提取码自动解析、分享目录预览与一键转存到指定网盘账号。
+      <!-- 一行紧凑过滤条：来源、网盘类型、排序 -->
+      <div class="ph-compact-filters d-flex flex-wrap align-center justify-space-between ga-3 mt-3 pt-3">
+        <div class="d-flex flex-wrap align-center ga-3">
+          <!-- 来源 -->
+          <div class="d-flex align-center ga-1">
+            <span class="text-caption text-medium-emphasis mr-1">来源</span>
+            <button
+              v-for="src in sourceOptions"
+              :key="src.id"
+              type="button"
+              class="ph-chip"
+              :class="{ 'ph-chip--active': searchForm.sources.includes(src.id) }"
+              @click="toggleSource(src.id)"
+            >
+              {{ src.label || src.id }}
+            </button>
+          </div>
+
+          <!-- 网盘类型 -->
+          <div class="d-flex align-center ga-1">
+            <span class="text-caption text-medium-emphasis mr-1">网盘</span>
+            <v-select
+              v-model="searchForm.cloud_types"
+              :items="cloudTypeOptions"
+              item-title="label"
+              item-value="value"
+              multiple
+              density="compact"
+              variant="outlined"
+              hide-details
+              placeholder="全部网盘"
+              style="min-width: 150px; max-width: 240px;"
+            >
+              <template #selection="{ item, index }">
+                <span v-if="index === 0" class="text-caption">{{ item.title }}</span>
+                <span v-if="index === 1" class="text-caption text-medium-emphasis ml-1">
+                  +{{ searchForm.cloud_types.length - 1 }}
+                </span>
+              </template>
+            </v-select>
+          </div>
         </div>
-      </v-card>
 
-      <v-card
-        v-else-if="!searchResults.length"
-        variant="outlined"
-        rounded="lg"
-        class="pa-8 text-center"
-      >
-        <v-icon icon="mdi-file-search-outline" size="44" color="medium-emphasis" class="mb-2" />
-        <div class="text-subtitle-1 font-weight-bold">未找到匹配资源</div>
-        <div class="text-caption text-medium-emphasis mt-1">
-          请尝试简化关键词、放宽网盘类型筛选，或勾选「跳过缓存」重新检索。
-        </div>
-      </v-card>
+        <div class="d-flex flex-wrap align-center ga-3">
+          <!-- 排序 -->
+          <div class="d-flex align-center ga-1">
+            <span class="text-caption text-medium-emphasis mr-1">排序</span>
+            <button
+              v-for="opt in sortOptions"
+              :key="opt.value"
+              type="button"
+              class="ph-chip"
+              :class="{ 'ph-chip--active': resultSort === opt.value }"
+              @click="resultSort = opt.value"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
 
-      <div v-else>
-        <v-row dense>
-          <v-col
-            v-for="item in searchResults"
-            :key="item.id || item.share_url || item.url"
-            cols="12"
-            md="6"
-          >
-            <v-card variant="outlined" rounded="lg" class="h-100 d-flex flex-column">
-              <v-card-text class="pa-3 flex-grow-1">
-                <!-- 头部徽章 -->
-                <div class="d-flex flex-wrap align-center justify-space-between ga-1 mb-2">
-                  <div class="d-flex flex-wrap align-center ga-1">
-                    <v-chip size="x-small" color="primary" variant="tonal">
-                      {{ item.source_label || item.source || "未知源" }}
-                    </v-chip>
-                    <v-chip size="x-small" color="info" variant="flat">
-                      {{ cloudTypeLabel(item.cloud_type || item.resource_type) }}
-                    </v-chip>
-                    <v-chip
-                      v-if="item.channel_name || item.channel"
-                      size="x-small"
-                      variant="outlined"
-                    >
-                      {{ item.channel_name || item.channel }}
-                    </v-chip>
-                  </div>
-                  <span v-if="item.published_at" class="text-caption text-medium-emphasis">
-                    {{ formatDateText(item.published_at) }}
-                  </span>
-                </div>
-
-                <!-- 标题 -->
-                <div class="text-subtitle-2 font-weight-bold mb-2 result-title">
-                  {{ item.title || "未命名资源" }}
-                </div>
-
-                <!-- 解析标签与元信息 -->
-                <div class="d-flex flex-wrap align-center ga-1 mb-2">
-                  <v-chip
-                    v-if="item.size_text || item.size_bytes"
-                    size="x-small"
-                    color="secondary"
-                    variant="tonal"
-                    prepend-icon="mdi-harddisk"
-                  >
-                    {{ item.size_text || formatBytes(item.size_bytes) }}
-                  </v-chip>
-                  <v-chip v-if="item.year" size="x-small" variant="tonal">
-                    {{ item.year }}
-                  </v-chip>
-                  <v-chip v-if="item.season" size="x-small" variant="tonal">
-                    S{{ String(item.season).padStart(2, "0") }}
-                  </v-chip>
-                  <v-chip
-                    v-for="tag in (item.tags || []).slice(0, 6)"
-                    :key="tag"
-                    size="x-small"
-                    color="teal"
-                    variant="tonal"
-                  >
-                    {{ tag }}
-                  </v-chip>
-                </div>
-
-                <!-- 链接与提取码 -->
-                <div class="d-flex flex-wrap align-center ga-2 text-caption text-medium-emphasis">
-                  <span class="text-truncate" style="max-width: 260px;">
-                    {{ item.share_url || item.url }}
-                  </span>
-                  <v-chip
-                    v-if="item.password"
-                    size="x-small"
-                    color="amber-darken-2"
-                    variant="tonal"
-                    append-icon="mdi-content-copy"
-                    class="cursor-pointer"
-                    @click="copyText(item.password, '提取码')"
-                  >
-                    提取码: {{ item.password }}
-                  </v-chip>
-                </div>
-              </v-card-text>
-
-              <v-divider />
-
-              <v-card-actions class="px-3 py-2 flex-wrap ga-1">
-                <v-btn
-                  size="x-small"
-                  variant="text"
-                  prepend-icon="mdi-content-copy"
-                  @click="copyText(item.share_url || item.url, '分享链接')"
-                >
-                  复制链接
-                </v-btn>
-                <v-btn
-                  size="x-small"
-                  variant="tonal"
-                  color="info"
-                  prepend-icon="mdi-file-eye-outline"
-                  @click="openPreviewDialog(item)"
-                >
-                  文件预览
-                </v-btn>
-                <v-spacer />
-                <v-btn
-                  size="x-small"
-                  variant="flat"
-                  color="primary"
-                  prepend-icon="mdi-cloud-download-outline"
-                  @click="openTransferDialog(item)"
-                >
-                  一键转存
-                </v-btn>
-              </v-card-actions>
-            </v-card>
-          </v-col>
-        </v-row>
-
-        <!-- 分页 -->
-        <div v-if="searchTotalPages > 1" class="d-flex justify-center mt-4">
-          <v-pagination
-            v-model="searchPage"
-            :length="searchTotalPages"
-            :total-visible="7"
-            density="comfortable"
-            @update:model-value="handleSearch"
+          <v-switch
+            v-model="searchForm.refresh"
+            label="实时刷新"
+            color="primary"
+            density="compact"
+            hide-details
           />
         </div>
       </div>
+
+      <!-- 仅在存在源错误时显示告警 -->
+      <v-alert
+        v-if="hasSearched && searchMeta.errors?.length"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="mt-3 text-caption"
+      >
+        <div v-for="(errItem, idx) in searchMeta.errors" :key="idx">
+          <strong>{{ errItem.source || "搜索源" }}：</strong>
+          {{ errItem.message || errItem.error || String(errItem) }}
+        </div>
+      </v-alert>
     </div>
 
-    <!-- ==================== 子视图 2：转存历史 ==================== -->
-    <div v-else>
-      <v-card variant="outlined" rounded="lg" class="mb-4">
-        <v-card-text class="pa-3">
+    <!-- 搜索中 -->
+    <div v-if="searching" class="py-12 text-center">
+      <v-progress-circular indeterminate color="primary" size="40" />
+      <div class="text-body-2 text-medium-emphasis mt-3">正在聚合检索网盘资源...</div>
+    </div>
+
+    <!-- 初始引导态（克制简洁） -->
+    <div v-else-if="!hasSearched" class="ph-card pa-10 text-center">
+      <v-avatar color="primary" variant="tonal" size="52" class="mb-3">
+        <v-icon icon="mdi-cloud-search-outline" size="26" />
+      </v-avatar>
+      <div class="text-subtitle-1 font-weight-bold mb-1">搜索 PanSou 与 Telegram 网盘资源</div>
+      <div class="text-caption text-medium-emphasis">
+        输入片名即可检索、预览分享目录并一键转存到 115 网盘
+      </div>
+    </div>
+
+    <!-- 空结果 -->
+    <div v-else-if="!sortedResults.length" class="ph-card pa-10 text-center">
+      <v-icon icon="mdi-file-search-outline" size="42" color="medium-emphasis" class="mb-2" />
+      <div class="text-subtitle-1 font-weight-bold">未找到匹配资源</div>
+      <div class="text-caption text-medium-emphasis mt-1">
+        请尝试精简片名、放宽网盘筛选或开启「实时刷新」重新检索。
+      </div>
+    </div>
+
+    <!-- 卡片化结果列表 -->
+    <template v-else>
+      <div class="d-flex flex-column ga-2">
+        <div
+          v-for="item in sortedResults"
+          :key="item.id || item.share_url || item.url"
+          class="ph-card pa-3 d-flex flex-column flex-md-row align-md-center justify-space-between ga-3"
+        >
+          <div class="ph-min-w-0 flex-grow-1">
+            <!-- 标题 -->
+            <div class="text-subtitle-2 font-weight-bold ph-result-title mb-1">
+              {{ item.title || "未命名资源" }}
+            </div>
+
+            <!-- 关键元信息标签 -->
+            <div class="d-flex flex-wrap align-center ga-1 mb-1">
+              <v-chip size="x-small" color="info" variant="flat">
+                {{ cloudTypeLabel(item.cloud_type || item.resource_type) }}
+              </v-chip>
+              <v-chip size="x-small" color="primary" variant="tonal">
+                {{ item.source_label || item.source || "网盘源" }}
+              </v-chip>
+              <v-chip
+                v-if="item.size_text || item.size_bytes"
+                size="x-small"
+                color="secondary"
+                variant="tonal"
+              >
+                {{ item.size_text || formatBytes(item.size_bytes) }}
+              </v-chip>
+              <v-chip
+                v-for="tag in (item.tags || []).slice(0, 5)"
+                :key="tag"
+                size="x-small"
+                color="teal"
+                variant="tonal"
+              >
+                {{ tag }}
+              </v-chip>
+              <v-chip
+                v-if="item.password"
+                size="x-small"
+                color="amber-darken-2"
+                variant="tonal"
+                append-icon="mdi-content-copy"
+                class="cursor-pointer"
+                @click="copyText(item.password, '提取码')"
+              >
+                提取码: {{ item.password }}
+              </v-chip>
+              <span v-if="item.published_at" class="text-caption text-medium-emphasis ml-1">
+                {{ formatDateText(item.published_at) }}
+              </span>
+            </div>
+          </div>
+
+          <!-- 右侧操作区 -->
+          <div class="d-flex align-center ga-2 flex-shrink-0">
+            <v-btn
+              size="small"
+              icon="mdi-content-copy"
+              variant="text"
+              title="复制分享链接"
+              @click="copyText(item.share_url || item.url, '分享链接')"
+            />
+            <v-btn
+              size="small"
+              variant="outlined"
+              prepend-icon="mdi-file-eye-outline"
+              @click="openPreviewDialog(item)"
+            >
+              预览
+            </v-btn>
+            <v-btn
+              size="small"
+              variant="flat"
+              color="primary"
+              prepend-icon="mdi-cloud-download-outline"
+              @click="openTransferDialog(item)"
+            >
+              一键转存
+            </v-btn>
+          </div>
+        </div>
+      </div>
+
+      <!-- 分页 -->
+      <div v-if="searchTotalPages > 1" class="d-flex justify-center mt-5">
+        <v-pagination
+          v-model="searchPage"
+          :length="searchTotalPages"
+          :total-visible="7"
+          density="comfortable"
+          @update:model-value="handleSearch"
+        />
+      </div>
+    </template>
+
+    <!-- ==================== 弹窗：转存历史 ==================== -->
+    <v-dialog v-model="historyDialogOpen" max-width="860" scrollable>
+      <v-card rounded="lg">
+        <v-card-title class="d-flex align-center justify-space-between px-4 py-3">
+          <div class="d-flex align-center ga-2">
+            <v-icon icon="mdi-history" color="primary" size="20" />
+            <span class="text-subtitle-1 font-weight-bold">转存历史</span>
+            <v-chip v-if="historyTotal > 0" size="x-small" color="primary" variant="tonal">
+              {{ historyTotal }}
+            </v-chip>
+          </div>
+          <div class="d-flex align-center ga-1">
+            <v-btn
+              size="small"
+              icon="mdi-refresh"
+              variant="text"
+              :loading="historyLoading"
+              @click="fetchHistory(historyPage)"
+            />
+            <v-btn
+              size="small"
+              icon="mdi-close"
+              variant="text"
+              @click="historyDialogOpen = false"
+            />
+          </div>
+        </v-card-title>
+        <v-divider />
+
+        <div class="px-4 py-3">
           <v-row dense align="center">
-            <v-col cols="12" sm="5">
+            <v-col cols="12" sm="6">
               <v-text-field
                 v-model="historyFilters.keyword"
-                label="检索标题 / 路径 / 分享码"
+                placeholder="检索标题 / 路径 / 分享码"
                 prepend-inner-icon="mdi-magnify"
                 density="compact"
                 variant="outlined"
@@ -439,7 +336,7 @@
               <v-select
                 v-model="historyFilters.status"
                 :items="historyStatusOptions"
-                label="转存状态"
+                placeholder="全部状态"
                 density="compact"
                 variant="outlined"
                 clearable
@@ -447,12 +344,11 @@
                 @update:model-value="fetchHistory(1)"
               />
             </v-col>
-            <v-col cols="4" sm="3">
+            <v-col cols="4" sm="2">
               <v-btn
                 color="primary"
                 variant="tonal"
                 block
-                prepend-icon="mdi-magnify"
                 :loading="historyLoading"
                 @click="fetchHistory(1)"
               >
@@ -460,93 +356,91 @@
               </v-btn>
             </v-col>
           </v-row>
-        </v-card-text>
-      </v-card>
-
-      <v-card variant="outlined" rounded="lg">
-        <v-progress-linear v-if="historyLoading" indeterminate color="primary" />
-        <div v-if="!historyItems.length && !historyLoading" class="pa-8 text-center">
-          <v-icon icon="mdi-history" size="42" color="medium-emphasis" class="mb-2" />
-          <div class="text-subtitle-2 font-weight-bold">暂无转存记录</div>
-          <div class="text-caption text-medium-emphasis mt-1">
-            在资源搜索中执行一键转存或通过订阅自动转存后，记录将显示在此处。
-          </div>
         </div>
 
-        <v-list v-else lines="three" class="py-0">
-          <template v-for="(rec, idx) in historyItems" :key="rec.id">
-            <v-list-item class="py-3">
-              <template #prepend>
-                <v-avatar :color="transferStatusColor(rec.status)" variant="tonal" size="38">
-                  <v-icon :icon="transferStatusIcon(rec.status)" size="20" />
-                </v-avatar>
-              </template>
+        <v-divider />
 
-              <v-list-item-title class="text-subtitle-2 font-weight-bold d-flex flex-wrap align-center ga-2">
-                <span>{{ rec.title || rec.share_code || "未命名转存" }}</span>
-                <v-chip size="x-small" :color="transferStatusColor(rec.status)" variant="tonal">
-                  {{ transferStatusLabel(rec.status, rec.duplicate) }}
-                </v-chip>
-                <v-chip size="x-small" variant="outlined">
-                  {{ cloudTypeLabel(rec.resource_type || rec.provider) }}
-                </v-chip>
-                <v-chip v-if="rec.source" size="x-small" variant="tonal" color="secondary">
-                  {{ rec.source === "manual" ? "手动转存" : rec.source }}
-                </v-chip>
-              </v-list-item-title>
+        <v-card-text class="pa-0" style="min-height: 280px; max-height: 60vh;">
+          <v-progress-linear v-if="historyLoading" indeterminate color="primary" />
+          <div v-if="!historyItems.length && !historyLoading" class="pa-10 text-center">
+            <v-icon icon="mdi-history" size="40" color="medium-emphasis" class="mb-2" />
+            <div class="text-subtitle-2 font-weight-bold">暂无转存记录</div>
+          </div>
 
-              <v-list-item-subtitle class="mt-1">
-                <div class="d-flex flex-wrap ga-3 text-caption">
-                  <span>目标路径：<strong>{{ rec.target_path || "/" }}</strong></span>
-                  <span v-if="rec.file_count">文件数：{{ rec.file_count }}</span>
-                  <span v-if="rec.total_size">总大小：{{ formatBytes(rec.total_size) }}</span>
-                  <span>时间：{{ formatTimestamp(rec.created_at) }}</span>
-                </div>
-                <div v-if="rec.error_message" class="text-caption text-error mt-1">
-                  错误：{{ rec.error_message }}
-                </div>
-              </v-list-item-subtitle>
+          <v-list v-else lines="two" class="py-0">
+            <template v-for="(rec, idx) in historyItems" :key="rec.id">
+              <v-list-item class="py-2 px-4">
+                <template #prepend>
+                  <v-avatar :color="transferStatusColor(rec.status)" variant="tonal" size="34">
+                    <v-icon :icon="transferStatusIcon(rec.status)" size="18" />
+                  </v-avatar>
+                </template>
 
-              <template #append>
-                <div class="d-flex align-center ga-1">
-                  <v-btn
-                    v-if="rec.status === 'failed'"
-                    size="x-small"
-                    variant="tonal"
-                    color="warning"
-                    prepend-icon="mdi-replay"
-                    :loading="retryingId === rec.id"
-                    @click="handleRetryTransfer(rec)"
-                  >
-                    重试
-                  </v-btn>
-                  <v-btn
-                    size="x-small"
-                    icon="mdi-delete-outline"
-                    variant="text"
-                    color="error"
-                    title="删除记录"
-                    :loading="deletingHistoryId === rec.id"
-                    @click="handleDeleteHistory(rec)"
-                  />
-                </div>
-              </template>
-            </v-list-item>
-            <v-divider v-if="idx < historyItems.length - 1" />
-          </template>
-        </v-list>
+                <v-list-item-title class="text-body-2 font-weight-bold d-flex flex-wrap align-center ga-2">
+                  <span>{{ rec.title || rec.share_code || "未命名转存" }}</span>
+                  <v-chip size="x-small" :color="transferStatusColor(rec.status)" variant="tonal">
+                    {{ transferStatusLabel(rec.status, rec.duplicate) }}
+                  </v-chip>
+                  <v-chip size="x-small" variant="outlined">
+                    {{ cloudTypeLabel(rec.resource_type || rec.provider) }}
+                  </v-chip>
+                </v-list-item-title>
 
-        <div v-if="historyTotalPages > 1" class="d-flex justify-center py-3">
+                <v-list-item-subtitle class="mt-1 text-caption">
+                  <span>目录：{{ rec.target_path || "/" }}</span>
+                  <span v-if="rec.file_count" class="ml-3">{{ rec.file_count }} 项</span>
+                  <span v-if="rec.total_size" class="ml-3">{{ formatBytes(rec.total_size) }}</span>
+                  <span class="ml-3">{{ formatTimestamp(rec.created_at) }}</span>
+                  <div v-if="rec.error_message" class="text-error mt-1">
+                    {{ rec.error_message }}
+                  </div>
+                </v-list-item-subtitle>
+
+                <template #append>
+                  <div class="d-flex align-center ga-1">
+                    <v-btn
+                      v-if="rec.status === 'failed'"
+                      size="x-small"
+                      variant="tonal"
+                      color="warning"
+                      prepend-icon="mdi-replay"
+                      :loading="retryingId === rec.id"
+                      @click="handleRetryTransfer(rec)"
+                    >
+                      重试
+                    </v-btn>
+                    <v-btn
+                      size="x-small"
+                      icon="mdi-delete-outline"
+                      variant="text"
+                      color="error"
+                      title="删除记录"
+                      :loading="deletingHistoryId === rec.id"
+                      @click="handleDeleteHistory(rec)"
+                    />
+                  </div>
+                </template>
+              </v-list-item>
+              <v-divider v-if="idx < historyItems.length - 1" />
+            </template>
+          </v-list>
+        </v-card-text>
+
+        <v-divider />
+        <v-card-actions class="px-4 py-2">
           <v-pagination
+            v-if="historyTotalPages > 1"
             v-model="historyPage"
             :length="historyTotalPages"
-            :total-visible="7"
+            :total-visible="5"
             density="compact"
             @update:model-value="fetchHistory"
           />
-        </div>
+          <v-spacer />
+          <v-btn variant="text" size="small" @click="historyDialogOpen = false">关闭</v-btn>
+        </v-card-actions>
       </v-card>
-    </div>
+    </v-dialog>
 
     <!-- ==================== 弹窗：分享文件预览 ==================== -->
     <v-dialog v-model="previewDialog.open" max-width="640">
@@ -620,10 +514,10 @@
     </v-dialog>
 
     <!-- ==================== 弹窗：一键转存 ==================== -->
-    <v-dialog v-model="transferDialog.open" max-width="560">
+    <v-dialog v-model="transferDialog.open" max-width="540">
       <v-card rounded="lg">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center ga-2">
-          <v-icon icon="mdi-cloud-download-outline" color="primary" />
+          <v-icon icon="mdi-cloud-download-outline" color="primary" size="20" />
           <span>一键转存到网盘</span>
         </v-card-title>
         <v-divider />
@@ -673,7 +567,7 @@
                 v-model="transferDialog.form.account_id"
                 :items="transferAccountItems"
                 label="目标网盘账号"
-                placeholder="留空使用默认账号"
+                placeholder="默认账号"
                 density="compact"
                 variant="outlined"
                 clearable
@@ -684,7 +578,7 @@
               <v-select
                 v-model="transferDialog.form.media_type"
                 :items="transferMediaTypeOptions"
-                label="媒体类型（联动默认目录）"
+                label="媒体类型"
                 density="compact"
                 variant="outlined"
                 hide-details="auto"
@@ -717,7 +611,7 @@
             <v-col cols="12" sm="6" class="d-flex align-center">
               <v-switch
                 v-model="transferDialog.form.create_subdir"
-                label="按片名创建子目录"
+                label="按片名建子目录"
                 color="primary"
                 density="compact"
                 hide-details
@@ -727,7 +621,7 @@
             <v-col v-if="transferDialog.form.create_subdir" cols="12">
               <v-text-field
                 v-model="transferDialog.form.subdir_name"
-                label="子目录名称（留空默认使用资源标题）"
+                label="子目录名称（留空使用资源标题）"
                 density="compact"
                 variant="outlined"
                 hide-details="auto"
@@ -761,7 +655,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { createPanHubClient, extractErrorMessage } from "../../api/http.js";
 import {
   CLOUD_TYPE_OPTIONS,
@@ -774,32 +668,30 @@ import { useSnackbar } from "../../composables/useSnackbar.js";
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
   pluginId: { type: String, default: "PanHub" },
-  initialSubTab: { type: String, default: "search" },
 });
 
 const { snackbar, success, info, warning, error: showError } = useSnackbar();
 
-const subTab = ref(props.initialSubTab === "history" ? "history" : "search");
-const showAdvancedFilter = ref(false);
 const searching = ref(false);
 const clearingCache = ref(false);
 const hasSearched = ref(false);
 const searchPage = ref(1);
 const searchPageSize = 20;
+const resultSort = ref("default");
+
+const sortOptions = [
+  { value: "default", label: "综合" },
+  { value: "size", label: "体积" },
+  { value: "latest", label: "最新" },
+];
 
 const sourceOptions = ref([
   { id: "pansou", label: "PanSou", enabled: true, configured: true },
-  { id: "tg_channel", label: "Telegram 频道", enabled: true, configured: true },
+  { id: "tg_channel", label: "Telegram", enabled: true, configured: true },
 ]);
 const cloudTypeOptions = ref(
   CLOUD_TYPE_OPTIONS.map((c) => ({ value: c.value, label: c.title })),
 );
-
-const searchMediaTypeOptions = [
-  { title: "全部类型", value: "" },
-  { title: "电影", value: "movie" },
-  { title: "剧集", value: "tv" },
-];
 
 const transferMediaTypeOptions = [
   { title: "默认目录", value: "" },
@@ -819,8 +711,6 @@ const searchForm = reactive({
   sources: ["pansou", "tg_channel"],
   cloud_types: ["115"],
   media_type: "",
-  year: null,
-  season: null,
   refresh: false,
 });
 
@@ -830,7 +720,6 @@ const searchMeta = reactive({
   took_ms: 0,
   cached: false,
   errors: [],
-  source_stats: [],
 });
 
 const transferOptions = reactive({
@@ -841,6 +730,7 @@ const transferOptions = reactive({
   tv_target_path: "",
 });
 
+const historyDialogOpen = ref(false);
 const historyLoading = ref(false);
 const historyItems = ref([]);
 const historyTotal = ref(0);
@@ -883,6 +773,20 @@ const transferDialog = reactive({
   },
 });
 
+const sortedResults = computed(() => {
+  const list = [...searchResults.value];
+  if (resultSort.value === "size") {
+    list.sort((a, b) => (Number(b.size_bytes) || 0) - (Number(a.size_bytes) || 0));
+  } else if (resultSort.value === "latest") {
+    list.sort((a, b) => {
+      const ta = a.published_at ? new Date(a.published_at).getTime() || Number(a.published_at) || 0 : 0;
+      const tb = b.published_at ? new Date(b.published_at).getTime() || Number(b.published_at) || 0 : 0;
+      return tb - ta;
+    });
+  }
+  return list;
+});
+
 const searchTotalPages = computed(() =>
   Math.max(1, Math.ceil((searchMeta.total || 0) / searchPageSize)),
 );
@@ -896,19 +800,6 @@ const transferAccountItems = computed(() =>
     value: acc.id,
   })),
 );
-
-const sourceDiagnostics = computed(() => {
-  if (Array.isArray(searchMeta.source_stats) && searchMeta.source_stats.length) {
-    return searchMeta.source_stats;
-  }
-  if (searchMeta.source_stats && typeof searchMeta.source_stats === "object") {
-    return Object.entries(searchMeta.source_stats).map(([source, val]) => ({
-      source,
-      ...(typeof val === "object" ? val : {}),
-    }));
-  }
-  return [];
-});
 
 function getClient() {
   return createPanHubClient(props.api, props.pluginId);
@@ -1033,8 +924,6 @@ async function handleSearch(page = 1) {
       page_size: searchPageSize,
     };
     if (searchForm.media_type) payload.media_type = searchForm.media_type;
-    if (searchForm.year) payload.year = Number(searchForm.year);
-    if (searchForm.season) payload.season = Number(searchForm.season);
 
     const data = await getClient().post("search/query", payload);
     searchResults.value = Array.isArray(data.items) ? data.items : [];
@@ -1042,7 +931,6 @@ async function handleSearch(page = 1) {
     searchMeta.took_ms = data.took_ms ?? 0;
     searchMeta.cached = Boolean(data.cached);
     searchMeta.errors = Array.isArray(data.errors) ? data.errors : [];
-    searchMeta.source_stats = data.source_stats || data.diagnostics || [];
   } catch (err) {
     searchResults.value = [];
     searchMeta.total = 0;
@@ -1056,7 +944,7 @@ async function handleClearCache() {
   clearingCache.value = true;
   try {
     await getClient().post("search/cache/clear", {});
-    success("搜索结果缓存已清空");
+    success("搜索缓存已清空");
   } catch (err) {
     showError(extractErrorMessage(err, "清空缓存失败"));
   } finally {
@@ -1095,7 +983,10 @@ function resolveDefaultPathByMediaType(mediaType) {
 }
 
 function openTransferDialog(item) {
-  const mType = item.media_type === "movie" || item.media_type === "tv" ? item.media_type : "";
+  const mType =
+    item.media_type === "movie" || item.media_type === "tv"
+      ? item.media_type
+      : searchForm.media_type || "";
   transferDialog.result = null;
   transferDialog.form = {
     url: item.share_url || item.url || "",
@@ -1173,6 +1064,11 @@ async function submitTransfer() {
   }
 }
 
+function openHistoryDialog() {
+  historyDialogOpen.value = true;
+  fetchHistory(1);
+}
+
 async function fetchHistory(page = historyPage.value) {
   historyPage.value = typeof page === "number" ? page : 1;
   historyLoading.value = true;
@@ -1219,21 +1115,6 @@ async function handleDeleteHistory(rec) {
   }
 }
 
-watch(
-  () => props.initialSubTab,
-  (val) => {
-    if (val === "search" || val === "history") {
-      subTab.value = val;
-    }
-  },
-);
-
-watch(subTab, (val) => {
-  if (val === "history") {
-    fetchHistory(1);
-  }
-});
-
 onMounted(() => {
   loadOptions();
   fetchHistory(1);
@@ -1241,10 +1122,15 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.result-title {
+.ph-compact-filters {
+  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
+.ph-result-title {
   line-height: 1.4;
   word-break: break-word;
 }
+
 .cursor-pointer {
   cursor: pointer;
 }

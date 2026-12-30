@@ -12,16 +12,36 @@ export function buildPluginPath(path = "", pluginId = "PanHub") {
 }
 
 /**
- * 构造 MoviePilot 宿主同源图片代理 URL（避免豆瓣/TMDB 防盗链或跨域问题）
+ * 构造 PanHub 专用海报代理 URL（确保豆瓣/TMDB 海报稳定加载且防盗链不裂图）
+ * 支持直接传入后端返回项或原始 URL；若后端已返回 poster_proxy_url 则优先使用。
  */
-export function proxyImageUrl(url) {
-  const raw = String(url || "").trim();
+export function buildPosterProxyUrl(rawUrl, pluginId = "PanHub") {
+  if (rawUrl && typeof rawUrl === "object") {
+    const proxy = String(rawUrl.poster_proxy_url || "").trim();
+    if (proxy) return proxy;
+    return buildPosterProxyUrl(rawUrl.poster_url || rawUrl.poster || "", pluginId);
+  }
+  const raw = String(rawUrl || "").trim();
   if (!raw) return "";
-  if (raw.startsWith("/api/v1/system/img/")) return raw;
+  if (
+    raw.startsWith("/api/v1/plugin/") ||
+    raw.startsWith("/api/v1/system/img/") ||
+    raw.startsWith("data:")
+  ) {
+    return raw;
+  }
   if (/^https?:\/\//i.test(raw)) {
-    return `/api/v1/system/img/false?imgurl=${encodeURIComponent(raw)}`;
+    const id = pluginId || "PanHub";
+    return `/api/v1/plugin/${id}/poster-proxy?url=${encodeURIComponent(raw)}`;
   }
   return raw;
+}
+
+/**
+ * 构造 MoviePilot 宿主同源图片代理 URL（保留旧方法兼容既有页面）
+ */
+export function proxyImageUrl(url, pluginId = "PanHub") {
+  return buildPosterProxyUrl(url, pluginId);
 }
 
 /**
@@ -76,7 +96,7 @@ export function createPanHubClient(api, pluginId = "PanHub") {
     }
   };
 
-  return {
+  const client = {
     async get(path, params) {
       ensureApi();
       const url = buildPluginPath(path, pluginId);
@@ -104,5 +124,49 @@ export function createPanHubClient(api, pluginId = "PanHub") {
       }
       throw new Error("宿主 API 不支持 DELETE 方法");
     },
+
+    /**
+     * 获取影视榜单发现筛选元数据
+     */
+    async getDiscoverMeta() {
+      return client.get("discover/meta");
+    },
+
+    /**
+     * 实时多维筛选查询豆瓣 / TMDB 影视榜单
+     */
+    async queryDiscover(params = {}) {
+      return client.get("discover", params);
+    },
+
+    /**
+     * 生成 115 扫码登录二维码
+     * @param {{ account_id?: string, name?: string, client_type?: string }} payload
+     */
+    async generateP115Qr(payload = {}) {
+      const body = {
+        account_id: payload.account_id || "",
+        name: payload.name || "115网盘",
+        client_type: payload.client_type || "alipaymini",
+      };
+      return client.post("auth/p115/qrcode", body);
+    },
   };
+
+  return client;
+}
+
+/**
+ * 独立导出的便捷 API 包装函数
+ */
+export function getDiscoverMeta(api, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).getDiscoverMeta();
+}
+
+export function queryDiscover(api, params = {}, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).queryDiscover(params);
+}
+
+export function generateP115Qr(api, payload = {}, pluginId = "PanHub") {
+  return createPanHubClient(api, pluginId).generateP115Qr(payload);
 }

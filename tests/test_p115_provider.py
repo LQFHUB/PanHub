@@ -334,7 +334,7 @@ def test_cookie_parse_validate_mask_and_credential():
 # ---------------------------------------------------------------------------
 def test_qr_login_local_state_machine_and_terminal_states():
     now = [1000.0]
-    manager = P115QRLoginManager(clock=lambda: now[0], ttl_seconds=30)
+    manager = P115QRLoginManager(offline=True, clock=lambda: now[0], ttl_seconds=30)
     session = manager.generate_qr(account_id="acc1")
     assert session.status == "pending"
     assert session.qr_content

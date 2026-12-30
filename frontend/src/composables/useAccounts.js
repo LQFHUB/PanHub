@@ -21,14 +21,21 @@ export function useAccounts(getApi) {
     }
   }
 
-  async function importCookie(accountId, { cookie, user_agent = "", validate = true }) {
+  async function importCookie(accountId, { cookie, user_agent = "", validate = true, name, provider } = {}) {
     busyAccountId.value = accountId;
     try {
-      return await client().post(`accounts/${encodeURIComponent(accountId)}/cookie`, {
+      const payload = {
         cookie,
         user_agent,
         validate,
-      });
+      };
+      if (name !== undefined && name !== null && String(name).trim()) {
+        payload.name = String(name).trim();
+      }
+      if (provider !== undefined && provider !== null && String(provider).trim()) {
+        payload.provider = String(provider).trim();
+      }
+      return await client().post(`accounts/${encodeURIComponent(accountId)}/cookie`, payload);
     } finally {
       busyAccountId.value = "";
     }

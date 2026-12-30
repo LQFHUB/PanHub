@@ -4,6 +4,20 @@ export const PROVIDER_OPTIONS = [
   { title: "115 网盘", value: "p115", icon: "mdi-cloud-outline" },
 ];
 
+export const P115_CLIENT_TYPE_OPTIONS = [
+  { title: "支付宝小程序（推荐，不互踢）", value: "alipaymini" },
+  { title: "微信小程序（不互踢）", value: "wechatmini" },
+  { title: "115 安卓端", value: "115android" },
+  { title: "115 iOS 端", value: "115ios" },
+  { title: "115 iPad 端", value: "115ipad" },
+  { title: "网页端", value: "web" },
+  { title: "TV 端", value: "tv" },
+  { title: "Windows 客户端", value: "os_windows" },
+  { title: "macOS 客户端", value: "os_mac" },
+  { title: "Linux 客户端", value: "os_linux" },
+  { title: "鸿蒙端", value: "harmony" },
+];
+
 export const MEDIA_TYPE_OPTIONS = [
   { title: "混合（电影/剧集）", value: "mixed" },
   { title: "电影", value: "movie" },

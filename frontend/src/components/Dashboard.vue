@@ -1,7 +1,7 @@
 <template>
   <div class="panhub-dashboard">
-    <v-card :flat="cardFlat" :loading="loading" class="h-100 d-flex flex-column">
-      <v-card-item class="pb-2">
+    <v-card :flat="cardFlat" :loading="loading" rounded="lg" class="h-100 d-flex flex-column ph-card">
+      <v-card-item class="py-3 px-4">
         <template #prepend>
           <v-avatar color="primary" variant="tonal" size="34">
             <v-icon icon="mdi-hub-outline" size="19" />
@@ -24,7 +24,7 @@
         </template>
       </v-card-item>
 
-      <v-card-text class="flex-grow-1 pt-1 pb-2">
+      <v-card-text class="flex-grow-1 pt-0 pb-3 px-4">
         <div v-if="loading && !loaded" class="d-flex justify-center align-center py-6">
           <v-progress-circular indeterminate color="primary" size="26" />
         </div>
@@ -40,31 +40,48 @@
         </v-alert>
 
         <template v-else>
-          <div class="metric-grid mb-3">
-            <div class="metric-box rounded border pa-2">
-              <div class="text-caption text-medium-emphasis">在线账号</div>
-              <div class="text-h6 font-weight-bold text-primary">{{ onlineAccounts }}</div>
+          <div class="ph-dash-grid mb-3">
+            <div class="ph-dash-cell">
+              <div class="text-caption text-medium-emphasis">网盘账号</div>
+              <div class="text-h6 font-weight-bold text-primary">
+                {{ onlineAccounts }}<span class="text-caption text-medium-emphasis">/{{ totalAccounts }}</span>
+              </div>
             </div>
-            <div class="metric-box rounded border pa-2">
-              <div class="text-caption text-medium-emphasis">STRM 总数</div>
+            <div class="ph-dash-cell">
+              <div class="text-caption text-medium-emphasis">STRM 资产</div>
               <div class="text-h6 font-weight-bold text-success">{{ strmTotal }}</div>
             </div>
-            <div class="metric-box rounded border pa-2">
-              <div class="text-caption text-medium-emphasis">异常资产</div>
-              <div
-                class="text-h6 font-weight-bold"
-                :class="missingTotal > 0 ? 'text-warning' : 'text-medium-emphasis'"
-              >
-                {{ missingTotal }}
+            <div class="ph-dash-cell">
+              <div class="text-caption text-medium-emphasis">追更 / 榜单</div>
+              <div class="text-h6 font-weight-bold text-info">{{ totalSubs }}</div>
+            </div>
+            <div class="ph-dash-cell">
+              <div class="text-caption text-medium-emphasis">302 网关</div>
+              <div class="d-flex align-center ga-1 mt-1">
+                <v-chip
+                  size="x-small"
+                  :color="gatewayEnabled ? 'success' : 'default'"
+                  variant="tonal"
+                >
+                  {{ gatewayEnabled ? "在线" : "关闭" }}
+                </v-chip>
+                <v-chip
+                  v-if="missingTotal > 0"
+                  size="x-small"
+                  color="warning"
+                  variant="tonal"
+                >
+                  异常 {{ missingTotal }}
+                </v-chip>
               </div>
             </div>
           </div>
 
-          <div class="sync-summary rounded border pa-2 d-flex align-center justify-space-between ga-2">
-            <div class="d-flex align-center ga-2 text-truncate">
+          <div class="ph-dash-sync d-flex align-center justify-space-between ga-2">
+            <div class="d-flex align-center ga-2 ph-min-w-0">
               <v-icon :icon="syncBadge.icon" :color="syncBadge.color" size="18" />
-              <div class="text-truncate">
-                <div class="text-caption font-weight-medium">
+              <div class="ph-min-w-0">
+                <div class="text-caption font-weight-medium text-truncate">
                   最近同步：{{ syncBadge.label }}
                 </div>
                 <div class="text-caption text-medium-emphasis text-truncate">
@@ -80,7 +97,7 @@
       </v-card-text>
 
       <v-divider v-if="allowRefresh" />
-      <v-card-actions v-if="allowRefresh" class="px-3 py-1">
+      <v-card-actions v-if="allowRefresh" class="px-4 py-1">
         <span class="text-caption text-medium-emphasis">
           {{ updatedAt ? `更新于 ${formatTimestamp(updatedAt)}` : "等待刷新" }}
         </span>
@@ -100,6 +117,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import "../styles/panhub.css";
 import { createPanHubClient, extractErrorMessage } from "../api/http.js";
 import { formatTimestamp } from "../config/fields.js";
 
@@ -117,22 +135,32 @@ const updatedAt = ref(0);
 const overview = ref({});
 const stats = ref({});
 const mediawarp = ref({});
+const gateway = ref({});
+const subCount = ref(0);
+const chartCount = ref(0);
 
 let timer = null;
 
 const attrs = computed(() => props.config?.attrs || {});
 const cardTitle = computed(() => attrs.value.title || "PanHub 网盘中枢");
-const cardSubtitle = computed(() => attrs.value.subtitle || "账号 · STRM · MediaWarp");
+const cardSubtitle = computed(() => attrs.value.subtitle || "账号 · STRM · 订阅 · 302");
 const cardFlat = computed(() => attrs.value.border === false);
 
+const totalAccounts = computed(
+  () => overview.value?.accounts_total ?? overview.value?.account_count ?? 0,
+);
 const onlineAccounts = computed(
-  () => overview.value?.accounts_valid ?? overview.value?.accounts_total ?? 0,
+  () => overview.value?.accounts_valid ?? totalAccounts.value,
 );
 const strmTotal = computed(
   () => stats.value?.strm_generated ?? overview.value?.assets?.strm_generated ?? 0,
 );
 const missingTotal = computed(
   () => stats.value?.by_status?.missing ?? overview.value?.assets?.missing ?? 0,
+);
+const totalSubs = computed(() => subCount.value + chartCount.value);
+const gatewayEnabled = computed(
+  () => Boolean(gateway.value?.enabled ?? overview.value?.gateway?.enabled),
 );
 
 const lastSync = computed(() => overview.value?.last_sync || null);
@@ -172,19 +200,29 @@ async function loadDashboard() {
   errorText.value = "";
   try {
     const client = createPanHubClient(props.api);
-    const key = props.config?.key || "overview";
+    const [ovRes, mwRes, stRes, gwRes, subRes, chartRes] = await Promise.allSettled([
+      client.get("overview"),
+      client.get("mediawarp/status"),
+      client.get("assets/stats"),
+      client.get("gateway/status"),
+      client.get("subscriptions"),
+      client.get("charts/subscriptions"),
+    ]);
 
-    const reqs = [client.get("overview"), client.get("mediawarp/status")];
-    if (key === "assets" || key === "overview") {
-      reqs.push(client.get("assets/stats"));
-    }
-
-    const [ovRes, mwRes, stRes] = await Promise.allSettled(reqs);
     if (ovRes.status === "fulfilled" && ovRes.value) overview.value = ovRes.value;
     if (mwRes.status === "fulfilled" && mwRes.value) mediawarp.value = mwRes.value;
-    if (stRes && stRes.status === "fulfilled" && stRes.value) stats.value = stRes.value;
+    if (stRes.status === "fulfilled" && stRes.value) stats.value = stRes.value;
+    if (gwRes.status === "fulfilled" && gwRes.value) gateway.value = gwRes.value;
+    if (subRes.status === "fulfilled") {
+      const list = subRes.value?.items || subRes.value?.subscriptions || subRes.value;
+      subCount.value = Array.isArray(list) ? list.length : 0;
+    }
+    if (chartRes.status === "fulfilled") {
+      const list = chartRes.value?.items || chartRes.value?.subscriptions || chartRes.value;
+      chartCount.value = Array.isArray(list) ? list.length : 0;
+    }
 
-    if (ovRes.status === "rejected" && (!stRes || stRes.status === "rejected")) {
+    if (ovRes.status === "rejected" && stRes.status === "rejected") {
       errorText.value = extractErrorMessage(ovRes.reason, "加载 PanHub 仪表板失败");
     } else {
       updatedAt.value = Math.floor(Date.now() / 1000);
@@ -224,15 +262,24 @@ onUnmounted(() => {
 .panhub-dashboard {
   height: 100%;
 }
-.metric-grid {
+
+.ph-dash-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
-.metric-box {
-  background: rgba(var(--v-theme-surface-variant), 0.14);
+
+.ph-dash-cell {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  background: rgba(var(--v-theme-on-surface), 0.025);
 }
-.sync-summary {
-  background: rgba(var(--v-theme-surface-variant), 0.12);
+
+.ph-dash-sync {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  background: rgba(var(--v-theme-on-surface), 0.025);
 }
 </style>

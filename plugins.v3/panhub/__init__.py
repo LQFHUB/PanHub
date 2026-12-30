@@ -101,9 +101,17 @@ try:  # 相对导入（作为插件包加载）
         P115Provider,
         P115QRLoginManager,
         mask_cookie,
+        normalize_client_type,
+        normalize_cookie_fields,
         validate_cookie,
     )
     from .search import SearchRequest, SearchService, SearchServiceError, SearchSourceError
+    from .search.discover import (
+        DiscoverService,
+        PosterProxyError,
+        fetch_poster_image,
+        get_discover_meta,
+    )
     from .search.http import validate_http_url
     from .services import (
         ChartSubscriptionError,
@@ -146,9 +154,17 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         P115Provider,
         P115QRLoginManager,
         mask_cookie,
+        normalize_client_type,
+        normalize_cookie_fields,
         validate_cookie,
     )
     from search import SearchRequest, SearchService, SearchServiceError, SearchSourceError
+    from search.discover import (
+        DiscoverService,
+        PosterProxyError,
+        fetch_poster_image,
+        get_discover_meta,
+    )
     from search.http import validate_http_url
     from services import (
         ChartSubscriptionError,
@@ -163,10 +179,11 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
     )
 
 try:  # MoviePilot 宿主 FastAPI 响应类型（离线环境可为空）
-    from fastapi.responses import JSONResponse, RedirectResponse
+    from fastapi.responses import JSONResponse, RedirectResponse, Response as FastAPIResponse
 except Exception:  # pragma: no cover - 离线 / 无 FastAPI 依赖
     JSONResponse = None  # type: ignore[assignment]
     RedirectResponse = None  # type: ignore[assignment]
+    FastAPIResponse = None  # type: ignore[assignment]
 
 try:  # 可选的同步 HTTP 客户端（Webhook 通知禁用自动重定向）
     import httpx
@@ -348,7 +365,7 @@ class PanHub(_PluginBase):
         "Phase 2 新增跨源（PanSou/Telegram）资源搜索、115 转存、独立洗版订阅与豆瓣/TMDB 榜单订阅。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.2.0"
+    plugin_version = "0.3.0"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -378,6 +395,7 @@ class PanHub(_PluginBase):
         self._transfer_service: Optional[TransferService] = None
         self._subscription_service: Optional[SubscriptionService] = None
         self._chart_service: Optional[ChartSubscriptionService] = None
+        self._discover_service: Optional[DiscoverService] = None
         self._qr_context: Dict[str, Dict[str, Any]] = {}
         self._account_meta: Dict[str, Dict[str, Any]] = {}
         self._state_lock = threading.RLock()
@@ -470,7 +488,7 @@ class PanHub(_PluginBase):
                 providers=self._providers,
                 session_resolver=self._resolve_session,
             )
-            self._qr_manager = P115QRLoginManager(client=None)
+            self._qr_manager = P115QRLoginManager()
             self._qr_context = {}
 
             for account in list(_field(self._config, "accounts", []) or []):
@@ -505,10 +523,12 @@ class PanHub(_PluginBase):
                 self._transfer_service,
                 notification=self._send_notification,
             )
+            self._discover_service = DiscoverService(self._config)
             self._chart_service = ChartSubscriptionService(
                 self._config,
                 self._store,
                 self._subscription_service,
+                discover_service=self._discover_service,
                 notification=self._send_notification,
             )
             self._initialized = True
@@ -988,7 +1008,7 @@ class PanHub(_PluginBase):
                 "timestamp": int(time.time()),
             }
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            headers = {"Content-Type": "application/json", "User-Agent": "PanHub/0.2.0"}
+            headers = {"Content-Type": "application/json", "User-Agent": "PanHub/0.3.0"}
             token = str(_field(notify_cfg, "webhook_token", "") or "").strip()
             if token:
                 headers["Authorization"] = f"Bearer {token}"
@@ -1382,23 +1402,68 @@ class PanHub(_PluginBase):
         return self._ok({"accounts": accounts, "total": len(accounts)})
 
     def api_import_cookie(self, account_id: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """导入或更新指定账号的 Cookie 并完成本地校验。"""
+        """导入或更新指定账号的 Cookie 并完成本地校验。
+
+        若目标账号不存在但提交了有效 Cookie，则自动创建该账号并落盘绑定，
+        避免新用户首次点击「导入 Cookie」快捷入口时收到 4404。
+        """
         request = payload if isinstance(payload, dict) else {}
-        account = self._find_account(account_id)
-        if account is None:
-            return self._err("未找到指定账号", 4404, {"account_id": str(account_id), "valid": False})
+        target_id = str(account_id or "")
+        if not target_id:
+            return self._err("未找到指定账号", 4404, {"account_id": target_id, "valid": False})
+        account = self._find_account(target_id)
         cookie = str(request.get("cookie") or "").strip()
-        if not cookie:
-            return self._err("Cookie 不能为空", 400, {"account_id": str(account_id), "valid": False})
         validate = bool(request.get("validate", True))
-        ok, _fields_map, error = validate_cookie(cookie)
-        if validate and not ok:
-            self._account_meta_save(str(account_id), auth_status="error", auth_error=error or "Cookie 校验失败")
-            return self._err(
-                f"Cookie 校验失败: {error or '缺少必要字段'}",
-                4001,
-                {"account_id": str(account_id), "valid": False, "message": f"Cookie 校验失败: {error or '缺少必要字段'}"},
+        if account is None:
+            if not cookie:
+                return self._err("未找到指定账号", 4404, {"account_id": target_id, "valid": False})
+            ok, _fields_map, error = validate_cookie(cookie)
+            if not ok:
+                return self._err(
+                    f"Cookie 校验失败: {error or '缺少必要字段'}",
+                    4001,
+                    {
+                        "account_id": target_id,
+                        "valid": False,
+                        "message": f"Cookie 校验失败: {error or '缺少必要字段'}",
+                    },
+                )
+            provider_raw = str(request.get("provider") or "p115").strip()
+            if provider_raw.lower() in {"", "115", "p115"}:
+                provider_id = "p115"
+            else:
+                provider_id = provider_raw
+            raw_name = str(request.get("name") or "").strip() or "115 网盘账号"
+            account = AccountConfig(
+                id=target_id,
+                provider=provider_id,
+                name=raw_name[:64],
+                enabled=True,
+                auth=AuthConfig(
+                    type="cookie",
+                    cookie=cookie,
+                    user_agent=str(request.get("user_agent") or "").strip(),
+                ),
+                checkin=CheckinScheduleConfig(enabled=True, cron=_DEFAULT_CHECKIN_CRON),
             )
+            accounts = list(_field(self._config, "accounts", []) or [])
+            accounts.append(account)
+            _set_field(self._config, "accounts", accounts)
+        else:
+            if not cookie:
+                return self._err("Cookie 不能为空", 400, {"account_id": target_id, "valid": False})
+            ok, _fields_map, error = validate_cookie(cookie)
+            if validate and not ok:
+                self._account_meta_save(target_id, auth_status="error", auth_error=error or "Cookie 校验失败")
+                return self._err(
+                    f"Cookie 校验失败: {error or '缺少必要字段'}",
+                    4001,
+                    {
+                        "account_id": target_id,
+                        "valid": False,
+                        "message": f"Cookie 校验失败: {error or '缺少必要字段'}",
+                    },
+                )
         auth = _field(account, "auth", None)
         if auth is None:
             auth = AuthConfig()
@@ -1409,7 +1474,7 @@ class PanHub(_PluginBase):
         if user_agent:
             _set_field(auth, "user_agent", user_agent)
         meta = self._account_meta_save(
-            str(account_id),
+            target_id,
             auth_status="valid" if ok else "unknown",
             auth_error=None,
             last_check_at=int(time.time()),
@@ -1419,7 +1484,7 @@ class PanHub(_PluginBase):
         message = "Cookie 校验成功" if ok else "Cookie 已保存"
         return self._ok(
             {
-                "account_id": str(account_id),
+                "account_id": target_id,
                 "valid": bool(ok),
                 "auth_status": meta.get("auth_status"),
                 "info": meta.get("info") or {},
@@ -1519,40 +1584,72 @@ class PanHub(_PluginBase):
     # 115 扫码登录 API
     # ------------------------------------------------------------------
     def api_generate_qr(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """生成 115 扫码登录二维码会话。"""
+        """生成 115 扫码登录二维码会话（纯 HTTP 直连 115 官方扫码接口）。"""
         request = payload if isinstance(payload, dict) else {}
         account_id = str(request.get("account_id") or "").strip()
         existing = self._find_account(account_id) if account_id else None
         if not account_id:
             account_id = str(uuid.uuid4())
         name = str(request.get("name") or _field(existing, "name", "") or "115 网盘账号").strip()
+        client_type = normalize_client_type(request.get("client_type"))
         if self._qr_manager is None:
-            self._qr_manager = P115QRLoginManager(client=None)
+            self._qr_manager = P115QRLoginManager()
         try:
-            session = self._qr_manager.generate_qr(account_id=account_id)
+            try:
+                session = self._qr_manager.generate_qr(
+                    account_id=account_id, client_type=client_type
+                )
+            except TypeError:  # 兼容旧版注入管理器
+                session = self._qr_manager.generate_qr(account_id=account_id)
         except Exception as exc:
             return self._err(f"生成二维码失败: {type(exc).__name__}: {exc}", 5001)
-        self._qr_context[session.session_id] = {"account_id": account_id, "name": name}
-        data = {
-            "session_id": session.session_id,
-            "provider": session.provider,
-            "status": session.status,
-            "qr_content": session.qr_content,
-            "qr_image_base64": session.qr_image_base64 or "",
-            "expires_at": int(session.expires_at or 0),
+        meta = {}
+        meta_fn = getattr(self._qr_manager, "session_meta", None)
+        if callable(meta_fn):
+            try:
+                meta = meta_fn(session.session_id) or {}
+            except Exception:
+                meta = {}
+        effective_client_type = normalize_client_type(meta.get("client_type") or client_type)
+        uid = str(meta.get("uid") or "")
+        status_raw = str(session.status or "pending")
+        status = "waiting" if status_raw in {"pending", "waiting"} else status_raw
+        expires_at = int(session.expires_at or 0)
+        expires_in = max(0, expires_at - int(time.time()))
+        self._qr_context[session.session_id] = {
             "account_id": account_id,
             "name": name,
+            "client_type": effective_client_type,
         }
-        if session.message:
-            data["message"] = session.message
+        data = {
+            "session_id": session.session_id,
+            "provider": "115",
+            "account_id": account_id,
+            "name": name,
+            "client_type": effective_client_type,
+            "uid": uid,
+            "qr_content": session.qr_content,
+            "qr_image_base64": session.qr_image_base64 or "",
+            "status": status,
+            "expires_at": expires_at,
+            "expires_in": expires_in,
+            "message": session.message or "请使用 115 App 扫描二维码",
+        }
         return self._ok(data)
 
     def api_poll_qr(self, session_id: str) -> Dict[str, Any]:
-        """轮询 115 扫码会话状态；确认登录后自动保存脱敏凭据到账号配置。"""
+        """轮询 115 扫码会话状态；确认登录后自动保存凭据到账号配置并刷新状态。"""
         target = str(session_id or "")
         if self._qr_manager is None:
             return self._ok(
-                {"session_id": target, "provider": "p115", "status": "failed", "message": "扫码管理器未初始化"}
+                {
+                    "session_id": target,
+                    "provider": "115",
+                    "client_type": "alipaymini",
+                    "status": "error",
+                    "message": "扫码管理器未初始化",
+                    "expires_at": 0,
+                }
             )
         context = self._qr_context.get(target, {})
         account_id = str(context.get("account_id") or "")
@@ -1560,20 +1657,71 @@ class PanHub(_PluginBase):
             session = self._qr_manager.poll_qr(target, account_id=account_id)
         except Exception as exc:
             return self._err(f"轮询扫码状态失败: {type(exc).__name__}: {exc}", 5002)
+        meta: Dict[str, Any] = {}
+        meta_fn = getattr(self._qr_manager, "session_meta", None)
+        if callable(meta_fn):
+            try:
+                meta = meta_fn(target) or {}
+            except Exception:
+                meta = {}
+        client_type = normalize_client_type(
+            meta.get("client_type") or context.get("client_type") or "alipaymini"
+        )
+        status_raw = str(session.status or "pending")
+        status_map = {"pending": "waiting", "failed": "error"}
+        status = status_map.get(status_raw, status_raw)
         data: Dict[str, Any] = {
             "session_id": session.session_id,
-            "provider": session.provider,
-            "status": session.status,
+            "provider": "115",
+            "client_type": client_type,
+            "status": status,
             "message": session.message or "",
+            "expires_at": int(session.expires_at or 0),
         }
+        cached_confirmed = context.get("confirmed")
+        if session.status == "confirmed" and isinstance(cached_confirmed, dict) \
+                and cached_confirmed.get("account_id"):
+            # 已确认且已落盘绑定过的会话：幂等短路，避免重复写盘
+            data.update(cached_confirmed)
+            data["status"] = "confirmed"
+            return self._ok(data)
         if session.status == "confirmed" and session.credential is not None:
             cookie = str(session.credential.cookie or "")
             if cookie:
-                saved_id = self._bind_qr_credential(account_id, context.get("name") or "115 网盘账号", cookie)
-                data["account_id"] = saved_id
-                data["message"] = session.message or "登录成功"
-        elif account_id:
-            data["account_id"] = account_id
+                try:
+                    saved_id = self._bind_qr_credential(
+                        account_id, context.get("name") or "115 网盘账号", cookie
+                    )
+                    fields = normalize_cookie_fields(cookie)
+                    user_id = str(fields.get("UID") or "")
+                    if user_id:
+                        self._account_meta_save(
+                            saved_id,
+                            info={
+                                **(self._account_meta_load(saved_id).get("info") or {}),
+                                "uid": user_id,
+                            },
+                        )
+                    account = self._find_account(saved_id)
+                    confirmed_payload = {
+                        "account_id": saved_id,
+                        "account_name": str(
+                            context.get("name") or _field(account, "name", "") or "115 网盘账号"
+                        ),
+                        "user_id": user_id,
+                        "message": session.message or "登录成功",
+                    }
+                except Exception as exc:
+                    return self._err(
+                        f"保存扫码登录凭据失败: {type(exc).__name__}: {exc}",
+                        5003,
+                        data,
+                    )
+                data.update(confirmed_payload)
+                context["confirmed"] = dict(confirmed_payload)
+                self._qr_context[target] = context
+        elif status == "waiting":
+            data["message"] = session.message or "等待扫码确认"
         return self._ok(data)
 
     def _bind_qr_credential(self, account_id: str, name: str, cookie: str) -> str:
@@ -1610,11 +1758,11 @@ class PanHub(_PluginBase):
         if self._qr_manager is None:
             return self._ok({"session_id": target, "status": "canceled", "message": "会话不存在"})
         try:
-            session = self._qr_manager.cancel(target, message="用户已取消") if self._qr_manager.get_session(target) else None
+            session = self._qr_manager.cancel(target, message="已取消扫码登录") if self._qr_manager.get_session(target) else None
         except Exception:
             session = None
         status = session.status if session is not None else "canceled"
-        message = (session.message if session is not None else "用户已取消") or "用户已取消"
+        message = "已取消扫码登录"
         self._qr_context.pop(target, None)
         return self._ok({"session_id": target, "status": status, "message": message})
 
@@ -3036,6 +3184,133 @@ class PanHub(_PluginBase):
         except Exception as exc:
             return self._domain_error(exc)
 
+    # ------------------------------------------------------------------
+    # 影视榜单发现与海报安全代理 API
+    # ------------------------------------------------------------------
+    def api_discover_meta(self) -> Dict[str, Any]:
+        """获取豆瓣/TMDB 实时榜单筛选元数据。"""
+        try:
+            return self._ok(get_discover_meta(self._config))
+        except Exception as exc:
+            return self._err(f"获取筛选元数据失败: {type(exc).__name__}: {exc}", 5001)
+
+    def _subscription_match_sets(self) -> Dict[str, Any]:
+        """读取当前独立追更订阅，构建 douban_id/tmdb_id/规范化标题索引。"""
+        douban_ids: set[str] = set()
+        tmdb_ids: set[str] = set()
+        titles: set[str] = set()
+        title_years: set[Tuple[str, str]] = set()
+        store = self._store
+        if store is None:
+            return {"douban_ids": douban_ids, "tmdb_ids": tmdb_ids,
+                    "titles": titles, "title_years": title_years}
+        page = 1
+        while True:
+            try:
+                batch, total = store.list_subscriptions(page=page, page_size=200)
+            except Exception:
+                break
+            for sub in batch or []:
+                did = sub.get("douban_id")
+                if did not in (None, ""):
+                    douban_ids.add(str(did))
+                tid = sub.get("tmdb_id")
+                if tid not in (None, ""):
+                    tmdb_ids.add(str(tid))
+                title = str(sub.get("title") or "").strip().lower()
+                if title:
+                    titles.add(title)
+                    year_val = sub.get("year")
+                    title_years.add((title, "" if year_val in (None, "") else str(year_val)))
+            if not batch or page * 200 >= int(total or 0):
+                break
+            page += 1
+        return {"douban_ids": douban_ids, "tmdb_ids": tmdb_ids,
+                "titles": titles, "title_years": title_years}
+
+    def _mark_subscribed(self, items: List[Dict[str, Any]]) -> None:
+        sets = self._subscription_match_sets()
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            douban_id = str(item.get("douban_id") or "")
+            tmdb_id = str(item.get("tmdb_id") or "")
+            title = str(item.get("title") or "").strip().lower()
+            year_val = item.get("year")
+            matched = False
+            if douban_id and douban_id in sets["douban_ids"]:
+                matched = True
+            elif tmdb_id and tmdb_id in sets["tmdb_ids"]:
+                matched = True
+            elif title and (
+                title in sets["titles"]
+                or (title, "" if year_val in (None, "") else str(year_val)) in sets["title_years"]
+            ):
+                matched = True
+            item["subscribed"] = matched
+
+    def api_discover(
+        self,
+        source: Any = "douban",
+        media_type: Any = "movie",
+        region: Any = "all",
+        year: Any = "all",
+        year_min: Any = None,
+        year_max: Any = None,
+        min_rating: Any = 0,
+        genre: Any = "all",
+        sort: Any = "hot",
+        page: Any = 1,
+        page_size: Any = 20,
+    ) -> Dict[str, Any]:
+        """实时多维筛选豆瓣 / TMDB 影视榜单，并标注是否已订阅。"""
+        service = self._discover_service
+        if service is None:
+            try:
+                service = DiscoverService(self._config)
+                self._discover_service = service
+            except Exception as exc:
+                return self._err(f"发现服务未初始化: {exc}", 5001)
+        try:
+            result = service.query(
+                source=str(source or "douban"),
+                media_type=str(media_type or "movie"),
+                region=str(region or "all"),
+                year=year,
+                year_min=year_min,
+                year_max=year_max,
+                min_rating=min_rating,
+                genre=str(genre or "all"),
+                sort=str(sort or "hot"),
+                page=page,
+                page_size=page_size,
+            )
+        except Exception as exc:
+            code = int(getattr(exc, "code", 0) or 4504)
+            return self._err(getattr(exc, "message", None) or str(exc), code)
+        self._mark_subscribed(result.get("items") or [])
+        return self._ok(result)
+
+    def api_poster_proxy(self, url: Any = "") -> Any:
+        """公开只读海报图片代理（严格白名单 + SSRF 防护 + 5MB 上限）。"""
+        target = url.get("url", "") if isinstance(url, dict) else url
+        try:
+            content, media_type = fetch_poster_image(target, config=self._config)
+        except PosterProxyError as exc:
+            return self._err(exc.message, exc.status_code)
+        except Exception as exc:
+            return self._err(f"海报代理失败: {type(exc).__name__}: {exc}", 5001)
+        headers = {
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if FastAPIResponse is not None:
+            try:
+                return FastAPIResponse(content=content, media_type=media_type, headers=headers)
+            except Exception:
+                pass
+        return self._ok({"content": content, "media_type": media_type, "headers": headers})
+
     def api_charts_catalog(self) -> Dict[str, Any]:
         """获取豆瓣/TMDB 榜单目录与配置状态。"""
         service = self._chart_service
@@ -3641,6 +3916,29 @@ class PanHub(_PluginBase):
                 "auth": "bear",
                 "summary": "分页查询订阅命中记录",
             },
+            # ---- v0.3.0: 影视榜单发现与海报代理 ----
+            {
+                "path": "/discover/meta",
+                "endpoint": self.api_discover_meta,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取豆瓣/TMDB 榜单筛选元数据",
+            },
+            {
+                "path": "/discover",
+                "endpoint": self.api_discover,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "实时多维筛选豆瓣/TMDB 影视榜单",
+            },
+            {
+                "path": "/poster-proxy",
+                "endpoint": self.api_poster_proxy,
+                "methods": ["GET"],
+                "auth": "none",
+                "allow_anonymous": True,
+                "summary": "公开只读海报图片安全代理（域名白名单 + SSRF 防护）",
+            },
             # ---- Phase 2: 榜单订阅 ----
             {
                 "path": "/charts/catalog",
@@ -3843,15 +4141,15 @@ class PanHub(_PluginBase):
         return [
             {
                 "nav_key": "main",
-                "title": "PanHub 网盘中枢",
-                "icon": "mdi-hub-outline",
-                "section": "system",
-                "permission": "manage",
+                "title": "影视榜单",
+                "icon": "mdi-movie-filter-outline",
+                "section": "discovery",
+                "permission": "discovery",
                 "order": 30,
             },
             {
                 "nav_key": "search",
-                "title": "网盘资源搜索",
+                "title": "网盘搜索",
                 "icon": "mdi-cloud-search-outline",
                 "section": "discovery",
                 "permission": "discovery",
@@ -3859,8 +4157,8 @@ class PanHub(_PluginBase):
             },
             {
                 "nav_key": "subscribe",
-                "title": "网盘订阅",
-                "icon": "mdi-cloud-sync-outline",
+                "title": "订阅管理",
+                "icon": "mdi-bookmark-check-outline",
                 "section": "subscribe",
                 "permission": "subscribe",
                 "order": 32,

@@ -1,12 +1,12 @@
 <template>
   <v-dialog
     :model-value="modelValue"
-    max-width="440"
+    max-width="460"
     persistent
     @update:model-value="onDialogToggle"
   >
-    <v-card rounded="lg">
-      <v-card-item>
+    <v-card rounded="lg" class="qr-dialog-card">
+      <v-card-item class="py-3 px-4">
         <template #prepend>
           <v-avatar color="primary" variant="tonal" size="36">
             <v-icon icon="mdi-qrcode-scan" size="20" />
@@ -16,7 +16,7 @@
           115 网盘扫码登录
         </v-card-title>
         <v-card-subtitle class="text-caption">
-          {{ accountId ? `绑定到账号：${accountName || accountId}` : "登录成功后将自动创建或更新账号凭据" }}
+          {{ accountId ? `重新授权账号：${accountName || accountId}` : "扫码确认后自动保存账号凭据" }}
         </v-card-subtitle>
         <template #append>
           <v-btn icon="mdi-close" variant="text" size="small" @click="handleClose" />
@@ -25,71 +25,114 @@
 
       <v-divider />
 
-      <v-card-text class="pt-4">
-        <v-text-field
-          v-if="!accountId"
-          v-model="localName"
-          label="账号名称"
-          placeholder="例如：115 主账号"
-          density="compact"
-          variant="outlined"
-          hide-details="auto"
-          class="mb-4"
-          :disabled="loading || status === 'confirmed'"
-        />
+      <v-card-text class="px-5 pt-4 pb-3">
+        <!-- 简明 3 步提示 -->
+        <div class="qr-steps mb-4">
+          <div class="qr-step" :class="{ 'qr-step--active': currentStep >= 1 }">
+            <span class="qr-step-num">1</span>
+            <span>选终端</span>
+          </div>
+          <v-icon icon="mdi-chevron-right" size="16" class="text-medium-emphasis" />
+          <div class="qr-step" :class="{ 'qr-step--active': currentStep >= 2 }">
+            <span class="qr-step-num">2</span>
+            <span>115 App 扫码</span>
+          </div>
+          <v-icon icon="mdi-chevron-right" size="16" class="text-medium-emphasis" />
+          <div class="qr-step" :class="{ 'qr-step--active': currentStep >= 3 }">
+            <span class="qr-step-num">3</span>
+            <span>手机确认登录</span>
+          </div>
+        </div>
 
+        <!-- 账号名与终端选择 -->
+        <v-row dense class="mb-3">
+          <v-col v-if="!accountId" cols="12">
+            <v-text-field
+              v-model="localName"
+              label="账号备注名"
+              placeholder="例如：115 主账号"
+              density="compact"
+              variant="outlined"
+              hide-details="auto"
+              :disabled="loading || status === 'confirmed'"
+            />
+          </v-col>
+          <v-col cols="12">
+            <v-select
+              v-model="clientType"
+              :items="P115_CLIENT_TYPE_OPTIONS"
+              label="登录终端"
+              density="compact"
+              variant="outlined"
+              hide-details="auto"
+              :disabled="loading || status === 'confirmed'"
+              @update:model-value="onClientTypeChange"
+            />
+          </v-col>
+        </v-row>
+
+        <!-- 高清纯白底二维码展示区（任何主题均强制纯白框 + 纯黑码） -->
         <div class="d-flex flex-column align-center justify-center py-2">
-          <div class="qr-frame d-flex align-center justify-center rounded-lg border pa-3">
-            <v-progress-circular
-              v-if="loading"
-              indeterminate
-              color="primary"
-              size="42"
-            />
-            <img
-              v-else-if="qrImage"
-              :src="qrImage"
-              alt="115 扫码登录二维码"
-              class="qr-image"
-            />
-            <div v-else-if="qrContent" class="text-center pa-3">
-              <v-icon icon="mdi-qrcode" size="48" color="primary" class="mb-2" />
-              <div class="text-caption text-medium-emphasis text-break">
-                {{ qrContent }}
-              </div>
-              <v-btn
-                size="x-small"
-                variant="tonal"
-                color="primary"
-                class="mt-2"
-                prepend-icon="mdi-content-copy"
-                @click="copyQrContent"
-              >
-                复制二维码链接
-              </v-btn>
+          <div class="qr-white-box">
+            <div v-if="loading" class="qr-box-inner d-flex flex-column align-center justify-center">
+              <v-progress-circular indeterminate color="primary" size="42" />
+              <span class="qr-box-hint mt-3">正在生成高清二维码…</span>
             </div>
-            <div v-else class="text-center text-medium-emphasis pa-4">
-              <v-icon icon="mdi-qrcode-remove" size="44" class="mb-2" />
-              <div class="text-caption">点击下方按钮获取二维码</div>
+
+            <div v-else-if="qrDataUrl" class="qr-box-inner qr-img-wrapper">
+              <img
+                :src="qrDataUrl"
+                alt="115 扫码登录二维码"
+                class="qr-img"
+              />
+
+              <!-- 过期蒙层 -->
+              <div v-if="status === 'expired'" class="qr-overlay">
+                <v-icon icon="mdi-clock-alert-outline" size="36" color="warning" class="mb-2" />
+                <div class="qr-overlay-title mb-3">二维码已过期</div>
+                <v-btn
+                  color="primary"
+                  variant="flat"
+                  size="small"
+                  prepend-icon="mdi-refresh"
+                  @click="generateQr"
+                >
+                  重新生成二维码
+                </v-btn>
+              </div>
+
+              <!-- 登录成功蒙层 -->
+              <div v-else-if="status === 'confirmed'" class="qr-overlay">
+                <v-icon icon="mdi-check-circle" size="44" color="success" class="mb-2" />
+                <div class="qr-overlay-title">登录成功</div>
+              </div>
+            </div>
+
+            <div v-else class="qr-box-inner d-flex flex-column align-center justify-center text-center px-3">
+              <v-icon icon="mdi-qrcode-remove" size="44" color="grey" class="mb-2" />
+              <div class="qr-box-hint mb-3">二维码暂未生成</div>
+              <v-btn
+                color="primary"
+                variant="flat"
+                size="small"
+                prepend-icon="mdi-refresh"
+                @click="generateQr"
+              >
+                重新生成二维码
+              </v-btn>
             </div>
           </div>
 
+          <!-- 实时状态徽章 -->
           <v-chip
             :color="statusMeta.color"
             variant="tonal"
             size="small"
-            class="mt-3"
+            class="mt-4 font-weight-medium"
             :prepend-icon="statusMeta.icon"
           >
-            {{ statusMessage || statusMeta.label }}
+            {{ statusBadgeText }}
           </v-chip>
-
-          <div
-            v-if="remainingSeconds > 0 && (status === 'pending' || status === 'scanned')"
-            class="text-caption text-medium-emphasis mt-1"
-          >
-            二维码有效期剩余 {{ remainingSeconds }} 秒
-          </div>
 
           <v-alert
             v-if="errorText"
@@ -100,6 +143,35 @@
           >
             {{ errorText }}
           </v-alert>
+
+          <!-- 轻量折叠兜底：查看/复制链接 -->
+          <div v-if="qrContent" class="w-100 mt-3 text-center">
+            <v-btn
+              variant="text"
+              size="x-small"
+              color="medium-emphasis"
+              :append-icon="showFallback ? 'mdi-chevron-up' : 'mdi-chevron-down'"
+              @click="showFallback = !showFallback"
+            >
+              无法扫码？查看/复制链接
+            </v-btn>
+            <v-expand-transition>
+              <div v-if="showFallback" class="qr-fallback-box mt-2 pa-2 rounded text-left">
+                <div class="text-caption text-medium-emphasis text-break mb-2">
+                  {{ qrContent }}
+                </div>
+                <v-btn
+                  size="x-small"
+                  variant="tonal"
+                  color="primary"
+                  prepend-icon="mdi-content-copy"
+                  @click="copyQrContent"
+                >
+                  {{ copied ? "已复制链接" : "复制扫码链接" }}
+                </v-btn>
+              </div>
+            </v-expand-transition>
+          </div>
         </div>
       </v-card-text>
 
@@ -112,12 +184,18 @@
           size="small"
           prepend-icon="mdi-refresh"
           :loading="loading"
+          :disabled="status === 'confirmed'"
           @click="generateQr"
         >
-          {{ sessionId ? "刷新二维码" : "生成二维码" }}
+          {{ status === "expired" ? "重新生成二维码" : "刷新二维码" }}
         </v-btn>
         <v-spacer />
-        <v-btn variant="text" size="small" @click="handleClose">
+        <v-btn
+          :variant="status === 'confirmed' ? 'flat' : 'text'"
+          :color="status === 'confirmed' ? 'primary' : undefined"
+          size="small"
+          @click="handleClose"
+        >
           {{ status === "confirmed" ? "完成" : "取消" }}
         </v-btn>
       </v-card-actions>
@@ -127,11 +205,14 @@
 
 <script setup>
 import { computed, onUnmounted, ref, watch } from "vue";
+import QRCode from "qrcode";
 import { createPanHubClient, extractErrorMessage } from "../../api/http.js";
+import { P115_CLIENT_TYPE_OPTIONS } from "../../config/fields.js";
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   api: { type: Object, required: true },
+  pluginId: { type: String, default: "PanHub" },
   accountId: { type: String, default: "" },
   accountName: { type: String, default: "" },
 });
@@ -139,35 +220,68 @@ const props = defineProps({
 const emit = defineEmits(["update:modelValue", "success", "error"]);
 
 const localName = ref("");
+const clientType = ref("alipaymini");
 const loading = ref(false);
 const sessionId = ref("");
 const qrContent = ref("");
-const qrImage = ref("");
+const qrDataUrl = ref("");
 const status = ref("idle");
 const statusMessage = ref("");
 const errorText = ref("");
 const expiresAt = ref(0);
 const nowSec = ref(Math.floor(Date.now() / 1000));
+const showFallback = ref(false);
+const copied = ref(false);
 
 let pollTimer = null;
 let countdownTimer = null;
+let pollInFlight = false;
+
+const isWaitingState = computed(() => status.value === "waiting" || status.value === "pending");
 
 const remainingSeconds = computed(() => {
   if (!expiresAt.value) return 0;
   return Math.max(0, expiresAt.value - nowSec.value);
 });
 
+const currentStep = computed(() => {
+  if (status.value === "confirmed") return 3;
+  if (status.value === "scanned") return 3;
+  if (isWaitingState.value && qrDataUrl.value) return 2;
+  return 1;
+});
+
 const statusMeta = computed(() => {
   const map = {
     idle: { label: "准备就绪", color: "default", icon: "mdi-qrcode" },
-    pending: { label: "请使用 115 App 扫描二维码", color: "info", icon: "mdi-cellphone-screenshot" },
-    scanned: { label: "已扫码，请在手机端确认登录", color: "warning", icon: "mdi-account-check-outline" },
-    confirmed: { label: "登录成功，凭据已安全保存", color: "success", icon: "mdi-check-circle-outline" },
-    expired: { label: "二维码已过期，请刷新重试", color: "warning", icon: "mdi-clock-alert-outline" },
-    canceled: { label: "已取消本次扫码登录", color: "default", icon: "mdi-cancel" },
+    waiting: { label: "等待扫码", color: "info", icon: "mdi-cellphone-screenshot" },
+    pending: { label: "等待扫码", color: "info", icon: "mdi-cellphone-screenshot" },
+    scanned: { label: "已扫码，请在手机上确认", color: "warning", icon: "mdi-account-check-outline" },
+    confirmed: { label: "登录成功，账号已保存", color: "success", icon: "mdi-check-circle-outline" },
+    expired: { label: "二维码已过期", color: "warning", icon: "mdi-clock-alert-outline" },
+    canceled: { label: "已取消本次扫码", color: "default", icon: "mdi-cancel" },
+    error: { label: "扫码登录失败", color: "error", icon: "mdi-alert-circle-outline" },
     failed: { label: "扫码登录失败", color: "error", icon: "mdi-alert-circle-outline" },
   };
   return map[status.value] || map.idle;
+});
+
+const statusBadgeText = computed(() => {
+  if (isWaitingState.value) {
+    return remainingSeconds.value > 0
+      ? `等待扫码 · 剩余 ${remainingSeconds.value} 秒`
+      : "等待扫码";
+  }
+  if (status.value === "scanned") {
+    return "已扫码，请在手机上确认";
+  }
+  if (status.value === "confirmed") {
+    return "登录成功，账号已保存";
+  }
+  if (status.value === "expired") {
+    return "二维码已过期";
+  }
+  return statusMessage.value || statusMeta.value.label;
 });
 
 function stopTimers() {
@@ -179,6 +293,7 @@ function stopTimers() {
     clearInterval(countdownTimer);
     countdownTimer = null;
   }
+  pollInFlight = false;
 }
 
 function normalizeQrImage(raw) {
@@ -187,32 +302,77 @@ function normalizeQrImage(raw) {
   return `data:image/png;base64,${raw}`;
 }
 
+async function renderQrImage(content, fallbackBase64) {
+  if (content) {
+    try {
+      return await QRCode.toDataURL(content, {
+        width: 260,
+        margin: 4,
+        color: { dark: "#000000", light: "#FFFFFF" },
+        errorCorrectionLevel: "M",
+      });
+    } catch {
+      // 渲染失败时回退后端提供的 base64 图片
+    }
+  }
+  return normalizeQrImage(fallbackBase64 || "");
+}
+
+async function cancelSessionIfNeeded() {
+  if (!sessionId.value) return;
+  if (!isWaitingState.value && status.value !== "scanned") return;
+  const sid = sessionId.value;
+  sessionId.value = "";
+  try {
+    const client = createPanHubClient(props.api, props.pluginId);
+    await client.post(`auth/p115/qrcode/${encodeURIComponent(sid)}/cancel`, {});
+  } catch {
+    // 忽略取消时的网络异常
+  }
+}
+
 async function generateQr() {
   stopTimers();
+  await cancelSessionIfNeeded();
+
   loading.value = true;
   errorText.value = "";
   statusMessage.value = "";
+  showFallback.value = false;
+  copied.value = false;
+  qrDataUrl.value = "";
+  qrContent.value = "";
   status.value = "idle";
 
   try {
-    const client = createPanHubClient(props.api);
-    const data = await client.post("auth/p115/qrcode", {
-      account_id: props.accountId || null,
-      name: props.accountName || localName.value.trim() || "115 网盘账号",
+    const client = createPanHubClient(props.api, props.pluginId);
+    const data = await client.generateP115Qr({
+      account_id: props.accountId || "",
+      name: props.accountName || localName.value.trim() || "115网盘",
+      client_type: clientType.value || "alipaymini",
     });
 
     sessionId.value = data.session_id || "";
     qrContent.value = data.qr_content || "";
-    qrImage.value = normalizeQrImage(data.qr_image_base64 || "");
-    status.value = data.status || "pending";
-    expiresAt.value = Number(data.expires_at || 0);
-    nowSec.value = Math.floor(Date.now() / 1000);
+    qrDataUrl.value = await renderQrImage(qrContent.value, data.qr_image_base64 || "");
+    status.value = data.status || "waiting";
+    statusMessage.value = data.message || "";
+
+    const now = Math.floor(Date.now() / 1000);
+    nowSec.value = now;
+    if (data.expires_at) {
+      expiresAt.value = Number(data.expires_at);
+    } else if (data.expires_in) {
+      expiresAt.value = now + Number(data.expires_in);
+    } else {
+      expiresAt.value = now + 300;
+    }
 
     if (sessionId.value) {
       startPolling();
     }
   } catch (err) {
-    status.value = "failed";
+    status.value = "error";
     errorText.value = extractErrorMessage(err, "获取二维码失败");
     emit("error", errorText.value);
   } finally {
@@ -220,11 +380,17 @@ async function generateQr() {
   }
 }
 
+function onClientTypeChange() {
+  if (props.modelValue && status.value !== "confirmed") {
+    generateQr();
+  }
+}
+
 function startPolling() {
   stopTimers();
   countdownTimer = setInterval(() => {
     nowSec.value = Math.floor(Date.now() / 1000);
-    if (expiresAt.value && nowSec.value >= expiresAt.value && status.value === "pending") {
+    if (expiresAt.value && nowSec.value >= expiresAt.value && (isWaitingState.value || status.value === "scanned")) {
       status.value = "expired";
       stopTimers();
     }
@@ -235,38 +401,35 @@ function startPolling() {
       stopTimers();
       return;
     }
+    if (pollInFlight) return;
+    pollInFlight = true;
     try {
-      const client = createPanHubClient(props.api);
+      const client = createPanHubClient(props.api, props.pluginId);
       const data = await client.get(`auth/p115/qrcode/${encodeURIComponent(sessionId.value)}`);
-      status.value = data.status || status.value;
+      const nextStatus = data.status || status.value;
+      status.value = nextStatus;
       if (data.message) statusMessage.value = data.message;
+      if (data.expires_at) expiresAt.value = Number(data.expires_at);
+      if (nextStatus !== "error" && nextStatus !== "failed") {
+        errorText.value = "";
+      }
 
-      if (status.value === "confirmed") {
+      if (nextStatus === "confirmed") {
         stopTimers();
         emit("success", data);
-      } else if (["expired", "canceled", "failed"].includes(status.value)) {
+      } else if (["expired", "canceled", "error", "failed"].includes(nextStatus)) {
         stopTimers();
-        if (status.value === "failed" && data.message) {
+        if ((nextStatus === "error" || nextStatus === "failed") && data.message) {
           errorText.value = data.message;
         }
       }
     } catch (err) {
+      // 网络短暂波动不中断轮询，仅记录提示
       errorText.value = extractErrorMessage(err, "轮询扫码状态失败");
+    } finally {
+      pollInFlight = false;
     }
   }, 2000);
-}
-
-async function cancelSessionIfNeeded() {
-  if (!sessionId.value) return;
-  if (status.value !== "pending" && status.value !== "scanned") return;
-  const sid = sessionId.value;
-  sessionId.value = "";
-  try {
-    const client = createPanHubClient(props.api);
-    await client.post(`auth/p115/qrcode/${encodeURIComponent(sid)}/cancel`, {});
-  } catch {
-    // 忽略取消时的网络异常
-  }
 }
 
 async function handleClose() {
@@ -285,7 +448,10 @@ async function copyQrContent() {
   if (!qrContent.value || !navigator?.clipboard) return;
   try {
     await navigator.clipboard.writeText(qrContent.value);
-    statusMessage.value = "已复制二维码内容";
+    copied.value = true;
+    setTimeout(() => {
+      copied.value = false;
+    }, 2000);
   } catch {
     // ignore
   }
@@ -296,6 +462,7 @@ watch(
   (visible) => {
     if (visible) {
       localName.value = props.accountName || "";
+      clientType.value = "alipaymini";
       generateQr();
     } else {
       stopTimers();
@@ -305,21 +472,114 @@ watch(
 
 onUnmounted(() => {
   stopTimers();
+  cancelSessionIfNeeded();
 });
 </script>
 
 <style scoped>
-.qr-frame {
-  width: 216px;
-  height: 216px;
-  background: rgba(var(--v-theme-surface-variant), 0.16);
+.qr-dialog-card {
+  border-radius: 12px;
 }
-.qr-image {
-  width: 192px;
-  height: 192px;
+
+.qr-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(var(--v-theme-on-surface), 0.04);
+  font-size: 0.78rem;
+}
+
+.qr-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: rgba(var(--v-theme-on-surface), 0.56);
+  font-weight: 500;
+}
+
+.qr-step--active {
+  color: rgb(var(--v-theme-on-surface));
+  font-weight: 600;
+}
+
+.qr-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: rgba(var(--v-theme-on-surface), 0.12);
+  color: rgb(var(--v-theme-on-surface));
+}
+
+.qr-step--active .qr-step-num {
+  background: rgb(var(--v-theme-primary));
+  color: #ffffff;
+}
+
+/* 强制纯白容器，深浅色主题下均保证 115 App 秒扫 */
+.qr-white-box {
+  background: #ffffff !important;
+  padding: 16px;
+  border-radius: 12px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.qr-box-inner {
+  width: 228px;
+  height: 228px;
+  background: #ffffff !important;
+}
+
+.qr-box-hint {
+  font-size: 0.78rem;
+  color: #52525b;
+}
+
+.qr-img-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qr-img {
+  width: 228px;
+  height: 228px;
+  display: block;
   object-fit: contain;
-  border-radius: 6px;
-  background: #ffffff;
-  padding: 6px;
+  background: #ffffff !important;
+  image-rendering: pixelated;
+}
+
+.qr-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 8px;
+  text-align: center;
+  padding: 12px;
+}
+
+.qr-overlay-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #18181b;
+}
+
+.qr-fallback-box {
+  background: rgba(var(--v-theme-on-surface), 0.04);
+  border: 1px dashed rgba(var(--v-border-color), var(--v-border-opacity));
 }
 </style>

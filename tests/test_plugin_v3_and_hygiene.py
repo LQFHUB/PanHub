@@ -107,7 +107,7 @@ def test_plugin_instantiation_metadata_and_no_legacy_v2_attrs(monkeypatch, tmp_p
     monkeypatch.setenv("PANHUB_DATA_DIR", str(tmp_path / "data"))
     instance = PanHub()
     assert instance.plugin_name == "PanHub 网盘影视中枢"
-    assert instance.plugin_version == "0.2.0"
+    assert instance.plugin_version == "0.3.0"
     assert instance.plugin_author == "LQFHUB"
     assert instance.plugin_icon == "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
     assert instance.get_state() is False
@@ -152,10 +152,11 @@ def test_plugin_init_services_extensions_and_stop(plugin):
     assert isinstance(sidebar, list) and len(sidebar) == 3
     assert [item["nav_key"] for item in sidebar] == ["main", "search", "subscribe"]
     assert [(item["section"], item["permission"]) for item in sidebar] == [
-        ("system", "manage"),
+        ("discovery", "discovery"),
         ("discovery", "discovery"),
         ("subscribe", "subscribe"),
     ]
+    assert [item["title"] for item in sidebar] == ["影视榜单", "网盘搜索", "订阅管理"]
     assert not any(item.get("reserved") or item.get("disabled") for item in sidebar)
 
     meta = instance.get_dashboard_meta()
@@ -187,7 +188,13 @@ def test_plugin_init_services_extensions_and_stop(plugin):
         assert required in paths
     direct = [r for r in routes if r["path"] == "/direct-link/{token}"][0]
     assert direct["auth"] == "none"
-    assert all(r["auth"] == "bear" for r in routes if r["path"] != "/direct-link/{token}")
+    assert all(
+        r["auth"] == "bear"
+        for r in routes
+        if r["path"] not in {"/direct-link/{token}", "/poster-proxy"}
+    )
+    poster_route = [r for r in routes if r["path"] == "/poster-proxy"][0]
+    assert poster_route["auth"] == "none" and poster_route.get("allow_anonymous") is True
     assert all(callable(r["endpoint"]) for r in routes)
 
     cmd = instance.get_command()
@@ -213,7 +220,7 @@ def test_package_v3_json_and_dist_remote_entry(repo_root: Path):
     data = json.loads(package_path.read_text(encoding="utf-8"))
     assert set(data.keys()) == {"PanHub"}
     info = data["PanHub"]
-    assert info["version"] == PanHub.plugin_version == "0.2.0"
+    assert info["version"] == PanHub.plugin_version == "0.3.0"
     assert info["system_version"] == ">=3.1.0"
     assert info["release"] is False
     assert info["name"]
@@ -333,7 +340,7 @@ def test_api_accounts_masking_config_and_overview(plugin):
     overview = instance.api_overview()
     assert overview["code"] == 0
     data = overview["data"]
-    assert data["version"] == "0.2.0"
+    assert data["version"] == "0.3.0"
     assert data["accounts_total"] == 1
     assert data["accounts_valid"] == 1
     assert "assets" in data and "gateway" in data and "mediawarp" in data
@@ -342,7 +349,7 @@ def test_api_accounts_masking_config_and_overview(plugin):
     bad = instance.api_import_cookie("acc1", {"cookie": "UID=only"})
     assert bad["code"] == 4001
     assert bad["data"]["valid"] is False
-    missing = instance.api_import_cookie("missing", {"cookie": "UID=1; CID=2; SEID=3"})
+    missing = instance.api_import_cookie("missing", {"cookie": ""})
     assert missing["code"] == 4404
 
     ok = instance.api_import_cookie(
@@ -358,19 +365,23 @@ def test_api_accounts_masking_config_and_overview(plugin):
 
 def test_api_qr_login_flow_generate_poll_confirm_and_cancel(plugin):
     instance = plugin
+    # 离线单测注入本地状态机会话管理器，避免依赖真实网络
+    from panhub.providers.p115 import P115QRLoginManager
+    instance._qr_manager = P115QRLoginManager(offline=True)
+    instance._qr_context = {}
     generated = instance.api_generate_qr({"name": "扫码账号"})
     assert generated["code"] == 0
     data = generated["data"]
     session_id = data["session_id"]
     new_account_id = data["account_id"]
-    assert data["status"] == "pending"
+    assert data["status"] == "waiting"
     assert data["qr_content"]
     assert data["expires_at"] > 0
 
     # 初始轮询仍为 pending
     pending = instance.api_poll_qr(session_id)
     assert pending["code"] == 0
-    assert pending["data"]["status"] == "pending"
+    assert pending["data"]["status"] == "waiting"
 
     # 模拟扫码并确认登录（本地状态机，无需真实网络）
     instance._qr_manager.mark_scanned(session_id)
@@ -403,7 +414,7 @@ def test_api_qr_login_flow_generate_poll_confirm_and_cancel(plugin):
     # 不存在会话
     nonexistent = instance.api_poll_qr("no-such-session")
     assert nonexistent["code"] == 0
-    assert nonexistent["data"]["status"] == "failed"
+    assert nonexistent["data"]["status"] == "error"
 
 
 def test_api_checkin_and_history_offline(plugin, monkeypatch):
