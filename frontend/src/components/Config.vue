@@ -50,7 +50,7 @@
       <v-tabs
         v-model="activeTab"
         color="primary"
-        density="compact"
+        height="46"
         class="px-2"
         show-arrows
       >

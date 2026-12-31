@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.6.1`
+- 插件版本：`0.6.2`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -229,7 +229,11 @@ print('PanHub self-check OK')
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 
-### v0.6.1 设置面板滚动布局修复（当前版本 0.6.1）
+### v0.6.2 设置面板顶部 Tab 栏布局修复（当前版本 0.6.2）
+
+- **彻底修复设置面板顶部 Tab 栏被压扁及紫色指示条被裁切**：移除 `<v-tabs>` 的 `density="compact"` 高度冲突，统一 `.panhub-modal-tabs`、`.v-tabs`、`.v-slide-group__container` 与 `.v-tab` 高度为 `46px`（`flex: 0 0 auto !important; z-index: 2`），确保激活态 `2.5px` 底部指示条完整可见、文字图标居中舒展，且与下方滚动内容区零重叠
+
+### v0.6.1 设置面板滚动布局修复
 
 - **彻底修复插件设置面板无法向下滚动**：修复 Vuetify 3 `.v-card`（`display: block`）及 `.v-dialog > .v-overlay__content > .v-card`（`overflow-y: auto; flex: 1 1 100%`）在宿主 `v-dialog` / 异步样式加载场景下覆盖 `.panhub-modal-shell` 导致的 flex 高度链条断裂、内容被截断与无法滚动问题
 - **加固全站模态弹窗滚动链**：为 `.panhub-modal-shell` / `.panhub-modal-body` / `.v-window` 与 `DirectoryPickerDialog` 增加显式 flex 优先级、`min-height: 0`、`overscroll-behavior: contain` 与底部留白，支持切 Tab 自动回顶，并为配置/概览内嵌子弹窗补齐 `scrollable` 支持

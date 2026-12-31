@@ -463,13 +463,44 @@
 .panhub-modal-shell > .panhub-modal-tabs,
 .panhub-modal-tabs {
   flex: 0 0 auto !important;
+  flex-shrink: 0 !important;
+  position: relative;
+  z-index: 2;
+  min-height: 46px;
+  background-color: rgb(var(--v-theme-surface));
   border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   box-sizing: border-box;
+}
+
+.panhub-modal-tabs .v-tabs {
+  --v-tabs-height: 46px !important;
+  height: 46px !important;
+  min-height: 46px !important;
+}
+
+.panhub-modal-tabs .v-slide-group__container,
+.panhub-modal-tabs .v-slide-group__content {
+  height: 46px !important;
+  min-height: 46px !important;
+  align-items: stretch;
+}
+
+.panhub-modal-tabs .v-tab {
+  height: 46px !important;
+  min-height: 46px !important;
+  line-height: 1.4;
+}
+
+.panhub-modal-tabs .v-tab .v-tab__slider {
+  height: 2.5px !important;
+  bottom: 0 !important;
 }
 
 .panhub-modal-shell > .panhub-modal-body,
 .panhub-modal-body {
   flex: 1 1 0% !important;
+  position: relative;
+  z-index: 1;
   min-height: 0 !important;
   min-width: 0;
   overflow-y: auto !important;
@@ -704,12 +735,13 @@
 
 /* 2.3 Tab、按钮、Chip 与分组卡片 */
 .panhub-ui .v-tabs {
-  --v-tabs-height: 42px;
+  --v-tabs-height: 46px;
+  height: var(--v-tabs-height);
 }
 
 .panhub-ui .v-tab {
-  min-height: 42px;
-  height: 42px;
+  min-height: var(--v-tabs-height, 46px);
+  height: var(--v-tabs-height, 46px);
   font-size: 14px;
   font-weight: 500;
   letter-spacing: 0;
