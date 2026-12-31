@@ -1,13 +1,13 @@
 # PanHub（网盘影视中枢）
 
-PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分）；v0.3.0 彻底修复 115 免依赖多终端扫码登录，新增侧边栏「影视榜单大厅」，并全面重构配置页、概览页与侧边栏信息架构；v0.4.x 修复 115 签到、目录选择器、宿主日志桥接与 Emby 复用；v0.5.0 完成全量实机端到端协议根治（115 路径解析 / 加密直链流式代理 / 签到数字 UID / 生活事件 `behavior/detail`、MediaWarp 0.1.12 真实 Schema 与 `-config`、PanSou 与宿主 Emby 私网放行、豆瓣/TMDB 多维筛选与连续分页）及 MoviePilot「探索」风格 5–7 列紧凑海报墙与全站 UX 重构；v0.6.0 修复 115 路径分隔符清洗与重名消歧，并落地 Phase 3 多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。
+PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 内置 115 网盘驱动，提供多账号管理、扫码 / Cookie 登录、每日签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou / Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣 / TMDB 榜单订阅（年份区间 + 最低评分）；v0.3.0 彻底修复 115 免依赖多终端扫码登录，新增侧边栏「影视榜单大厅」，并全面重构配置页、概览页与侧边栏信息架构；v0.4.x 修复 115 签到、目录选择器、宿主日志桥接与 Emby 复用；v0.5.0 完成全量实机端到端协议根治（115 路径解析 / 加密直链流式代理 / 签到数字 UID / 生活事件 `behavior/detail`、MediaWarp 0.1.12 真实 Schema 与 `-config`、PanSou 与宿主 Emby 私网放行、豆瓣/TMDB 多维筛选与连续分页）及 MoviePilot「探索」风格 5–7 列紧凑海报墙与全站 UX 重构；v0.6.0 修复 115 路径分隔符清洗与重名消歧，并落地 Phase 3 多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）；v0.7.0 修复 302 直连播放：STRM 使用跨重启稳定签名标识、播放时按实际播放器 UA 通过 115 官方客户端加密接口换取短时 CDN 地址并纯 302 直连（不再静默切换到 NAS 流式中转），修复旧过期 STRM 增量同步跳过，并自动补齐内置 MediaWarp `HTTPStrm.FinalURL` 与已配置 STRM/硬链路径 `PrefixList`。
 
 - 许可证：**GPL-3.0-or-later**（完整文本见 [`LICENSE`](LICENSE)，第三方致谢见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)）
 - Phase 1 架构与接口契约：[`docs/PHASE1_DESIGN.md`](docs/PHASE1_DESIGN.md)
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.6.2`
+- 插件版本：`0.7.0`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -229,7 +229,16 @@ print('PanHub self-check OK')
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 
-### v0.6.2 设置面板顶部 Tab 栏布局修复（当前版本 0.6.2）
+### v0.7.0 302 直连播放修复（当前版本 0.7.0）
+
+- **STRM 长期稳定签名标识**：`build_strm_url` / STRM 同步默认写入 v2 HMAC-SHA256 签名标识（不含短时 `exp`），跨重启、超过旧 `token_ttl_seconds=300` 期限仍可播放；签名校验、篡改拒绝、`sign_secret` 轮换撤销与账号禁用撤销全部保留。旧 v1 短时 token 仍兼容读取，`/direct-link/issue` 仍签发短时调试 token。
+- **播放时按真实播放器 UA 取链**：`/direct-link/{token}` 解析时读取请求头 `User-Agent`（缺省回退网关配置 UA），按 UA 分别缓存，再调用 115 官方 Android 客户端加密下载接口（`proapi.115.com/android/2.0/ufile/download`，与 P115StrmHelper 同源）换取短时 CDN 地址；返回地址不携带登录 Cookie，客户端 302 跟随即可从 115 CDN 获得真实视频字节。
+- **禁止静默中转**：默认接口只做 302 重定向；若上游返回仍需 Cookie/固定 UA 绑定的地址，明确返回 `5021` 错误，不再静默切换到服务端流式代理（仅显式 `format/mode=proxy` 调试模式保留）。
+- **旧 STRM 自动修复**：同步写入前识别旧 v1、已过期、旧格式或验签失败的 PanHub 托管链接，即使 `conflict=newer` 或 `conflict=skip` 也不再跳过，自动重写为当前稳定标识；外部非 PanHub URL 不受影响。
+- **MediaWarp 开箱可用**：默认 `HTTPStrm.FinalURL=true`，自动收集 `strm_mappings[].local_path` 与 `cascade_delete.hardlink_roots` 并合并既有/覆盖前缀写入 `HTTPStrm.PrefixList`；默认保持 `Web.ExternalPlayerUrl=true` 与 `Web.VideoTogether=true`。
+- **正式库迁移方式**：升级到 v0.7.0 后，无需手工改库；对既有 STRM 目录执行一次全量同步（`force` 或不开启 `conflict=skip` 时自动重写）即可把旧 v1/过期 `direct-link` URL 升级为 v2 稳定标识，增量同步/生活事件命中同一文件时也会自动重写。建议先在测试目录验证，再在低峰期对正式电影/剧集映射执行；不要手工删除库文件，同步只改写 PanHub 托管的 `.strm`。
+
+### v0.6.2 设置面板顶部 Tab 栏布局修复
 
 - **彻底修复设置面板顶部 Tab 栏被压扁及紫色指示条被裁切**：移除 `<v-tabs>` 的 `density="compact"` 高度冲突，统一 `.panhub-modal-tabs`、`.v-tabs`、`.v-slide-group__container` 与 `.v-tab` 高度为 `46px`（`flex: 0 0 auto !important; z-index: 2`），确保激活态 `2.5px` 底部指示条完整可见、文字图标居中舒展，且与下方滚动内容区零重叠
 

@@ -107,7 +107,7 @@ try:  # 相对导入（作为插件包加载）
         resolve_effective_emby,
     )
     from .core.models import ChartsConfig, NotifyConfig, SearchConfig, SubscriptionsConfig, TransferConfig
-    from .gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed
+    from .gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed, collect_mediawarp_prefixes
     from .providers.p115 import (
         P115Provider,
         P115QRLoginManager,
@@ -174,7 +174,7 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         resolve_effective_emby,
     )
     from core.models import ChartsConfig, NotifyConfig, SearchConfig, SubscriptionsConfig, TransferConfig
-    from gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed
+    from gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed, collect_mediawarp_prefixes
     from providers.p115 import (
         P115Provider,
         P115QRLoginManager,
@@ -501,7 +501,7 @@ class PanHub(_PluginBase):
         "Phase 3 新增多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.6.2"
+    plugin_version = "0.7.0"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -623,6 +623,7 @@ class PanHub(_PluginBase):
             )
             self._mediawarp = MediaWarpManager(
                 _field(self._config, "mediawarp", None),
+                prefixes=collect_mediawarp_prefixes(self._config),
                 logger=_LOGGER,
             )
             self._cascade_delete = CascadeDeleteService(
@@ -3414,7 +3415,21 @@ class PanHub(_PluginBase):
             return self._json_response(self._err("账号不存在或已禁用", 403), 403)
         if str(_field(account, "provider", "p115") or "p115") != provider_id:
             return self._json_response(self._err("账号与网盘类型不匹配", 403), 403)
-        user_agent = str(_field(gateway_cfg, "user_agent", "") or "").strip() or None
+        req_headers: Dict[str, str] = {}
+        if isinstance(headers, dict):
+            req_headers.update({str(k): str(v) for k, v in headers.items()})
+        if request is not None:
+            try:
+                raw_req_headers = getattr(request, "headers", None) or {}
+                for key, value in dict(raw_req_headers).items():
+                    req_headers.setdefault(str(key), str(value))
+            except Exception:
+                pass
+        lower_req_headers = {str(k).lower(): str(v) for k, v in req_headers.items()}
+        # 按实际播放器 UA 取链；请求未携带 UA 时才回退到网关配置 UA。
+        request_user_agent = str(lower_req_headers.get("user-agent") or "").strip()
+        configured_user_agent = str(_field(gateway_cfg, "user_agent", "") or "").strip()
+        user_agent = request_user_agent or configured_user_agent or None
         try:
             link = gateway.resolve_direct_link(
                 provider_id,
@@ -3436,20 +3451,26 @@ class PanHub(_PluginBase):
             requires_proxy = bool(gateway.link_requires_proxy(link))
         except Exception:
             requires_proxy = bool(getattr(link, "requires_proxy", False))
+        force_proxy = fmt in {"proxy", "stream"} or mode_n in {"proxy", "stream"}
+        if requires_proxy and not force_proxy:
+            message = "直链仍依赖上游 Cookie/固定 UA 绑定，无法 302 直连；已禁用静默服务端中转"
+            return self._json_response(
+                self._err(message, 5021, {"requires_proxy": True, "direct": False}),
+                502,
+            )
         if fmt == "json":
             return self._ok(
                 {
                     "url": link_url,
                     "expires_at": getattr(link, "expires_at", None),
                     "user_agent": getattr(link, "user_agent", None),
+                    "request_user_agent": request_user_agent or None,
                     "headers": getattr(link, "headers", {}) or {},
                     "requires_proxy": requires_proxy,
                     "status_code": 302,
                 }
             )
-        force_redirect = fmt in {"redirect", "302"} or mode_n in {"redirect", "302"}
-        force_proxy = fmt in {"proxy", "stream"} or mode_n in {"proxy", "stream"}
-        use_proxy = force_proxy or (requires_proxy and not force_redirect)
+        use_proxy = force_proxy
         if not use_proxy:
             redirect_headers = {"Cache-Control": "no-store"}
             if RedirectResponse is not None:
@@ -3469,18 +3490,8 @@ class PanHub(_PluginBase):
                 }
             )
 
-        # 服务端流式代理：携带上游 Cookie + 签发 UA，透传 Range 并流式返回
-        req_headers: Dict[str, str] = {}
-        if isinstance(headers, dict):
-            req_headers.update({str(k): str(v) for k, v in headers.items()})
-        if request is not None:
-            try:
-                raw_req_headers = getattr(request, "headers", None) or {}
-                for key, value in dict(raw_req_headers).items():
-                    req_headers.setdefault(str(key), str(value))
-            except Exception:
-                pass
-        lower_req_headers = {str(k).lower(): str(v) for k, v in req_headers.items()}
+        # 仅显式 proxy/stream 调试模式才执行服务端流式代理；
+        # 默认绝不静默回退到 NAS 流量中转。
         if not range_header:
             range_header = lower_req_headers.get("range")
         method = "GET"
@@ -3725,16 +3736,30 @@ class PanHub(_PluginBase):
     def api_mediawarp_config_render(self, format: str = "yaml") -> Dict[str, Any]:
         """渲染脱敏后的 MediaWarp 配置预览文本。"""
         manager = getattr(self, "_mediawarp", None)
+        prefixes = collect_mediawarp_prefixes(self._config)
         if manager is None:
-            renderer = MediaWarpConfigRenderer(_field(self._config, "mediawarp", None))
+            renderer = MediaWarpConfigRenderer(
+                _field(self._config, "mediawarp", None),
+                prefixes=prefixes,
+            )
             text = renderer.render_preview()
         else:
             try:
                 text = manager.render_config(mask_sensitive=True)
             except Exception:
-                renderer = manager.renderer if hasattr(manager, "renderer") else MediaWarpConfigRenderer(_field(self._config, "mediawarp", None))
+                renderer = (
+                    manager.renderer
+                    if hasattr(manager, "renderer")
+                    else MediaWarpConfigRenderer(
+                        _field(self._config, "mediawarp", None),
+                        prefixes=prefixes,
+                    )
+                )
                 text = renderer.render_preview()
-        digest = MediaWarpConfigRenderer(_field(self._config, "mediawarp", None)).config_hash(text)
+        digest = MediaWarpConfigRenderer(
+            _field(self._config, "mediawarp", None),
+            prefixes=prefixes,
+        ).config_hash(text)
         return self._ok({"yaml": text, "content": text, "config_hash": digest, "masked": True})
 
     def api_mediawarp_config_apply(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

@@ -141,6 +141,69 @@ def _render_yaml_lines(data: Any, indent: int = 0, *, mask_sensitive: bool = Fal
     return [f"{prefix}{_yaml_scalar(data)}"]
 
 
+def normalize_mediawarp_prefixes(prefixes: Any) -> list[str]:
+    """规范化 MediaWarp HTTPStrm PrefixList 路径并去重保序。"""
+    result: list[str] = []
+    if prefixes is None:
+        return result
+    if isinstance(prefixes, (str, Path)):
+        values = [prefixes]
+    else:
+        try:
+            values = list(prefixes)
+        except TypeError:
+            values = [prefixes]
+    for raw in values:
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if not text or not text.startswith("/"):
+            continue
+        if len(text) > 1:
+            text = text.rstrip("/")
+        if text == "/":
+            # 根路径会匹配所有流量，不作为自动前缀写入
+            continue
+        if text not in result:
+            result.append(text)
+    return result
+
+
+def collect_mediawarp_prefixes(config: Any) -> list[str]:
+    """从 PanHub 全局配置收集已配置的 STRM 本地路径与硬链接根目录。
+
+    供内置 MediaWarp 的 ``HTTPStrm.PrefixList`` 自动补齐，确保 MediaWarp 能
+    识别 PanHub 生成的 STRM 目录以及硬链接/媒体库路径并触发 302。
+    """
+    prefixes: list[str] = []
+    if config is None:
+        return prefixes
+    mappings = _cfg_value(config, "strm_mappings", []) or []
+    if isinstance(mappings, (str, dict)):
+        mappings = [mappings]
+    for mapping in mappings:
+        if isinstance(mapping, dict):
+            raw = mapping.get("local_path") or mapping.get("local_strm_dir") or mapping.get("local_dir")
+        else:
+            raw = getattr(mapping, "local_path", None)
+        if raw:
+            prefixes.append(raw)
+    cascade = _cfg_value(config, "cascade_delete", None)
+    if cascade is not None:
+        roots = _cfg_value(cascade, "hardlink_roots", []) or []
+        if isinstance(roots, str):
+            roots = [roots]
+        prefixes.extend(roots or [])
+    # 兼容直接传入包含 PanHub 全局字段的字典/对象的场景
+    for key in ("hardlink_roots", "strm_prefixes", "mediawarp_prefixes"):
+        extra = _cfg_value(config, key, None)
+        if isinstance(extra, str):
+            extra = [extra]
+        if isinstance(extra, (list, tuple)):
+            prefixes.extend(extra)
+    return normalize_mediawarp_prefixes(prefixes)
+
+
 class MediaWarpConfigRenderer:
     """MediaWarp 通用 ``config.yaml`` 纯文本渲染器（无 PyYAML 也可工作）。"""
 
@@ -150,11 +213,16 @@ class MediaWarpConfigRenderer:
         *,
         host_servers: Any = _UNSET,
         emby_resolver: Optional[Callable[[Any], dict[str, Any]]] = None,
+        prefixes: Optional[Any] = None,
     ) -> None:
-        """保存配置对象并初始化宿主 Emby 解析能力。"""
+        """保存配置对象并初始化宿主 Emby 解析能力与自动 STRM 前缀。"""
         self.config = config
         self.host_servers = host_servers
         self.emby_resolver = emby_resolver
+        if prefixes is None:
+            self.prefixes = collect_mediawarp_prefixes(config)
+        else:
+            self.prefixes = normalize_mediawarp_prefixes(prefixes)
 
     def resolve_emby(self) -> dict[str, Any]:
         """解析当前生效的 Emby 配置（默认复用宿主，可被自定义覆盖）。"""
@@ -213,7 +281,7 @@ class MediaWarpConfigRenderer:
                 "FanartShow": True,
                 "ExternalPlayerUrl": True,
                 "Danmaku": False,
-                "VideoTogether": False,
+                "VideoTogether": True,
             },
             "ClientFilter": {
                 "Enable": False,
@@ -223,8 +291,8 @@ class MediaWarpConfigRenderer:
             "HTTPStrm": {
                 "Enable": True,
                 "TransCode": False,
-                "FinalURL": False,
-                "PrefixList": [],
+                "FinalURL": True,
+                "PrefixList": list(self.prefixes),
             },
             "AlistStrm": {
                 "Enable": False,
@@ -299,8 +367,12 @@ class MediaWarpConfigRenderer:
                 raw = legacy_custom.get(legacy_key)
                 if isinstance(raw, dict):
                     raw = raw.get("enable", raw.get("Enable"))
-                if raw is not None:
-                    target["Web"][new_key] = MediaWarpConfigRenderer._bool(raw, False)
+                if raw is None:
+                    continue
+                # 旧版模板默认把外置播放器/共同观影写为 false，属于历史默认值而非用户显式关闭；
+                # 仅在显式开启时迁移，默认保持 v0.7.0 的 true 能力；需要关闭时使用真实 Web 字段。
+                if MediaWarpConfigRenderer._bool(raw, False):
+                    target["Web"][new_key] = True
         # 扁平兼容字段
         if "listen_port" in overrides:
             try:
@@ -328,7 +400,15 @@ class MediaWarpConfigRenderer:
     ) -> dict[str, Any]:
         """合并默认模板、既有真实配置、配置内 overrides 与调用方 overrides。"""
         merged = self.default_config()
+        existing_prefixes: list[Any] = []
         if isinstance(existing, dict) and existing:
+            existing_http = existing.get("HTTPStrm")
+            if isinstance(existing_http, dict):
+                raw_existing_prefixes = existing_http.get("PrefixList")
+                if isinstance(raw_existing_prefixes, (list, tuple, set)):
+                    existing_prefixes.extend(raw_existing_prefixes)
+                elif isinstance(raw_existing_prefixes, str):
+                    existing_prefixes.append(raw_existing_prefixes)
             # 仅迁移真实 schema（或部分真实顶层键），保留用户已有配置
             real_top_keys = {"Port", "MediaServer", "Logger", "Web", "ClientFilter", "HTTPStrm", "AlistStrm", "Subtitle"}
             if any(key in existing for key in real_top_keys):
@@ -362,8 +442,37 @@ class MediaWarpConfigRenderer:
             return None
 
         configured = _cfg_value(self.config, "overrides", {})
-        merge_real(configured if isinstance(configured, dict) else None)
-        merge_real(overrides if isinstance(overrides, dict) else None)
+        configured_dict = configured if isinstance(configured, dict) else None
+        call_overrides_dict = overrides if isinstance(overrides, dict) else None
+        merge_real(configured_dict)
+        merge_real(call_overrides_dict)
+
+        # 补齐 HTTPStrm 302 必需项：FinalURL 默认强制开启（除非调用方显式覆盖），
+        # PrefixList 合并自动收集的 STRM/硬链路径与既有/覆盖配置中的前缀。
+        http_strm = merged.setdefault("HTTPStrm", {})
+        if not isinstance(http_strm, dict):
+            http_strm = {}
+            merged["HTTPStrm"] = http_strm
+        explicit_final: Optional[bool] = None
+        for source in (configured_dict, call_overrides_dict):
+            if not isinstance(source, dict):
+                continue
+            section = source.get("HTTPStrm")
+            if isinstance(section, dict) and "FinalURL" in section:
+                explicit_final = self._bool(section.get("FinalURL"), True)
+        http_strm["FinalURL"] = True if explicit_final is None else explicit_final
+        combined_prefixes: list[Any] = []
+        for source in (
+            self.prefixes,
+            collect_mediawarp_prefixes(self.config),
+            existing_prefixes,
+            http_strm.get("PrefixList"),
+        ):
+            if isinstance(source, str):
+                combined_prefixes.append(source)
+            elif isinstance(source, (list, tuple, set)):
+                combined_prefixes.extend(source)
+        http_strm["PrefixList"] = normalize_mediawarp_prefixes(combined_prefixes)
         effective = self.resolve_emby()
         if effective.get("source") in ("host", "custom") and effective.get("host"):
             emby_host = str(effective.get("host") or "").strip().rstrip("/")
@@ -433,6 +542,7 @@ class MediaWarpManager:
         renderer: Optional[MediaWarpConfigRenderer] = None,
         host_servers: Any = _UNSET,
         emby_resolver: Optional[Callable[[Any], dict[str, Any]]] = None,
+        prefixes: Optional[Any] = None,
         http_probe: Optional[Callable[..., Any]] = None,
         process_factory: Optional[Callable[..., Any]] = None,
         health_timeout: float = 2.0,
@@ -446,8 +556,14 @@ class MediaWarpManager:
     ) -> None:
         """初始化托管器配置、探测函数与进程管理状态。"""
         self.config = config
+        self.prefixes = normalize_mediawarp_prefixes(
+            prefixes if prefixes is not None else collect_mediawarp_prefixes(config)
+        )
         self.renderer = renderer or MediaWarpConfigRenderer(
-            config, host_servers=host_servers, emby_resolver=emby_resolver
+            config,
+            host_servers=host_servers,
+            emby_resolver=emby_resolver,
+            prefixes=self.prefixes,
         )
         self.enabled = _cfg_bool(config, "enabled", False)
         # 统一内置托管：缺失 managed 时默认 True，显式 false 仍向后兼容不自动拉起进程。

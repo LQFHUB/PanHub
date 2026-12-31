@@ -997,7 +997,7 @@
               </div>
               <div class="ph-switch-row__control">
                 <v-switch
-                  v-model="form.mediawarp.overrides.custom.external_player"
+                  v-model="form.mediawarp.overrides.Web.ExternalPlayerUrl"
                   color="primary"
                   density="compact"
                   inset
@@ -1014,7 +1014,7 @@
               </div>
               <div class="ph-switch-row__control">
                 <v-switch
-                  v-model="form.mediawarp.overrides.custom.video_together"
+                  v-model="form.mediawarp.overrides.Web.VideoTogether"
                   color="primary"
                   density="compact"
                   inset

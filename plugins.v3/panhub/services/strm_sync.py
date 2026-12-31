@@ -787,11 +787,18 @@ class StrmSyncService:
         )
 
     def _is_same_gateway_target(self, existing: str, new_url: str) -> bool:
-        """判断两条 STRM URL 是否指向同一网盘文件（忽略 token 的 exp/nonce 差异）。"""
+        """判断两条 STRM URL 是否指向同一网盘文件且无需升级格式。
+
+        仅当既有 URL 已是当前密钥签名的 v2 稳定标识时才允许跳过重写；
+        旧 v1/已过期/非法签名/旧格式 URL 必须重写为新的稳定标识。
+        """
         parse = getattr(self.gateway, "parse_token", None)
         if not callable(parse):
             return False
         try:
+            upgrade_check = getattr(self.gateway, "strm_url_needs_upgrade", None)
+            if callable(upgrade_check) and upgrade_check(existing):
+                return False
             old_payload = parse(existing, verify=False)
             new_payload = parse(new_url, verify=False)
         except Exception:
@@ -802,6 +809,24 @@ class StrmSyncService:
             old_payload.get(key) == new_payload.get(key)
             for key in ("p", "a", "f", "pc")
         )
+
+    def _is_stale_managed_strm(self, path: Path) -> bool:
+        """判断现有 STRM 是否为需要升级/重新签名的托管网关旧链接。"""
+        try:
+            if not path.exists() or path.is_dir():
+                return False
+            existing = path.read_text(encoding="utf-8").strip()
+        except Exception:
+            return False
+        if not existing:
+            return False
+        check = getattr(self.gateway, "strm_url_needs_upgrade", None)
+        if callable(check):
+            try:
+                return bool(check(existing))
+            except Exception:
+                return False
+        return False
 
     def _write_strm(
         self,
@@ -822,9 +847,16 @@ class StrmSyncService:
                 existing = target.read_text(encoding="utf-8").strip()
             except Exception:
                 existing = ""
-            if conflict == "skip":
+            upgrade_check = getattr(self.gateway, "strm_url_needs_upgrade", None)
+            stale_managed = False
+            if existing and callable(upgrade_check):
+                try:
+                    stale_managed = bool(upgrade_check(existing))
+                except Exception:
+                    stale_managed = False
+            if conflict == "skip" and not stale_managed:
                 return "skipped"
-            if conflict == "newer" and cloud_mtime is not None:
+            if conflict == "newer" and cloud_mtime is not None and not stale_managed:
                 try:
                     if target.stat().st_mtime > float(cloud_mtime):
                         return "skipped"
@@ -832,7 +864,8 @@ class StrmSyncService:
                     pass
             if existing == url.strip():
                 return "skipped"
-            # gateway_302 每次签发 token 的 exp/nonce 不同，但指向同一资产时视为未变化，跳过重写
+            # v2 稳定 token 的 nonce 不同但指向同一资产时视为未变化，跳过重写；
+            # 旧 v1/过期/非法签名已由 _is_same_gateway_target 判定为必须升级重写。
             if existing and self._is_same_gateway_target(existing, url.strip()):
                 return "skipped"
             if not dry_run:
@@ -1008,7 +1041,12 @@ class StrmSyncService:
                         )
                         resolved_key = str(target.resolve(strict=False))
                         expected_paths.add(resolved_key)
-                        if target.exists() and info["conflict"] == "skip" and not force:
+                        if (
+                            target.exists()
+                            and info["conflict"] == "skip"
+                            and not force
+                            and not self._is_stale_managed_strm(target)
+                        ):
                             summary["skipped"] += 1
                             self._upsert_asset(
                                 provider_id, account_id, info, cloud_file, str(target), cloud_path, version,

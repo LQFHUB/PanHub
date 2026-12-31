@@ -227,20 +227,27 @@ def test_models_cid_fields_persist_and_compat_alias():
 # ---------------------------------------------------------------------------
 # B. 302 直链与流式代理
 # ---------------------------------------------------------------------------
-def test_p115_direct_link_get_reads_top_level_file_url_and_set_cookie():
+def test_p115_direct_link_android_endpoint_rsa_post_and_player_ua(monkeypatch):
     cookie_name = "a" * 32
     cookie_value = "b" * 32
     calls: list[dict[str, Any]] = []
 
+    monkeypatch.setattr(
+        "panhub.providers.p115.provider.rsa_encrypt",
+        lambda data: b"ENCRYPTED_ANDROID_REQ",
+    )
+    monkeypatch.setattr(
+        "panhub.providers.p115.provider.rsa_decrypt",
+        lambda data: json.dumps(
+            {"url": "https://cdn.offline.invalid/file", "file_name": "movie.mkv"}
+        ).encode(),
+    )
+
     def handler(method, url, *, params=None, data=None, headers=None, timeout=None):
-        calls.append({"method": method, "params": params, "headers": headers})
+        calls.append({"method": method, "url": url, "params": params, "data": data, "headers": headers})
         return TransportResponse(
             status_code=200,
-            data={
-                "state": True,
-                "file_url": "https://cdn.offline.invalid/file",
-                "file_expire_time": 1999999999,
-            },
+            data={"state": True, "data": "ENCRYPTED_ANDROID_RESP"},
             headers={"set-cookie": f"{cookie_name}={cookie_value}; Path=/"},
         )
 
@@ -249,30 +256,31 @@ def test_p115_direct_link_get_reads_top_level_file_url_and_set_cookie():
                       is_dir=False, size=1024, pickcode="pc-small")
     link = provider.get_direct_link(_session(), cloud, user_agent="ExactUA/1.0")
     assert link.url == "https://cdn.offline.invalid/file"
-    assert link.expires_at == 1999999999
     assert link.user_agent == "ExactUA/1.0"
-    assert link.headers["User-Agent"] == "ExactUA/1.0"
-    assert cookie_name in link.cookies and link.cookies[cookie_name] == cookie_value
-    assert f"{cookie_name}={cookie_value}" in link.headers["Cookie"]
-    assert link.requires_proxy is True
-    assert calls[0]["method"] == "GET"
-    assert calls[0]["params"] == {"pickcode": "pc-small", "local": 1}
-    assert "file_id" not in calls[0]["params"]
-    assert "user_agent" not in calls[0]["params"]
+    assert link.headers == {"User-Agent": "ExactUA/1.0"}
+    assert link.cookies == {}
+    assert link.requires_proxy is False
+    assert calls and len(calls) == 1
+    assert calls[0]["method"] == "POST"
+    assert calls[0]["url"] == "http://proapi.115.com/android/2.0/ufile/download"
+    assert calls[0]["data"] == {"data": "ENCRYPTED_ANDROID_REQ"}
+    assert calls[0]["headers"]["User-Agent"] == "ExactUA/1.0"
 
 
-def test_p115_direct_link_large_file_uses_rsa_post_and_decrypts_response(monkeypatch):
+def test_p115_direct_link_large_file_uses_rsa_post_and_rejects_decrypt_failure(monkeypatch):
     calls: list[dict[str, Any]] = []
+    decrypt_ok = {"value": True}
 
-    def fake_encrypt(data):
-        calls.append({"encrypt_input": data if isinstance(data, bytes) else str(data)})
-        return b"ENCRYPTED_REQ"
+    monkeypatch.setattr(
+        "panhub.providers.p115.provider.rsa_encrypt",
+        lambda data: b"ENCRYPTED_REQ",
+    )
 
     def fake_decrypt(data):
-        assert data == "ENCRYPTED_RESP"
-        return json.dumps({"file_url": "https://cdn.offline.invalid/large"}).encode()
+        if not decrypt_ok["value"]:
+            raise ValueError("bad cipher")
+        return json.dumps({"url": "https://cdn.offline.invalid/large"}).encode()
 
-    monkeypatch.setattr("panhub.providers.p115.provider.rsa_encrypt", fake_encrypt)
     monkeypatch.setattr("panhub.providers.p115.provider.rsa_decrypt", fake_decrypt)
 
     def handler(method, url, *, params=None, data=None, headers=None, timeout=None):
@@ -288,14 +296,15 @@ def test_p115_direct_link_large_file_uses_rsa_post_and_decrypts_response(monkeyp
                       is_dir=False, size=300 * 1024 * 1024, pickcode="pc-large")
     link = provider.get_direct_link(_session(), cloud, user_agent="ExactUA/2.0")
     assert link.url == "https://cdn.offline.invalid/large"
-    post_call = next(call for call in calls if call.get("method") == "POST")
-    assert post_call["data"]["data"] == "ENCRYPTED_REQ"
-    payload = json.loads(calls[0]["encrypt_input"].decode("utf-8"))
-    assert payload == {"pickcode": "pc-large", "local": 1}
-    assert link.requires_proxy is True
-    # request ciphertext length/format sanity
-    enc = rsa_encrypt(b"{}")
-    assert isinstance(enc, bytes) and enc
+    assert len(calls) == 1 and calls[0]["method"] == "POST"
+    assert calls[0]["data"] == {"data": "ENCRYPTED_REQ"}
+    assert link.requires_proxy is False
+    assert link.cookies == {}
+    assert link.headers == {"User-Agent": "ExactUA/2.0"}
+
+    decrypt_ok["value"] = False
+    with pytest.raises(ProviderError, match="解密校验失败"):
+        provider.get_direct_link(_session(), cloud, user_agent="ExactUA/2.0")
 
 
 def test_direct_link_proxy_headers_and_streaming_response(monkeypatch, tmp_path: Path):
@@ -374,8 +383,17 @@ def test_direct_link_proxy_headers_and_streaming_response(monkeypatch, tmp_path:
         instance._gateway.open_stream = fake_open  # type: ignore[method-assign]
         monkeypatch.setattr(panhub_module, "StreamingResponse", FakeStreamingResponse)
         token = instance.api_issue_direct_link({"account_id": "acc1", "file_id": "f1"})["data"]["token"]
+        refused = instance.api_direct_link(
+            token,
+            request=SimpleNamespace(method="GET", headers={"Range": "bytes=0-99", "Accept": "*/*"},
+                                    client=SimpleNamespace(host="192.168.1.10")),
+        )
+        assert isinstance(refused, dict)
+        assert refused["code"] == 5021
+        assert "无法 302 直连" in refused["msg"]
         response = instance.api_direct_link(
             token,
+            mode="proxy",
             request=SimpleNamespace(method="GET", headers={"Range": "bytes=0-99", "Accept": "*/*"},
                                     client=SimpleNamespace(host="192.168.1.10")),
         )
@@ -390,8 +408,7 @@ def test_direct_link_proxy_headers_and_streaming_response(monkeypatch, tmp_path:
         # 显式要求纯 302 重定向仍返回重定向模式
         redirect = instance.api_direct_link(token, format="redirect")
         assert isinstance(redirect, dict)
-        assert redirect["code"] == 0 and redirect["data"]["status_code"] == 302
-        assert redirect["data"]["redirect"] is True
+        assert redirect["code"] == 5021
         assert instance._gateway.open_stream == fake_open
         instance._gateway.open_stream = original_open  # type: ignore[method-assign]
     finally:
@@ -1103,36 +1120,29 @@ def test_h1_get_config_masks_mediawarp_media_server_auth_and_nested_password(mon
         instance.stop_service()
 
 
-def test_h2_115_get_errno_50028_falls_back_to_rsa_post(monkeypatch):
+def test_h2_115_direct_link_error_is_explicit_without_silent_fallback(monkeypatch):
     calls: list[dict[str, Any]] = []
 
     monkeypatch.setattr(
         "panhub.providers.p115.provider.rsa_encrypt",
         lambda data: b"ENCRYPTED_LIMIT_REQ",
     )
-    monkeypatch.setattr(
-        "panhub.providers.p115.provider.rsa_decrypt",
-        lambda data: json.dumps({"file_url": "https://cdn.offline.invalid/fallback"}).encode(),
-    )
 
     def handler(method, url, *, params=None, data=None, headers=None, timeout=None):
-        calls.append({"method": method, "params": params, "data": data})
-        if method == "GET":
-            return {
-                "state": False,
-                "errno": 50028,
-                "error": "文件大小超出限制，请使用115电脑端下载",
-            }
-        return TransportResponse(status_code=200, data={"state": True, "data": "ENCRYPTED_LIMIT_RESP"})
+        calls.append({"method": method, "url": url, "data": data})
+        return {
+            "state": False,
+            "errno": 50028,
+            "error": "文件大小超出限制",
+        }
 
     provider = _p115_provider(MockTransport(handler))
     cloud = CloudFile(provider="p115", file_id="f-big", parent_id=None, name="big.mkv",
                       is_dir=False, size=None, pickcode="pc-big")
-    link = provider.get_direct_link(_session(), cloud, user_agent="ExactUA/3.0")
-    assert link.url == "https://cdn.offline.invalid/fallback"
-    assert [call["method"] for call in calls] == ["GET", "POST"]
-    assert calls[1]["data"] == {"data": "ENCRYPTED_LIMIT_REQ"}
-    assert link.requires_proxy is True
+    with pytest.raises(ProviderError, match="115 直链接口失败"):
+        provider.get_direct_link(_session(), cloud, user_agent="ExactUA/3.0")
+    assert len(calls) == 1 and calls[0]["method"] == "POST"
+    assert calls[0]["url"] == "http://proapi.115.com/android/2.0/ufile/download"
 
 
 def test_m1_find_by_path_fallback_reports_direct_parent_id():

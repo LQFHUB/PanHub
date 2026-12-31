@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover
 
 DEFAULT_ROUTE_PREFIX = "/api/v1/plugin/PanHub/direct-link"
 _TOKEN_VERSION = 1
+_STABLE_TOKEN_VERSION = 2
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -432,24 +433,33 @@ class DirectLinkGateway:
         expires_at: Optional[int] = None,
         nonce: Optional[str] = None,
         extra: Optional[dict[str, Any]] = None,
+        stable: bool = False,
     ) -> str:
-        """为指定资产签发带过期时间的 HMAC-SHA256 token。"""
+        """为指定资产签发 HMAC-SHA256 token。
+
+        默认签发带 ``exp`` 的短时 token（兼容旧调用与调试接口）；
+        ``stable=True`` 且未显式指定 TTL/过期时间时签发 v2 长期签名标识，
+        不含短时 exp，但保留 HMAC 验签与通过轮换密钥/禁用账号撤销的能力。
+        """
         now = self._now()
-        ttl = self.token_ttl_seconds if ttl_seconds is None else ttl_seconds
-        exp = int(expires_at) if expires_at is not None else int(now + int(ttl))
+        use_stable = bool(stable) and ttl_seconds is None and expires_at is None
         payload: dict[str, Any] = {
-            "v": _TOKEN_VERSION,
+            "v": _STABLE_TOKEN_VERSION if use_stable else _TOKEN_VERSION,
             "p": str(provider),
             "a": str(account_id),
             "f": str(file_id),
-            "exp": exp,
             "n": nonce or secrets.token_hex(8),
         }
+        if not use_stable:
+            ttl = self.token_ttl_seconds if ttl_seconds is None else ttl_seconds
+            exp = int(expires_at) if expires_at is not None else int(now + int(ttl))
+            payload["exp"] = exp
         if pickcode:
             payload["pc"] = str(pickcode)
-        ua_fp = _sha256_digest(user_agent)
-        if ua_fp:
-            payload["ua"] = ua_fp
+        if not use_stable:
+            ua_fp = _sha256_digest(user_agent)
+            if ua_fp:
+                payload["ua"] = ua_fp
         if extra:
             for key, value in extra.items():
                 if key not in payload:
@@ -473,8 +483,13 @@ class DirectLinkGateway:
         ttl_seconds: Optional[int] = None,
         expires_at: Optional[int] = None,
         extra: Optional[dict[str, Any]] = None,
+        stable: bool = True,
     ) -> str:
-        """生成可写入 ``.strm`` 文件的签名网关 URL。"""
+        """生成可写入 ``.strm`` 文件的签名网关 URL。
+
+        ``.strm`` 默认写入稳定的 v2 签名标识，跨重启/超过旧 300 秒 TTL 仍可播放；
+        播放时再按实际播放器 UA 换取短时 CDN 地址。显式传入 TTL 时仍生成短时 token。
+        """
         token = self.issue_token(
             provider,
             account_id,
@@ -484,6 +499,7 @@ class DirectLinkGateway:
             ttl_seconds=ttl_seconds,
             expires_at=expires_at,
             extra=extra,
+            stable=stable,
         )
         prefix = self.route_prefix
         base = str(base_url if base_url is not None else self.public_base_url or "").strip()
@@ -525,10 +541,13 @@ class DirectLinkGateway:
         payload = self._decode_payload(encoded_payload)
         if payload is None:
             return False
+        exp = payload.get("exp")
+        if exp is None:
+            # v2 稳定签名标识无短时过期时间，仅在签名合法时长期有效
+            return payload.get("v") == _STABLE_TOKEN_VERSION
+        if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+            return False
         if check_expiry:
-            exp = payload.get("exp")
-            if not isinstance(exp, (int, float)) or isinstance(exp, bool):
-                return False
             current = self._now() if now is None else float(now)
             if exp <= current:
                 return False
@@ -571,11 +590,15 @@ class DirectLinkGateway:
                 if probe is None:
                     return None
                 exp = probe.get("exp")
-                if not isinstance(exp, (int, float)) or isinstance(exp, bool):
-                    return None
-                current = self._now() if now is None else float(now)
-                if exp <= current:
-                    return None
+                if exp is None:
+                    if probe.get("v") != _STABLE_TOKEN_VERSION:
+                        return None
+                else:
+                    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+                        return None
+                    current = self._now() if now is None else float(now)
+                    if exp <= current:
+                        return None
         payload = self._decode_payload(parts[0])
         if payload is None:
             return None
@@ -587,6 +610,52 @@ class DirectLinkGateway:
     def token_payload(self, token: str, *, require_signature: Optional[bool] = None) -> Optional[dict[str, Any]]:
         """返回已验签的 token 载荷（无效返回 None）。"""
         return self.parse_token(token, verify=True, require_signature=require_signature)
+
+    def is_managed_url(self, url: str) -> bool:
+        """判断 URL 是否为 PanHub direct-link 网关地址。"""
+        text = str(url or "").strip()
+        if not text:
+            return False
+        return self.route_prefix in text or "/direct-link/" in text
+
+    def token_is_stable(self, token: str) -> bool:
+        """判断 token 是否为长期有效的 v2 稳定签名标识（不校验签名）。"""
+        payload = self.parse_token(token, verify=False)
+        if not isinstance(payload, dict):
+            return False
+        return payload.get("v") == _STABLE_TOKEN_VERSION and "exp" not in payload
+
+    def token_is_expired(self, token: str, *, now: Optional[float] = None) -> bool:
+        """判断 legacy token 是否已过期；稳定 token 恒为未过期。"""
+        payload = self.parse_token(token, verify=False)
+        if not isinstance(payload, dict):
+            return False
+        exp = payload.get("exp")
+        if exp is None:
+            return False
+        current = self._now() if now is None else float(now)
+        try:
+            return float(exp) <= current
+        except (TypeError, ValueError):
+            return True
+
+    def strm_url_needs_upgrade(self, url: str, *, now: Optional[float] = None) -> bool:
+        """判断既有 STRM 内网关 URL 是否需要重写为当前稳定签名标识。
+
+        旧 v1 短时 token（包括已过期）、无法解析或验签失败的托管 URL 均需重写；
+        外部非 PanHub URL 返回 False，避免误改用户已有链接。
+        """
+        text = str(url or "").strip()
+        if not text or not self.is_managed_url(text):
+            return False
+        token = self._extract_token(text)
+        payload = self.parse_token(token, verify=False)
+        if not isinstance(payload, dict):
+            return True
+        if payload.get("v") != _STABLE_TOKEN_VERSION or "exp" in payload:
+            return True
+        # 验签不通过（例如密钥轮换或内容被篡改）时应重写为当前密钥签名
+        return not self.verify_signature(token, now=now)
 
     # ------------------------------------------------------------------
     # 解析直链

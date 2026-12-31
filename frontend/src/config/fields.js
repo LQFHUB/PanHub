@@ -290,8 +290,12 @@ export function createDefaultConfig() {
           enable: true,
         },
         custom: {
-          external_player: false,
-          video_together: false,
+          external_player: true,
+          video_together: true,
+        },
+        Web: {
+          ExternalPlayerUrl: true,
+          VideoTogether: true,
         },
       },
     },
@@ -549,6 +553,10 @@ export function normalizeConfig(raw) {
         custom: {
           ...base.mediawarp.overrides.custom,
           ...(mwOverridesRaw.custom || {}),
+        },
+        Web: {
+          ...base.mediawarp.overrides.Web,
+          ...(mwOverridesRaw.Web || {}),
         },
       },
     },

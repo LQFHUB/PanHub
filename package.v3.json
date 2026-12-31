@@ -1,15 +1,16 @@
 {
   "PanHub": {
     "name": "PanHub 网盘影视中枢",
-    "description": "开源多网盘一体化插件：Phase 1 提供多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou/Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣/TMDB 榜单订阅；v0.4.x 完善 115 签到、目录选择器、宿主日志桥接与 Emby 复用；v0.5.0 完成全量实机端到端协议根治与全站体验优化；v0.6.0 修复 115 路径分隔符清洗与重名消歧，并新增 Phase 3 多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制令牌、主动删除冷却、滑动窗口熔断、四重级联清理与完整审计日志）。",
+    "description": "开源多网盘一体化插件：Phase 1 提供多账号管理、扫码/Cookie 登录、自动签到、STRM 全量与增量同步、302 直链网关、媒体库局部刷新与 MediaWarp 托管；Phase 2 新增 PanSou/Telegram 跨源资源搜索、115 转存与去重历史、独立订阅与画质洗版、豆瓣/TMDB 榜单订阅；v0.4.x 完善 115 签到、目录选择器、宿主日志桥接与 Emby 复用；v0.5.0 完成全量实机端到端协议根治与全站体验优化；v0.6.0 修复 115 路径分隔符清洗与重名消歧，并新增 Phase 3 多网盘安全级联同步删除；v0.7.0 改用长期稳定签名标识生成 STRM（播放时按真实播放器 UA 通过 115 官方客户端加密接口换取短时 CDN 直链，302 直连不再静默中转），修复旧过期 STRM 增量同步跳过，并自动补齐内置 MediaWarp 的 HTTPStrm FinalURL 与 STRM/硬链路径 PrefixList。",
     "labels": "网盘,115,STRM,302,媒体库,签到,搜索,转存,订阅,榜单,级联删除,工具",
-    "version": "0.6.2",
+    "version": "0.7.0",
     "icon": "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png",
     "author": "LQFHUB",
     "level": 1,
     "release": false,
     "system_version": ">=3.1.0",
     "history": {
+      "v0.7.0": "v0.7.0 直连播放修复：PanHub 自生成 STRM 改用跨重启长期有效的 v2 稳定 HMAC 签名标识（保留签名校验与密钥轮换/账号禁用撤销，播放时才按实际播放器 UA 获取短时 CDN 地址）；115 取链改用官方 Android 客户端加密下载接口，返回不含登录 Cookie、支持纯 302 跟随的 CDN 地址，无法直连时明确报错不再静默切换 NAS 流式中转；修复旧 v1/过期 STRM 在增量同步（含 conflict=newer/skip）中被跳过的问题，同步时自动重写升级；内置 MediaWarp 默认开启 HTTPStrm.FinalURL 并自动收集已配置 STRM 本地路径与硬链根目录补齐 PrefixList，同时保持外置播放器与共同观影能力。",
       "v0.6.2": "v0.6.2 修复设置面板顶部 Tab 栏裁切与遮挡：移除 `<v-tabs>` 紧凑密度冲突，统一 `.panhub-modal-tabs`、`.v-tabs`、`.v-slide-group__container` 与 `.v-tab` 高度为 `46px`（`flex: 0 0 auto !important; z-index: 2`），彻底消除宿主紧凑高度样式导致激活态底部紫色指示条被裁切及下方卡片紧贴遮挡 Tab 栏的问题。",
       "v0.6.1": "v0.6.1 设置面板滚动布局修复：修复 Vuetify 3 `.v-card`（`display: block`）与 `.v-dialog > .v-overlay__content > .v-card`（`overflow-y: auto; flex: 1 1 100%`）样式优先级覆盖 `.panhub-modal-shell` 导致的设置面板无法向下滚动及底栏被截断问题；加固 `.panhub-modal-shell` / `.panhub-modal-body` / `.v-window` 与目录选择器 `DirectoryPickerDialog` 的 flex 高度传递与唯一滚动容器链条，补充 `overscroll-behavior: contain`、底部留白、切 Tab 自动滚顶及子弹窗 `scrollable` 属性。",
       "v0.6.0": "v0.6.0 后端核心与安全级联删除：修复 115 单段名称含路径分隔符（如合规的片名/目录名包含斜杠或反斜杠）时的 STRM 落盘失败，保留原始 cloud_path 并逐段清洗为本地安全路径、处理清洗后重名消歧与恶意路径/符号链接逃逸拦截；新增 Phase 3 多网盘安全级联同步删除引擎（默认关闭、默认 Dry-Run、默认回收站），支持 115 rb/delete 分批删除与明细分批错误映射、Protected Roots 白名单与托管根目录边界、StrmSync 同步抑制令牌、主动删除冷却、滑动窗口批量熔断与 reset-breaker、四重级联清理（硬链/网盘源文件/同 stem 多段后缀副文件/严格判空目录）、Emby Webhook 解析与强制共享密钥鉴权、StrmFsWatcher 优先 watchdog 自动降级轮询、SQLite Schema v5 cascade_delete_logs 审计日志与分页统计，并接入插件主入口 5 个 REST API 与宿主 WebhookMessage 事件。",

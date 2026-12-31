@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from urllib.parse import parse_qsl, urlsplit
 from typing import Any, ClassVar, Optional, Sequence
 
 try:
@@ -45,6 +46,8 @@ ENDPOINT_FILE_INFO = "files/get_info"
 ENDPOINT_FILES_GETID = "files/getid"
 ENDPOINT_FIND_BY_PATH = ENDPOINT_FILES_GETID
 ENDPOINT_DOWNLOAD = "files/download"
+ENDPOINT_ANDROID_DOWNLOAD = "android/2.0/ufile/download"
+ANDROID_DOWNLOAD_BASE = "http://proapi.115.com"
 ENDPOINT_ACCOUNT_INFO = "user/info"
 ENDPOINT_ACCOUNT_NAV = "?ct=ajax&ac=nav"
 ENDPOINT_ACCOUNT_HOME = "api/1.0/web/1.0/user/user_info"
@@ -1017,199 +1020,145 @@ class P115Provider(CloudProvider):
         *,
         user_agent: Optional[str] = None,
     ) -> DirectLink:
-        ua = user_agent or self.user_agent or DEFAULT_USER_AGENT
+        """通过 115 客户端官方加密下载接口获取支持纯 302 的 CDN 播放地址。
+
+        使用与 P115StrmHelper 等成熟实现一致的 ``android/2.0/ufile/download``
+        接口：请求体以 115 RSA 协议加密 ``{"pick_code": ...}``，并按调用方实际
+        播放器 User-Agent 取链。返回的 CDN 地址绑定该 UA 但不依赖 115 登录
+        Cookie，客户端可仅凭 302 Location + 相同 UA + Range 直连 115 CDN。
+        无法取得直连地址时明确抛出错误，绝不静默回退到 NAS 服务端代理。
+        """
+        self._require_authenticated(session)
+        ua = str(user_agent or self.user_agent or DEFAULT_USER_AGENT).strip() or DEFAULT_USER_AGENT
+        pickcode = str(getattr(file, "pickcode", "") or "").strip()
+        if not pickcode and getattr(file, "file_id", None):
+            # 旧资产缺少 pickcode 时尝试通过既有 stat 接口补齐，不发起任何绕过请求
+            try:
+                stat_result = self.stat(session, str(file.file_id))
+            except Exception:
+                stat_result = None
+            if stat_result is not None and getattr(stat_result, "pickcode", None):
+                pickcode = str(stat_result.pickcode or "").strip()
+        if not pickcode:
+            raise ProviderError("115 直链缺少 pickcode，无法通过官方客户端接口签发 302 播放地址")
+
         client = self._get_client()
+        plain = json.dumps(
+            {"pick_code": pickcode},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        try:
+            encrypted = rsa_encrypt(plain)
+        except Exception as exc:
+            raise ProviderError(f"115 直链请求加密失败: {type(exc).__name__}: {exc}") from exc
+        if isinstance(encrypted, (bytes, bytearray)):
+            encrypted_text = bytes(encrypted).decode("ascii")
+        else:
+            encrypted_text = str(encrypted)
+        request_kwargs: dict[str, Any] = {
+            "method": "POST",
+            "data": {"data": encrypted_text},
+            "headers": {"User-Agent": ua},
+            "base_url": ANDROID_DOWNLOAD_BASE,
+        }
+        payload: dict[str, Any]
+        if hasattr(client, "call_with_headers"):
+            try:
+                payload, _resp_headers = client.call_with_headers(ENDPOINT_ANDROID_DOWNLOAD, **request_kwargs)
+            except TypeError:
+                payload = client.call(ENDPOINT_ANDROID_DOWNLOAD, **request_kwargs)
+        else:
+            payload = client.call(ENDPOINT_ANDROID_DOWNLOAD, **request_kwargs)
+        if not isinstance(payload, dict):
+            payload = {"state": True, "data": payload}
 
-        def invoke(
-            *,
-            method: str,
-            params: Optional[dict[str, Any]] = None,
-            data: Optional[dict[str, Any]] = None,
-            headers: Optional[dict[str, str]] = None,
-        ) -> tuple[dict[str, Any], dict[str, str]]:
-            kwargs = {
-                "method": method,
-                "params": params,
-                "data": data,
-                "headers": headers,
-            }
-            if hasattr(client, "call_with_headers"):
-                try:
-                    payload, resp_headers = client.call_with_headers(ENDPOINT_DOWNLOAD, **kwargs)
-                    return (
-                        payload if isinstance(payload, dict) else {"state": True, "data": payload},
-                        dict(resp_headers or {}),
-                    )
-                except TypeError:
-                    pass
-            payload = client.call(ENDPOINT_DOWNLOAD, **kwargs)
-            if not isinstance(payload, dict):
-                payload = {"state": True, "data": payload}
-            return payload, {}
-
-        def failure_code(payload: dict[str, Any]) -> Optional[int]:
-            for key in ("msg_code", "errno", "errNo", "errcode", "code", "error_code"):
-                raw = payload.get(key)
-                if raw in (None, ""):
-                    continue
-                try:
-                    number = int(str(raw).strip())
-                except (TypeError, ValueError):
-                    continue
-                if number != 0:
-                    return number
-            return None
-
-        def state_failure(payload: dict[str, Any]) -> Optional[ProviderError]:
-            if payload.get("state") is False or failure_code(payload) is not None:
-                message = str(
-                    payload.get("message")
-                    or payload.get("msg")
-                    or payload.get("error")
-                    or "下载接口返回失败"
-                )
-                msg_code = failure_code(payload)
-                if msg_code is not None and str(msg_code) not in message:
-                    message = f"{message}（msg_code={msg_code}）"
-                return ProviderError(f"115 直链接口失败: {message}")
-            return None
-
-        pickcode = str(file.pickcode or "").strip()
-        needs_post = bool(file.size is not None and int(file.size) > DOWNLOAD_SMALL_LIMIT_BYTES)
-        payload: dict[str, Any] = {}
-        resp_headers: dict[str, str] = {}
-        used_post = False
-        if not needs_post:
-            get_params: dict[str, Any]
-            if pickcode:
-                get_params = {"pickcode": pickcode, "local": 1}
-            else:
-                get_params = {
-                    "pickcode": pickcode,
-                    "file_id": str(file.file_id),
-                    "user_agent": ua,
-                    "local": 1,
-                }
-            payload, resp_headers = invoke(
-                method="GET",
-                params=get_params,
-                headers={"User-Agent": ua},
+        failure_code = None
+        for key in ("errno", "errNo", "errcode", "msg_code", "code", "error_code"):
+            raw_code = payload.get(key)
+            if raw_code in (None, ""):
+                continue
+            try:
+                number = int(str(raw_code).strip())
+            except (TypeError, ValueError):
+                continue
+            if number != 0:
+                failure_code = number
+                break
+        if payload.get("state") is False or failure_code is not None:
+            message = str(
+                payload.get("message")
+                or payload.get("msg")
+                or payload.get("error")
+                or "Android 客户端下载接口返回失败"
             )
-            failure = state_failure(payload)
-            if failure is not None:
-                message_text = str(
-                    payload.get("msg")
-                    or payload.get("message")
-                    or payload.get("error")
-                    or ""
-                )
-                code = failure_code(payload)
-                if (
-                    code in {50028, 300104}
-                    or "50028" in message_text
-                    or "200MB" in message_text.upper()
-                    or "超出限制" in message_text
-                    or "大小超出" in message_text
-                    or "大小超限" in message_text
-                    or "电脑端" in message_text
-                ):
-                    needs_post = True
-                else:
-                    raise failure
-        if needs_post:
-            if not pickcode:
-                raise ProviderError("115 大文件直链缺少 pickcode，无法加密签发下载链接")
-            plain = json.dumps(
-                {"pickcode": pickcode, "local": 1},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode("utf-8")
-            encrypted = rsa_encrypt(plain).decode("ascii")
-            payload, resp_headers = invoke(
-                method="POST",
-                data={"data": encrypted},
-                headers={"User-Agent": ua},
-            )
-            used_post = True
-            failure = state_failure(payload)
-            if failure is not None:
-                raise failure
+            auth_message, is_auth_error = map_p115_error(payload, "直链接口")
+            if failure_code is not None and str(failure_code) not in message:
+                message = f"{message}（errno={failure_code}）"
+            if is_auth_error:
+                raise ProviderAuthError(auth_message)
+            raise ProviderError(f"115 直链接口失败: {message}")
 
-        original_data = payload.get("data")
-        parsed_data: Any = original_data
+        raw_data = payload.get("data")
+        parsed_data: Any = raw_data
         decrypt_error: Optional[Exception] = None
-        if isinstance(original_data, str) and original_data.strip():
-            text = original_data.strip()
-            if not text.startswith(("http://", "https://")):
-                if text.startswith(("{", "[")):
-                    try:
-                        parsed_data = json.loads(text)
-                    except Exception as exc:
-                        decrypt_error = exc
-                        parsed_data = original_data
-                else:
-                    try:
-                        decrypted = rsa_decrypt(text)
-                        decoded_text = decrypted.decode("utf-8", errors="replace").strip()
-                        parsed_data = json.loads(decoded_text)
-                    except Exception as exc:
-                        decrypt_error = exc
-                        parsed_data = original_data
-        elif isinstance(original_data, dict) and "data" in original_data and used_post:
-            nested_data = original_data.get("data")
-            if isinstance(nested_data, str):
+        if isinstance(raw_data, str):
+            text = raw_data.strip()
+            if not text:
+                parsed_data = {}
+            elif text.startswith(("http://", "https://")):
+                parsed_data = {"url": text}
+            elif text.startswith(("{", "[")):
                 try:
-                    parsed_data = json.loads(rsa_decrypt(nested_data).decode("utf-8", errors="replace"))
+                    parsed_data = json.loads(text)
                 except Exception as exc:
                     decrypt_error = exc
+                    parsed_data = {}
+            else:
+                try:
+                    decrypted = rsa_decrypt(text)
+                    decoded_text = decrypted.decode("utf-8", errors="replace").strip()
+                    parsed_data = json.loads(decoded_text)
+                except Exception as exc:
+                    decrypt_error = exc
+                    parsed_data = {}
+        if not isinstance(parsed_data, (dict, list)):
+            parsed_data = {}
 
         url = self._extract_download_url({"data": parsed_data})
         if not url:
             url = self._extract_download_url(payload)
         if not url:
-            if decrypt_error is not None and used_post:
-                raise ProviderError(f"115 直链响应解密失败: {type(decrypt_error).__name__}: {decrypt_error}")
+            if decrypt_error is not None:
+                raise ProviderError(
+                    f"115 直链响应解密校验失败: {type(decrypt_error).__name__}: {decrypt_error}"
+                )
             raise ProviderError("115 直链接口未返回下载地址")
+        parsed_url = urlsplit(url)
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+            raise ProviderError("115 直链接口返回了非法播放地址")
 
-        data_container: dict[str, Any] = {}
-        for candidate in (parsed_data, original_data, payload):
-            if isinstance(candidate, dict):
-                if not data_container:
-                    data_container = candidate
-                for key in ("user_agent", "ua"):
-                    if not data_container.get("user_agent") and candidate.get(key):
-                        data_container["user_agent"] = candidate.get(key)
-                for key in ("expires_at", "expire", "expire_time", "file_expire_time"):
-                    if data_container.get("expires_at") in (None, "") and candidate.get(key) not in (None, ""):
-                        data_container["expires_at"] = candidate.get(key)
-                for key in ("headers",):
-                    if isinstance(candidate.get("headers"), dict):
-                        data_container.setdefault("headers", candidate["headers"])
-
-        expires_at = _to_int(
-            data_container.get("expires_at")
-            or data_container.get("expire")
-            or data_container.get("expire_time")
-        )
-        link_ua = data_container.get("user_agent") or data_container.get("ua")
-        headers: dict[str, str] = {}
-        if isinstance(data_container.get("headers"), dict):
-            headers.update({str(k): str(v) for k, v in data_container["headers"].items()})
-        if isinstance(payload.get("headers"), dict):
-            for key, value in payload["headers"].items():
-                headers.setdefault(str(key), str(value))
-        cookies, cookie_header = self._extract_cookies_from_headers(resp_headers)
-        final_ua = str(link_ua or ua)
-        headers["User-Agent"] = final_ua
-        if cookie_header:
-            headers["Cookie"] = cookie_header
+        data_container: dict[str, Any] = parsed_data if isinstance(parsed_data, dict) else {}
+        expires_at: Optional[int] = None
+        for key in ("expires_at", "expire", "expire_time", "file_expire_time"):
+            candidate = data_container.get(key)
+            if candidate not in (None, ""):
+                expires_at = _to_int(candidate)
+                if expires_at is not None:
+                    break
+        if expires_at is None:
+            query = dict(parse_qsl(parsed_url.query))
+            if query.get("t"):
+                expires_at = _to_int(query.get("t"))
+        # 返回的地址按播放器 UA 绑定，但不需要也不携带 115 登录 Cookie，
+        # 因此客户端可直接 302 跟随并由 115 CDN 返回 206，PanHub 侧不做流量中转。
         return DirectLink(
-            url=str(url),
+            url=url,
             expires_at=expires_at,
-            user_agent=final_ua,
-            headers=headers,
-            cookies=cookies,
-            requires_proxy=True,
+            user_agent=ua,
+            headers={"User-Agent": ua},
+            cookies={},
+            requires_proxy=False,
         )
 
     # ------------------------------------------------------------------

@@ -700,10 +700,9 @@ def test_p115_provider_account_info_and_directory():
 
 def test_p115_provider_direct_link_and_list_changes():
     responses = {
-        "files/download": {
+        "android/2.0/ufile/download": {
             "state": True,
-            "data": {"url": "https://offline.invalid/d/1", "expires_at": 1999999999,
-                     "user_agent": "UA-Link", "headers": {"Referer": "https://115.invalid"}},
+            "data": {"url": "https://offline.invalid/d/1", "expires_at": 1999999999},
         },
         "behavior/detail": {
             "state": True,
@@ -719,19 +718,25 @@ def test_p115_provider_direct_link_and_list_changes():
             },
         },
     }
-    provider, _ = _make_provider(responses)
+    provider, client = _make_provider(responses)
     session = _session()
     cloud_file = CloudFile(provider="p115", file_id="f1", parent_id=None, name="movie.mkv",
                            is_dir=False, pickcode="pc1")
     link = provider.get_direct_link(session, cloud_file, user_agent="CustomUA")
     assert link.url == "https://offline.invalid/d/1"
     assert link.expires_at == 1999999999
-    assert link.user_agent == "UA-Link"
-    assert link.headers["Referer"] == "https://115.invalid"
-    assert link.headers["User-Agent"] == "UA-Link"
+    assert link.user_agent == "CustomUA"
+    assert link.headers["User-Agent"] == "CustomUA"
+    assert "Cookie" not in link.headers
+    assert link.requires_proxy is False
+    assert link.cookies == {}
+    assert client.calls[-1][0] == "android/2.0/ufile/download"
+    assert client.calls[-1][1]["base_url"] == "http://proapi.115.com"
+    assert client.calls[-1][1]["method"] == "POST"
+    assert client.calls[-1][1]["headers"]["User-Agent"] == "CustomUA"
 
     # 未返回 URL 抛 ProviderError
-    bad_provider, _ = _make_provider({"files/download": {"state": True, "data": {}}})
+    bad_provider, _ = _make_provider({"android/2.0/ufile/download": {"state": True, "data": {}}})
     with pytest.raises(ProviderError, match="未返回下载地址"):
         bad_provider.get_direct_link(session, cloud_file)
 
