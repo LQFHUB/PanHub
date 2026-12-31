@@ -47,7 +47,7 @@ ENDPOINT_FILES_GETID = "files/getid"
 ENDPOINT_FIND_BY_PATH = ENDPOINT_FILES_GETID
 ENDPOINT_DOWNLOAD = "files/download"
 ENDPOINT_ANDROID_DOWNLOAD = "android/2.0/ufile/download"
-ANDROID_DOWNLOAD_BASE = "http://proapi.115.com"
+ANDROID_DOWNLOAD_BASE = "https://proapi.115.com"
 ENDPOINT_ACCOUNT_INFO = "user/info"
 ENDPOINT_ACCOUNT_NAV = "?ct=ajax&ac=nav"
 ENDPOINT_ACCOUNT_HOME = "api/1.0/web/1.0/user/user_info"
@@ -1135,8 +1135,8 @@ class P115Provider(CloudProvider):
                 )
             raise ProviderError("115 直链接口未返回下载地址")
         parsed_url = urlsplit(url)
-        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
-            raise ProviderError("115 直链接口返回了非法播放地址")
+        if parsed_url.scheme != "https" or not parsed_url.netloc:
+            raise ProviderError("115 直链接口返回了非 HTTPS 播放地址，拒绝明文降级")
 
         data_container: dict[str, Any] = parsed_data if isinstance(parsed_data, dict) else {}
         expires_at: Optional[int] = None

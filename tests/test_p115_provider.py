@@ -731,7 +731,7 @@ def test_p115_provider_direct_link_and_list_changes():
     assert link.requires_proxy is False
     assert link.cookies == {}
     assert client.calls[-1][0] == "android/2.0/ufile/download"
-    assert client.calls[-1][1]["base_url"] == "http://proapi.115.com"
+    assert client.calls[-1][1]["base_url"] == "https://proapi.115.com"
     assert client.calls[-1][1]["method"] == "POST"
     assert client.calls[-1][1]["headers"]["User-Agent"] == "CustomUA"
 

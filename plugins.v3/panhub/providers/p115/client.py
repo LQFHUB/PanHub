@@ -153,13 +153,19 @@ def _normalize_response(raw: Any) -> TransportResponse:
 
 
 class HttpxTransport:
-    """基于 httpx 的轻量 HTTP 传输层（无 p115client 时的默认降级实现）。"""
+    """基于 httpx 的轻量 HTTP 传输层（无 p115client 时的默认降级实现）。
+
+    115 凭据请求只允许经过证书校验的 HTTPS，禁止明文 HTTP 及重定向降级。
+    """
 
     def __init__(self, *, timeout: float = 20.0, verify: bool = True) -> None:
         if not HTTPX_AVAILABLE:
             raise ProviderError("httpx 未安装，无法启用 HTTP 传输层；请注入 MockTransport 或安装 httpx")
+        if verify is False:
+            raise ProviderError("115 客户端禁止关闭 TLS 证书校验")
         self.timeout = timeout
-        self.verify = verify
+        self.verify = True
+        hooks = {"request": [self._enforce_https_request]}
         try:
             timeout_cfg = _httpx.Timeout(
                 connect=min(10.0, float(timeout)),
@@ -170,12 +176,24 @@ class HttpxTransport:
             limits = _httpx.Limits(max_keepalive_connections=10, max_connections=20)
             self._client = _httpx.Client(
                 timeout=timeout_cfg,
-                verify=verify,
+                verify=True,
                 follow_redirects=True,
                 limits=limits,
+                event_hooks=hooks,
             )
         except Exception:
-            self._client = _httpx.Client(timeout=timeout, verify=verify, follow_redirects=True)
+            self._client = _httpx.Client(
+                timeout=timeout,
+                verify=True,
+                follow_redirects=True,
+                event_hooks=hooks,
+            )
+
+    @staticmethod
+    def _enforce_https_request(request: Any) -> None:
+        scheme = getattr(getattr(request, "url", None), "scheme", "")
+        if str(scheme).lower() != "https":
+            raise ProviderError("115 客户端请求禁止使用明文 HTTP 或重定向降级，必须使用 HTTPS")
 
     def request(
         self,
@@ -187,6 +205,8 @@ class HttpxTransport:
         headers: Optional[dict[str, str]] = None,
         timeout: Optional[float] = None,
     ) -> TransportResponse:
+        if not str(url or "").lower().startswith("https://"):
+            raise ProviderError("115 客户端传输层只允许 HTTPS 请求")
         kwargs: dict[str, Any] = {"params": params, "headers": headers}
         if timeout is not None:
             kwargs["timeout"] = timeout
@@ -486,6 +506,8 @@ class P115RateLimitedClient:
             url = endpoint
         else:
             url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
+        if self.cookie and url.lower().startswith("http://"):
+            raise ProviderError("115 携带登录 Cookie 的请求必须使用 HTTPS，拒绝明文 HTTP 降级")
         retry_limit = self.max_retries if max_retries is None else max(0, int(max_retries))
         attempts = retry_limit + 1
         last_error: Optional[Exception] = None

@@ -264,7 +264,8 @@ def test_p115_android_download_request_uses_rsa_and_player_ua(monkeypatch):
     assert link.expires_at == 1999999999
     assert len(calls) == 1
     assert calls[0]["method"] == "POST"
-    assert calls[0]["url"] == "http://proapi.115.com/android/2.0/ufile/download"
+    assert calls[0]["url"] == "https://proapi.115.com/android/2.0/ufile/download"
+    assert not calls[0]["url"].startswith("http://")
     assert calls[0]["data"] == {"data": "ENC_ANDROID"}
     assert calls[0]["headers"]["User-Agent"] == "Infuse/8.0"
 
@@ -453,21 +454,34 @@ def test_mediawarp_template_enables_finalurl_and_collects_strm_and_hardlink_pref
     assert "/legacy/strm" in merged["HTTPStrm"]["PrefixList"]
     assert "/media/strm/test-115" in merged["HTTPStrm"]["PrefixList"]
 
-    # 旧版 PanHub 配置默认写入 custom=false，不应关闭 v0.7.0 默认的外置播放器/共同观影
+    # 旧配置显式关闭外置播放器/共同观影必须继续生效
     legacy_false = MediaWarpConfigRenderer({
         "enabled": True,
         "listen_port": 18098,
         "overrides": {"custom": {"external_player": False, "video_together": False}},
     }).build_config()
-    assert legacy_false["Web"]["ExternalPlayerUrl"] is True
-    assert legacy_false["Web"]["VideoTogether"] is True
-    # 使用真实 Web 字段显式关闭仍生效
+    assert legacy_false["Web"]["ExternalPlayerUrl"] is False
+    assert legacy_false["Web"]["VideoTogether"] is False
+    # 新配置/无显式关闭时默认保持开启
+    fresh = MediaWarpConfigRenderer({"enabled": True, "listen_port": 18098}).build_config()
+    assert fresh["Web"]["ExternalPlayerUrl"] is True
+    assert fresh["Web"]["VideoTogether"] is True
+    # 真实 Web 字段显式关闭同样生效，且优先于旧 custom 字段
     explicit_off = MediaWarpConfigRenderer({
         "enabled": True,
         "overrides": {"Web": {"ExternalPlayerUrl": False, "VideoTogether": False}},
     }).build_config()
     assert explicit_off["Web"]["ExternalPlayerUrl"] is False
     assert explicit_off["Web"]["VideoTogether"] is False
+    web_override = MediaWarpConfigRenderer({
+        "enabled": True,
+        "overrides": {
+            "custom": {"external_player": False, "video_together": False},
+            "Web": {"ExternalPlayerUrl": True, "VideoTogether": True},
+        },
+    }).build_config()
+    assert web_override["Web"]["ExternalPlayerUrl"] is True
+    assert web_override["Web"]["VideoTogether"] is True
 
 
 def test_panhub_init_wires_configured_prefixes_into_managed_mediawarp(monkeypatch, tmp_path: Path):
@@ -505,3 +519,60 @@ def test_panhub_init_wires_configured_prefixes_into_managed_mediawarp(monkeypatc
         assert "VideoTogether: true" in yaml_text
     finally:
         instance.stop_service()
+
+
+def test_cookie_bearing_115_calls_never_downgrade_to_plaintext_http():
+    from panhub.providers.p115.client import P115RateLimitedClient, MockTransport
+    from panhub.providers.p115.provider import P115Provider
+    from panhub.core.models import CloudFile
+
+    calls: list[dict[str, Any]] = []
+
+    def handler(method, url, *, params=None, data=None, headers=None, timeout=None):
+        calls.append({"method": method, "url": url})
+        return TransportResponse(status_code=200, data={"state": True, "data": "{}"})
+
+    opts = {"min_interval": 0, "bucket_capacity": 10, "max_retries": 0, "backoff_base": 0.0,
+            "jitter": 0.0, "sleep": lambda _d: None}
+    client = P115RateLimitedClient("acc1", cookie=COOKIE, transport=MockTransport(handler), **opts)
+    with pytest.raises(Exception, match="必须使用 HTTPS"):
+        client.call("http://proapi.115.com/android/2.0/ufile/download")
+    assert calls == []
+    # HTTPS 正常发送且客户端默认校验证书（HttpxTransport verify=True）
+    client.call("https://proapi.115.com/ok")
+    assert calls and calls[0]["url"].startswith("https://")
+
+    # 传输层禁止关闭证书校验，并通过请求钩子阻止明文/重定向降级
+    import panhub.providers.p115.client as client_mod
+    with pytest.raises(Exception, match="禁止关闭 TLS 证书校验"):
+        client_mod.HttpxTransport(verify=False)
+    transport = client_mod.HttpxTransport(timeout=1.0)
+    try:
+        assert transport.verify is True
+        with pytest.raises(Exception, match="HTTPS"):
+            transport.request("GET", "http://proapi.115.com/downgrade")
+        with pytest.raises(Exception, match="HTTPS"):
+            transport._enforce_https_request(SimpleNamespace(url=SimpleNamespace(scheme="http")))
+    finally:
+        transport.close()
+
+    # 响应返回明文 HTTP 播放地址时拒绝，不返回给客户端降级
+    import panhub.providers.p115.provider as provider_mod
+
+    orig_decrypt = provider_mod.rsa_decrypt
+    orig_encrypt = provider_mod.rsa_encrypt
+    try:
+        provider_mod.rsa_encrypt = lambda data: b"ENC"
+        provider_mod.rsa_decrypt = lambda data: json.dumps(
+            {"url": "http://cdnfhnfile.115cdn.net/file?t=1"}
+        ).encode()
+        provider = P115Provider(account_id="acc1", transport=MockTransport(lambda *a, **k: {
+            "state": True, "data": "ENC_RESP"
+        }), **opts)
+        cloud = CloudFile(provider="p115", file_id="f1", parent_id=None, name="a.mkv",
+                          is_dir=False, size=1, pickcode="pc1")
+        with pytest.raises(Exception, match="非 HTTPS"):
+            provider.get_direct_link(_session(), cloud, user_agent="Infuse/8.0")
+    finally:
+        provider_mod.rsa_decrypt = orig_decrypt
+        provider_mod.rsa_encrypt = orig_encrypt

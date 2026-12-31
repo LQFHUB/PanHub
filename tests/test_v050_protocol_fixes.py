@@ -262,7 +262,7 @@ def test_p115_direct_link_android_endpoint_rsa_post_and_player_ua(monkeypatch):
     assert link.requires_proxy is False
     assert calls and len(calls) == 1
     assert calls[0]["method"] == "POST"
-    assert calls[0]["url"] == "http://proapi.115.com/android/2.0/ufile/download"
+    assert calls[0]["url"] == "https://proapi.115.com/android/2.0/ufile/download"
     assert calls[0]["data"] == {"data": "ENCRYPTED_ANDROID_REQ"}
     assert calls[0]["headers"]["User-Agent"] == "ExactUA/1.0"
 
@@ -1142,7 +1142,7 @@ def test_h2_115_direct_link_error_is_explicit_without_silent_fallback(monkeypatc
     with pytest.raises(ProviderError, match="115 直链接口失败"):
         provider.get_direct_link(_session(), cloud, user_agent="ExactUA/3.0")
     assert len(calls) == 1 and calls[0]["method"] == "POST"
-    assert calls[0]["url"] == "http://proapi.115.com/android/2.0/ufile/download"
+    assert calls[0]["url"] == "https://proapi.115.com/android/2.0/ufile/download"
 
 
 def test_m1_find_by_path_fallback_reports_direct_parent_id():

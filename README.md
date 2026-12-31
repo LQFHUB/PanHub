@@ -232,10 +232,10 @@ print('PanHub self-check OK')
 ### v0.7.0 302 直连播放修复（当前版本 0.7.0）
 
 - **STRM 长期稳定签名标识**：`build_strm_url` / STRM 同步默认写入 v2 HMAC-SHA256 签名标识（不含短时 `exp`），跨重启、超过旧 `token_ttl_seconds=300` 期限仍可播放；签名校验、篡改拒绝、`sign_secret` 轮换撤销与账号禁用撤销全部保留。旧 v1 短时 token 仍兼容读取，`/direct-link/issue` 仍签发短时调试 token。
-- **播放时按真实播放器 UA 取链**：`/direct-link/{token}` 解析时读取请求头 `User-Agent`（缺省回退网关配置 UA），按 UA 分别缓存，再调用 115 官方 Android 客户端加密下载接口（`proapi.115.com/android/2.0/ufile/download`，与 P115StrmHelper 同源）换取短时 CDN 地址；返回地址不携带登录 Cookie，客户端 302 跟随即可从 115 CDN 获得真实视频字节。
+- **播放时按真实播放器 UA 取链**：`/direct-link/{token}` 解析时读取请求头 `User-Agent`（缺省回退网关配置 UA），按 UA 分别缓存，再调用 115 官方 Android 客户端加密下载接口（`https://proapi.115.com/android/2.0/ufile/download`，与 P115StrmHelper 同源）换取短时 CDN 地址；携带 115 登录 Cookie 的请求强制经过证书校验的 HTTPS，拒绝明文 HTTP 与重定向降级，响应返回非 HTTPS 播放地址也会明确报错。返回地址不携带登录 Cookie，客户端 302 跟随即可从 115 CDN 获得真实视频字节。
 - **禁止静默中转**：默认接口只做 302 重定向；若上游返回仍需 Cookie/固定 UA 绑定的地址，明确返回 `5021` 错误，不再静默切换到服务端流式代理（仅显式 `format/mode=proxy` 调试模式保留）。
 - **旧 STRM 自动修复**：同步写入前识别旧 v1、已过期、旧格式或验签失败的 PanHub 托管链接，即使 `conflict=newer` 或 `conflict=skip` 也不再跳过，自动重写为当前稳定标识；外部非 PanHub URL 不受影响。
-- **MediaWarp 开箱可用**：默认 `HTTPStrm.FinalURL=true`，自动收集 `strm_mappings[].local_path` 与 `cascade_delete.hardlink_roots` 并合并既有/覆盖前缀写入 `HTTPStrm.PrefixList`；默认保持 `Web.ExternalPlayerUrl=true` 与 `Web.VideoTogether=true`。
+- **MediaWarp 开箱可用**：默认 `HTTPStrm.FinalURL=true`，自动收集 `strm_mappings[].local_path` 与 `cascade_delete.hardlink_roots` 并合并既有/覆盖前缀写入 `HTTPStrm.PrefixList`；新配置默认保持 `Web.ExternalPlayerUrl=true` 与 `Web.VideoTogether=true`，旧配置显式关闭（`Web` 字段或旧版 `custom` 字段为 false）仍受尊重。
 - **正式库迁移方式**：升级到 v0.7.0 后，无需手工改库；对既有 STRM 目录执行一次全量同步（`force` 或不开启 `conflict=skip` 时自动重写）即可把旧 v1/过期 `direct-link` URL 升级为 v2 稳定标识，增量同步/生活事件命中同一文件时也会自动重写。建议先在测试目录验证，再在低峰期对正式电影/剧集映射执行；不要手工删除库文件，同步只改写 PanHub 托管的 `.strm`。
 
 ### v0.6.2 设置面板顶部 Tab 栏布局修复

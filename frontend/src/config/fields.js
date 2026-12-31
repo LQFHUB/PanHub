@@ -455,6 +455,24 @@ export function normalizeConfig(raw) {
   delete chartsRaw.min_vote;
   delete chartsRaw.min_year;
 
+  const legacyCustomRaw =
+    mwOverridesRaw.custom && typeof mwOverridesRaw.custom === "object" ? mwOverridesRaw.custom : {};
+  const legacyBool = (value) => {
+    if (value && typeof value === "object") return Boolean(value.enable ?? value.Enable);
+    return Boolean(value);
+  };
+  const resolvedWebExternal =
+    mwOverridesRaw.Web && mwOverridesRaw.Web.ExternalPlayerUrl !== undefined
+      ? Boolean(mwOverridesRaw.Web.ExternalPlayerUrl)
+      : legacyCustomRaw.external_player !== undefined
+        ? legacyBool(legacyCustomRaw.external_player)
+        : base.mediawarp.overrides.Web.ExternalPlayerUrl;
+  const resolvedWebTogether =
+    mwOverridesRaw.Web && mwOverridesRaw.Web.VideoTogether !== undefined
+      ? Boolean(mwOverridesRaw.Web.VideoTogether)
+      : legacyCustomRaw.video_together !== undefined
+        ? legacyBool(legacyCustomRaw.video_together)
+        : base.mediawarp.overrides.Web.VideoTogether;
   const cdRaw =
     raw.cascade_delete && typeof raw.cascade_delete === "object" ? raw.cascade_delete : {};
   const clampInt = (val, fallback, min, max = null) => {
@@ -557,6 +575,8 @@ export function normalizeConfig(raw) {
         Web: {
           ...base.mediawarp.overrides.Web,
           ...(mwOverridesRaw.Web || {}),
+          ExternalPlayerUrl: resolvedWebExternal,
+          VideoTogether: resolvedWebTogether,
         },
       },
     },

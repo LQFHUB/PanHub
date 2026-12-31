@@ -367,12 +367,8 @@ class MediaWarpConfigRenderer:
                 raw = legacy_custom.get(legacy_key)
                 if isinstance(raw, dict):
                     raw = raw.get("enable", raw.get("Enable"))
-                if raw is None:
-                    continue
-                # 旧版模板默认把外置播放器/共同观影写为 false，属于历史默认值而非用户显式关闭；
-                # 仅在显式开启时迁移，默认保持 v0.7.0 的 true 能力；需要关闭时使用真实 Web 字段。
-                if MediaWarpConfigRenderer._bool(raw, False):
-                    target["Web"][new_key] = True
+                if raw is not None:
+                    target["Web"][new_key] = MediaWarpConfigRenderer._bool(raw, False)
         # 扁平兼容字段
         if "listen_port" in overrides:
             try:
