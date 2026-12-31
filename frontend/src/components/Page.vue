@@ -503,7 +503,7 @@
     </div>
 
     <!-- 同步/任务报错详情与排查指引弹窗 -->
-    <v-dialog v-model="errorDetailDialog.open" max-width="600">
+    <v-dialog v-model="errorDetailDialog.open" max-width="600" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="d-flex align-center justify-space-between px-4 py-3 text-subtitle-1 font-weight-bold">
           <div class="d-flex align-center ga-2">

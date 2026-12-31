@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.6.0`
+- 插件版本：`0.6.1`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -229,7 +229,12 @@ print('PanHub self-check OK')
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 
-### v0.6.0 路径分隔符修复与 Phase 3 安全级联同步删除（当前版本 0.6.0）
+### v0.6.1 设置面板滚动布局修复（当前版本 0.6.1）
+
+- **彻底修复插件设置面板无法向下滚动**：修复 Vuetify 3 `.v-card`（`display: block`）及 `.v-dialog > .v-overlay__content > .v-card`（`overflow-y: auto; flex: 1 1 100%`）在宿主 `v-dialog` / 异步样式加载场景下覆盖 `.panhub-modal-shell` 导致的 flex 高度链条断裂、内容被截断与无法滚动问题
+- **加固全站模态弹窗滚动链**：为 `.panhub-modal-shell` / `.panhub-modal-body` / `.v-window` 与 `DirectoryPickerDialog` 增加显式 flex 优先级、`min-height: 0`、`overscroll-behavior: contain` 与底部留白，支持切 Tab 自动回顶，并为配置/概览内嵌子弹窗补齐 `scrollable` 支持
+
+### v0.6.0 路径分隔符修复与 Phase 3 安全级联同步删除
 
 - **115 路径分隔符修复**：保留原始 `cloud_path` 用于资产追踪与 302 直链，逐段将云端合法名称中的 `/` 清洗为全角 `／`、`\` 清洗为 `_` 并移除控制字符；清洗后重名在同映射内追加 ` [{file_id[:8]}]` 消歧；`..` 穿越、绝对路径、空字节与符号链接逃逸仍然严格拦截
 - **115 回收站删除协议**：`P115Provider.delete_files` 分批调用 `POST rb/delete`（`fid[...]` + `ignore_warn=1`），经限流客户端重试并正确映射风控/Cookie 失效/业务错误；`delete_to_recycle` 支持 Dry-Run 零网络校验

@@ -417,15 +417,17 @@
   }
 }
 
+.v-card.panhub-modal-shell,
 .panhub-modal-shell {
   width: 100%;
   min-width: 0;
   height: min(82vh, 760px);
   min-height: min(680px, calc(100dvh - 48px));
   max-height: calc(100dvh - 48px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 0 1 auto !important;
+  overflow: hidden !important;
   box-sizing: border-box;
 }
 
@@ -434,17 +436,20 @@
 }
 
 @media (max-width: 959px) {
+  .v-card.panhub-modal-shell,
   .panhub-modal-shell {
     width: 100%;
     min-width: 0;
     height: 88vh;
+    height: 88dvh;
     min-height: 0;
-    max-height: 100dvh;
+    max-height: calc(100dvh - 24px);
   }
 }
 
+.panhub-modal-shell > .panhub-modal-header,
 .panhub-modal-header {
-  flex: 0 0 auto;
+  flex: 0 0 auto !important;
   min-height: 62px;
   padding: 14px 22px;
   border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
@@ -455,23 +460,40 @@
   box-sizing: border-box;
 }
 
+.panhub-modal-shell > .panhub-modal-tabs,
 .panhub-modal-tabs {
-  flex: 0 0 auto;
+  flex: 0 0 auto !important;
   border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   box-sizing: border-box;
 }
 
+.panhub-modal-shell > .panhub-modal-body,
 .panhub-modal-body {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow-y: auto;
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  min-width: 0;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   scrollbar-gutter: stable;
-  padding: 18px 22px;
+  padding: 18px 22px 28px;
   box-sizing: border-box;
 }
 
+.panhub-modal-body > .v-window {
+  overflow-x: hidden;
+  overflow-y: visible;
+}
+
+.panhub-modal-body > .v-window > .v-window__container {
+  height: auto;
+  min-height: 0;
+}
+
+.panhub-modal-shell > .panhub-modal-footer,
 .panhub-modal-footer {
-  flex: 0 0 auto;
+  flex: 0 0 auto !important;
   min-height: 58px;
   padding: 12px 22px;
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));

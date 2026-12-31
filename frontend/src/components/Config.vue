@@ -76,7 +76,7 @@
     </div>
 
     <!-- 唯一内容滚动区 -->
-    <div class="panhub-modal-body">
+    <div ref="modalBodyRef" class="panhub-modal-body">
       <v-window v-model="activeTab" :touch="false">
         <!-- ==================== Tab 1: 网盘账号 ==================== -->
         <v-window-item value="accounts">
@@ -3312,7 +3312,7 @@
     </div>
 
     <!-- 账号编辑弹窗 -->
-    <v-dialog v-model="accountDialog.open" max-width="540">
+    <v-dialog v-model="accountDialog.open" max-width="540" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-2 font-weight-bold py-3 px-4">
           {{ accountDialog.index === null ? "新增网盘账号" : "编辑网盘账号" }}
@@ -3404,7 +3404,7 @@
     </v-dialog>
 
     <!-- STRM 目录映射编辑弹窗（接入可视化目录选择器） -->
-    <v-dialog v-model="mappingDialog.open" max-width="720">
+    <v-dialog v-model="mappingDialog.open" max-width="720" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-2 font-weight-bold py-3 px-4">
           {{ mappingDialog.index === null ? "新增 STRM 目录映射" : "编辑 STRM 目录映射" }}
@@ -3628,7 +3628,7 @@
     </v-dialog>
 
     <!-- Cookie 导入校验弹窗 -->
-    <v-dialog v-model="cookieDialog.open" max-width="580">
+    <v-dialog v-model="cookieDialog.open" max-width="580" scrollable>
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-2 font-weight-bold py-3 px-4">
           导入并校验 Cookie
@@ -5625,7 +5625,12 @@ watch(
   { deep: true },
 );
 
+const modalBodyRef = ref(null);
+
 watch(activeTab, (tab) => {
+  if (modalBodyRef.value) {
+    modalBodyRef.value.scrollTop = 0;
+  }
   if (tab === "cascade_delete") {
     fetchCascadeStatus({ silent: true });
   }

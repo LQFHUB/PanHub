@@ -816,9 +816,11 @@ watch(
 <style scoped>
 .ph-dir-dialog {
   height: min(76vh, 640px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  max-height: calc(100dvh - 48px);
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 0 1 auto !important;
+  overflow: hidden !important;
 }
 
 .ph-dir-dialog__header {
@@ -942,9 +944,12 @@ watch(
 }
 
 .ph-dir-dialog__list {
-  flex: 1 1 0;
-  min-height: 0;
-  overflow-y: auto;
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   scrollbar-gutter: stable;
   padding: 8px 14px;
 }
