@@ -33,26 +33,68 @@ def assert_icon(button):
     expect(button.locator(".v-icon")).to_be_visible()
 
 
+def library_contract(poster, names, truncated=()):
+    badges = poster.locator(".ph-library-badge")
+    expect(badges).to_have_count(len(names))
+    if not names:
+        expect(poster.locator(".ph-library-stack")).to_have_count(0)
+        return
+
+    expect(badges).to_have_text(names)
+    dims = poster.bounding_box()
+    score = poster.locator(".ph-discover-poster__rating").bounding_box()
+    previous_bottom = dims["y"]
+    for index, name in enumerate(names):
+        badge = badges.nth(index)
+        expect(badge).to_have_attribute("title", name)
+        expect(badge).to_have_css("backdrop-filter", "blur(6px)")
+        expect(badge).to_have_css("border-top-style", "solid")
+        text = badge.locator(".ph-library-badge__name")
+        if index in truncated:
+            expect(text).to_have_css("text-overflow", "ellipsis")
+            assert text.evaluate("node => node.scrollWidth > node.clientWidth"), name
+        box = badge.bounding_box()
+        assert 0 < box["x"] - dims["x"] <= 8
+        assert box["width"] <= min(144, dims["width"] * .76)
+        assert box["y"] > previous_bottom
+        previous_bottom = box["y"] + box["height"]
+        assert previous_bottom < dims["y"] + dims["height"]
+        if score:
+            assert box["x"] + box["width"] + 3 <= score["x"]
+    if score:
+        assert 0 < dims["x"] + dims["width"] - score["x"] - score["width"] <= 8
+        assert 0 < score["y"] - dims["y"] <= 8
+
+
 def poster_contract(page, mobile=False):
-    card = page.locator(".ph-discover-poster").first
+    cards = page.locator(".ph-discover-poster")
+    card = cards.first
     poster = card.locator(".ph-discover-poster__image")
     expect(poster.locator("img")).to_be_visible()
-    expect(card.locator(".ph-library-badge")).to_have_text(["家庭影院", "高画质馆藏", "用于验证截断的超长媒体库显示名称示例"])
-    rating = card.locator(".ph-discover-poster__rating")
-    expect(rating).to_have_text("★ 8.4")
-    no_badges = page.locator(".ph-discover-poster").nth(1).locator(".ph-discover-poster__rating, .ph-library-stack")
-    expect(no_badges).to_have_count(0)
+    expect(poster.locator(".ph-discover-poster__rating")).to_have_text("★ 8.4")
+    expect(cards.nth(1).locator(".ph-poster-badges")).to_have_count(0)
     expect(page.get_by_role("textbox", name="搜索网盘资源")).to_have_count(0)
     dims = poster.bounding_box()
-    badges = card.locator(".ph-library-stack").bounding_box()
     assert math.isclose(dims["width"] / dims["height"], 2 / 3, abs_tol=.004), dims
     assert dims["width"] >= (104 if mobile else 144), dims
-    assert 0 < badges["x"] - dims["x"] <= 8 and 0 < badges["y"] - dims["y"] <= 8
-    assert badges["width"] < dims["width"] * .75 and badges["height"] < dims["height"] * .37
-    score = rating.bounding_box()
-    assert 0 < dims["x"] + dims["width"] - score["x"] - score["width"] <= 8
-    assert 0 < score["y"] - dims["y"] <= 8 and badges["x"] + badges["width"] < score["x"]
+    library_contract(poster, ["家庭影院", "高画质馆藏", "用于验证截断的超长媒体库显示名称示例"], truncated=(2,))
+    library_contract(cards.nth(1).locator(".ph-discover-poster__image"), [])
+    library_contract(cards.nth(2).locator(".ph-discover-poster__image"), ["电影"])
+    library_contract(cards.nth(3).locator(".ph-discover-poster__image"),
+                     ["这是一个需要截断但仍可查看完整名称的单库媒体库样例"], truncated=(0,))
     return card
+
+
+def action_state(visible, *actions):
+    for action in actions:
+        expect(action).to_have_css("opacity", "1" if visible else "0")
+        expect(action).to_have_css("pointer-events", "auto" if visible else "none")
+        # Check actual hit testing, including the effect of the scrim and its stacking order.
+        hit = action.evaluate("""node => {
+            const { x, y, width, height } = node.getBoundingClientRect();
+            return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }""")
+        assert hit == visible
 
 
 def desktop(page):
@@ -64,10 +106,15 @@ def desktop(page):
     details = first.get_by_role("button", name="查看《豆瓣电影 · 样片 1》详情")
     search = first.get_by_role("button", name="搜网盘资源")
     subscribe = first.get_by_role("button", name="未订阅 · 追更订阅")
-    expect(search).to_have_css("opacity", "0")
+    assert page.evaluate("matchMedia('(hover: hover)').matches")
+    action_state(False, search, subscribe)
+    poster = first.locator(".ph-discover-poster__image")
+    scrim_opacity = "node => getComputedStyle(node, '::after').opacity"
+    assert poster.evaluate(scrim_opacity) == "0"
+    expect(search).to_have_css("transition-duration", "0.18s, 0.18s, 0.15s")
     first.hover()
-    expect(search).to_have_css("opacity", "1")
-    expect(subscribe).to_have_css("opacity", "1")
+    action_state(True, search, subscribe)
+    assert poster.evaluate(scrim_opacity) == "1"
     assert_icon(search)
     assert_icon(subscribe)
     image_box = first.locator(".ph-discover-poster__image").bounding_box()
@@ -81,18 +128,36 @@ def desktop(page):
     subscribed = first.get_by_role("button", name="已订阅 · 管理订阅")
     assert_icon(subscribed)
     assert neutral != subscribed.evaluate("node => getComputedStyle(node).color")
+    expect(subscribed).to_be_focused()
+    page.mouse.move(1270, 50)
+    action_state(False, search, subscribed)
+    assert poster.evaluate(scrim_opacity) == "0"
+    first.hover()
+    action_state(True, search, subscribed)
     subscribed.click()
     confirm = page.get_by_role("dialog").filter(has_text="取消追更订阅")
     confirm.get_by_role("button", name="保留订阅").click()
     expect(confirm).not_to_be_visible()
     expect(subscribed).to_be_focused()
+    first.hover()
     subscribed.click()
     confirm.get_by_role("button", name="取消追更", exact=True).click()
-    expect(subscribe).to_be_attached()
+    expect(confirm).not_to_be_visible()
+    expect(subscribe).to_be_focused()
     page.mouse.move(1270, 50)
     details.focus()
-    expect(search).to_have_css("opacity", "1")
-    details.press("Enter")
+    expect(details).to_be_focused()
+    action_state(False, search, subscribe)
+    page.keyboard.press("Tab")
+    expect(search).to_be_focused()
+    action_state(True, search, subscribe)
+    page.keyboard.press("Tab")
+    expect(subscribe).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Shift+Tab")
+    expect(details).to_be_focused()
+    action_state(True, search, subscribe)
+    page.keyboard.press("Enter")
     dialog = page.get_by_role("dialog", name="豆瓣电影 · 样片 1 · 影片详情")
     expect(dialog.get_by_role("heading", name="剧情简介")).to_be_visible()
     expect(dialog.get_by_text("用于验证截断的超长媒体库显示名称示例")).to_be_visible()
@@ -194,8 +259,9 @@ def phone(page):
     no_overflow(page)
     search = card.get_by_role("button", name="搜网盘资源")
     subscribe = card.get_by_role("button", name="未订阅 · 追更订阅")
+    assert page.evaluate("matchMedia('(hover: none)').matches")
+    action_state(True, search, subscribe)
     for action in (search, subscribe):
-        expect(action).to_have_css("opacity", "1")
         assert action.bounding_box()["width"] >= 44
     subscribe.tap()
     expect(card.get_by_role("button", name="已订阅 · 管理订阅")).to_be_visible()
@@ -206,6 +272,105 @@ def phone(page):
     page.get_by_role("button", name="返回影视榜单").click()
     expect(page.get_by_role("button", name="8.5+")).to_have_attribute("aria-pressed", "true")
     no_overflow(page)
+
+
+def host_search(page):
+    page.goto(BASE)
+    expect(page.locator(".ph-discover-poster").first).to_be_visible()
+    # NAS MoviePilot v3.1: Vuetify overlay activator wraps a native input + shortcut badge;
+    # mobile instead renders a fullscreen search dialog with a separate submit button.
+    page.evaluate("""() => {
+      const header = document.createElement('header');
+      header.innerHTML = `
+        <div id="desktop-host" class="search-desktop-activator" aria-expanded="true">
+          <div class="search-input-wrapper">
+            <i class="mdi mdi-magnify search-input-icon"></i>
+            <input type="text" id="global-media-search" class="search-native-input"
+                   aria-label="搜索电影、剧集以及更多..." placeholder="搜索电影、剧集以及更多...">
+            <kbd class="search-shortcut-badge">Ctrl+K</kbd>
+          </div>
+        </div>
+        <div id="mobile-host" class="search-dialog" hidden>
+          <div class="search-header"><div class="search-input-wrapper">
+            <input type="text" id="global-media-search" class="search-native-input">
+            <button type="button" class="search-submit-btn"><i class="mdi mdi-magnify"></i></button>
+          </div></div>
+        </div>
+        <input id="unrelated-search" type="search">`;
+      document.body.prepend(header);
+      window.hubTestHostEvents = [];
+      const listen = (nodes, type, fn) => header.querySelectorAll(nodes).forEach(node => node.addEventListener(type, fn));
+      listen('input', 'keydown', event => {
+        if (event.key === 'Enter') window.hubTestHostEvents.push(event.target.value);
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          const dialog = event.target.closest('.search-dialog');
+          if (dialog) dialog.hidden = true;
+          event.target.closest('.search-desktop-activator')?.setAttribute('aria-expanded', 'false');
+        }
+      });
+      listen('.search-submit-btn', 'click', () => window.hubTestHostEvents.push('mobile-click'));
+    }""")
+    host = page.locator("#desktop-host input")
+    events = lambda: page.evaluate("window.hubTestHostEvents")
+    heading = page.get_by_role("heading", name="资源搜索结果")
+    back = page.get_by_role("button", name="返回影视榜单")
+
+    # Inputs outside the actual host search markup are not intercepted.
+    unrelated = page.locator("#unrelated-search")
+    unrelated.fill("其他输入")
+    unrelated.press("Enter")
+    assert events() == ["其他输入"]
+    host.fill("  欢迎来龙餐馆  ")
+    composed_enter = host.evaluate("""node => node.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', bubbles: true, cancelable: true, isComposing: true,
+    }))""")
+    assert composed_enter  # Don't cancel the IME's own default action.
+    expect(heading).to_have_count(0)
+    assert events() == ["其他输入"]
+    host.press("Enter")
+    expect(heading).to_be_focused()
+    expect(page.get_by_text("欢迎来龙餐馆 · 网盘示例资源")).to_be_visible()
+    expect(page.locator("#desktop-host")).to_have_attribute("aria-expanded", "false")
+    assert events() == ["其他输入"]
+
+    # While the results are visible, and again after unmounting, host Enter is untouched.
+    host.fill("结果页宿主搜索")
+    host.press("Enter")
+    assert events() == ["其他输入", "结果页宿主搜索"]
+    back.click()
+    mobile = page.locator("#mobile-host")
+    mobile.evaluate("node => node.hidden = false")
+    mobile.locator("input").fill("移动端提交")
+    mobile.locator("button i").click()
+    expect(page.get_by_text("移动端提交 · 网盘示例资源")).to_be_visible()
+    expect(mobile).not_to_be_visible()
+    assert events() == ["其他输入", "结果页宿主搜索"]
+
+    back.click()
+    # Support submit too if the host wraps this same activator in a form.
+    host.evaluate("""node => {
+      const activator = node.closest('.search-desktop-activator');
+      const form = document.createElement('form');
+      activator.before(form);
+      form.append(activator);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        window.hubTestHostEvents.push('form-submit');
+      });
+    }""")
+    host.fill("表单提交")
+    host.evaluate("node => node.form.requestSubmit()")
+    expect(page.get_by_text("表单提交 · 网盘示例资源")).to_be_visible()
+    assert events() == ["其他输入", "结果页宿主搜索"]
+    back.click()
+    page.get_by_role("button", name="侧栏搜索").click()
+    expect(page.get_by_role("heading", name="网盘搜索")).to_be_visible()
+    host.fill("卸载后宿主搜索")
+    host.press("Enter")
+    mobile.evaluate("node => node.hidden = false")
+    mobile.locator("button i").click()
+    assert events() == ["其他输入", "结果页宿主搜索", "卸载后宿主搜索", "form-submit", "mobile-click"], events()
 
 
 def federation(page):
@@ -247,10 +412,17 @@ def federation(page):
         expect(button).to_be_visible()
         badges = button.locator(".ph-library-badge")
         library_names = item["emby_library_names"]
+        expect(badges).to_have_count(len(library_names))
         if library_names:
             expect(badges).to_have_text(library_names)
-        else:
-            expect(badges).to_have_count(0)
+    card = release.locator(".ph-discover-poster").first
+    card.scroll_into_view_if_needed()
+    actions = (card.get_by_role("button", name="搜网盘资源"), card.get_by_role("button", name="未订阅 · 追更订阅"))
+    action_state(False, *actions)
+    card.hover()
+    action_state(True, *actions)
+    page.mouse.move(1270, 50)
+    action_state(False, *actions)
     no_overflow(page)
 
 
@@ -258,6 +430,7 @@ with sync_playwright() as playwright:
     browser = playwright.chromium.launch()
     for name, viewport, test in [("桌面", {"width": 1280, "height": 900}, desktop),
                                  ("触屏", {"width": 320, "height": 700}, phone),
+                                 ("宿主搜索", {"width": 1280, "height": 900}, host_search),
                                  ("生产联邦", {"width": 1280, "height": 900}, federation)]:
         page = browser.new_page(viewport=viewport, has_touch=name == "触屏", is_mobile=name == "触屏")
         failures = []

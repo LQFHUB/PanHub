@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.8.1`
+- 插件版本：`0.8.2`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,12 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.8.2 影视榜单海报视觉优化
+
+- 桌面端仅在鼠标悬停或键盘聚焦海报按钮时显示左下「搜网盘」和右下「追更订阅」；触屏仍可直接点按，已订阅按钮保持金色。
+- Emby 库名采用与评分协调的毛玻璃角标，多库纵向排列，长名称省略显示，可悬停查看完整库名。
+- 在影视榜单中，从 MoviePilot 顶栏提交关键词会进入 PanHub 网盘搜索结果；返回其他页面后，顶栏恢复宿主原有搜索行为。
 
 ### v0.8.1 影视榜单与 PanSou 搜索修复
 

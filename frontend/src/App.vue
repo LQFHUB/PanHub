@@ -91,6 +91,12 @@ function onLayout(payload) {
 }
 
 const fixturesPoster = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 270"><defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="#604885"/><stop offset="1" stop-color="#183451"/></linearGradient></defs><rect width="180" height="270" fill="url(#a)"/><circle cx="90" cy="106" r="38" fill="#be9ff2"/><path d="M0 232 80 137l100 81v52H0" fill="#36365e"/></svg>')}`;
+const fixtureLibraries = [
+  ["家庭影院", "高画质馆藏", "用于验证截断的超长媒体库显示名称示例"],
+  [],
+  ["电影"],
+  ["这是一个需要截断但仍可查看完整名称的单库媒体库样例"],
+];
 const mockApi = {
   async get(url, { params = {} } = {}) {
     if (url.endsWith("/discover")) {
@@ -103,7 +109,7 @@ const mockApi = {
         genres: [params.genre === "all" ? "剧情" : params.genre],
         overview: "此合成示例用于本地验证影片详情、追更订阅以及从榜单发起网盘资源搜索。",
         poster_url: fixturesPoster, region_label: "示例地区",
-        emby_library_names: index === 0 ? ["家庭影院", "高画质馆藏", "用于验证截断的超长媒体库显示名称示例"] : [],
+        emby_library_names: fixtureLibraries[index] ?? [],
       }));
       return { code: 0, data: { items, page, total: 60, has_more: page === 1 } };
     }

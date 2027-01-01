@@ -12,6 +12,7 @@ import "../styles/panhub.css";
 import { nextTick, ref } from "vue";
 import DiscoverView from "./views/DiscoverView.vue";
 import SearchTransferView from "./views/SearchTransferView.vue";
+import { useMoviePilotSearch } from "../composables/useMoviePilotSearch.js";
 
 defineProps({
   api: { type: Object, default: () => ({}) },
@@ -25,6 +26,8 @@ const results = ref(null);
 const searchRequest = ref(null);
 let savedScroll = [];
 let previousFocus;
+
+useMoviePilotSearch(() => !searchRequest.value, (keyword) => showResults({ keyword }));
 
 async function showResults(request) {
   savedScroll = [];

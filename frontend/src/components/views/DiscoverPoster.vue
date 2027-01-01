@@ -1,14 +1,18 @@
 <template>
   <article class="ph-discover-poster">
-    <div class="ph-discover-poster__image" :class="{ 'ph-discover-poster__image--rated': rating }">
+    <div class="ph-discover-poster__image">
       <button type="button" class="ph-discover-poster__main" :aria-label="`查看《${item.title}》详情`"
         @click="$emit('select', $event)">
         <img v-if="poster && !broken" :src="poster" alt="" loading="lazy" decoding="async" @error="broken = true" />
         <v-icon v-else class="ph-discover-poster__placeholder" icon="mdi-movie-open-outline" size="32" />
-        <span v-if="names.length" class="ph-library-stack" :title="names.join('、')">
-          <span v-for="name in names" :key="name" class="ph-library-badge">{{ name }}</span>
+        <span v-if="names.length || rating" class="ph-poster-badges">
+          <span v-if="names.length" class="ph-library-stack">
+            <span v-for="name in names" :key="name" class="ph-library-badge" :title="name">
+              <span class="ph-library-badge__name">{{ name }}</span>
+            </span>
+          </span>
+          <span v-if="rating" class="ph-discover-poster__rating" :title="`评分 ${rating}`">★ {{ rating }}</span>
         </span>
-        <span v-if="rating" class="ph-discover-poster__rating" :title="`评分 ${rating}`">★ {{ rating }}</span>
       </button>
       <button type="button" class="ph-poster-action ph-poster-action--search" title="搜网盘资源" aria-label="搜网盘资源"
         @click="$emit('search')">
@@ -42,8 +46,50 @@ watch(() => props.poster, () => { broken.value = false; });
 </script>
 
 <style scoped>
-.ph-discover-poster { min-width: 0; text-align: start; }
+.ph-discover-poster {
+  --action-opacity: 0;
+  --action-pointer: none;
+  --action-offset: 4px;
+  --action-size: 32px;
+  --scrim-opacity: 0;
+  min-width: 0;
+  text-align: start;
+}
+.ph-discover-poster:has(button:focus-visible) {
+  --action-opacity: 1;
+  --action-pointer: auto;
+  --action-offset: 0px;
+  --scrim-opacity: 1;
+}
+@media (hover: hover) {
+  .ph-discover-poster:hover {
+    --action-opacity: 1;
+    --action-pointer: auto;
+    --action-offset: 0px;
+    --scrim-opacity: 1;
+  }
+}
+@media (hover: none) {
+  .ph-discover-poster {
+    --action-opacity: 1;
+    --action-pointer: auto;
+    --action-offset: 0px;
+    --action-size: 44px;
+  }
+}
 .ph-discover-poster__image { position: relative; isolation: isolate; aspect-ratio: 2 / 3; border-radius: var(--ph-radius-card); background: rgba(var(--v-theme-on-surface), .09); }
+.ph-discover-poster__image::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: auto 0 0;
+  height: min(42%, 68px);
+  border-radius: 0 0 var(--ph-radius-card) var(--ph-radius-card);
+  background: linear-gradient(to top, #0a0a12b8, transparent);
+  pointer-events: none;
+  opacity: var(--scrim-opacity);
+  transition: opacity .18s ease;
+}
 .ph-discover-poster__main { position: absolute; inset: 0; width: 100%; overflow: hidden; border-radius: inherit; }
 .ph-discover-poster button:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: 2px; }
 .ph-discover-poster__main img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .2s ease; }
@@ -51,25 +97,78 @@ watch(() => props.poster, () => { broken.value = false; });
   .ph-discover-poster:hover img { transform: scale(1.035); }
 }
 .ph-discover-poster__placeholder { position: absolute; inset: 0; margin: auto; opacity: .45; }
-.ph-library-stack { position: absolute; top: 6px; left: 6px; right: 6px; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: start; }
-.ph-discover-poster__image--rated .ph-library-stack { right: 3.25rem; }
-.ph-library-badge { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 5px; border-radius: 5px; background: #122b26ed; color: #fff; font-size: .68rem; font-weight: 650; line-height: 1.2; }
-.ph-discover-poster__rating { position: absolute; top: 6px; right: 6px; padding: 2px 5px; border-radius: 5px; background: #211b15ed; color: #ffd573; font-size: .68rem; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.ph-poster-badges {
+  position: absolute;
+  inset: 6px 6px auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 4px;
+}
+.ph-library-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  max-width: 9rem;
+  text-align: start;
+}
+.ph-library-stack:only-child { max-width: min(9rem, 76%); }
+.ph-library-badge,
+.ph-discover-poster__rating {
+  border: 1px solid #ffffff30;
+  border-radius: 999px;
+  padding: 1px 5px;
+  background: #14141dd4;
+  backdrop-filter: blur(6px);
+  font-size: .68rem;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.ph-library-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  color: #f1edf8;
+  font-weight: 600;
+}
+.ph-library-badge::before {
+  content: '';
+  flex: 0 0 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #c4b5f3;
+}
+.ph-library-badge__name { overflow: hidden; text-overflow: ellipsis; }
+.ph-discover-poster__rating { grid-column: 2; color: #ffd573; font-weight: 700; font-variant-numeric: tabular-nums; }
 .ph-discover-poster__caption { min-width: 0; padding: 5px 2px 0; }
 .ph-discover-poster__caption strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .88rem; }
 .ph-discover-poster__caption > span { display: block; font-size: .72rem; opacity: .72; }
-.ph-poster-action { position: absolute; bottom: 5px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: #15151be8; color: #fff; transition: opacity .15s, background-color .15s; }
+.ph-poster-action {
+  position: absolute;
+  z-index: 2;
+  bottom: 5px;
+  display: grid;
+  place-items: center;
+  width: var(--action-size);
+  height: var(--action-size);
+  border: 1px solid #ffffff30;
+  border-radius: 50%;
+  background: #15151bd4;
+  color: #fff;
+  opacity: var(--action-opacity);
+  pointer-events: var(--action-pointer);
+  transform: translateY(var(--action-offset));
+  transition: opacity .18s ease, transform .18s ease, background-color .15s ease;
+}
 .ph-poster-action:hover { background: #34323f; }
 .ph-poster-action--search { left: 5px; }
 .ph-poster-action--subscribe { right: 5px; }
-.ph-poster-action--subscribed { background: #3a2718f2; color: #ffd573; }
+.ph-poster-action--subscribed { background: #3a2718e8; color: #ffd573; }
 .ph-poster-action--subscribed:hover { background: #523720; }
-@media (hover: hover) and (pointer: fine) {
-  .ph-poster-action { opacity: 0; pointer-events: none; }
-  .ph-discover-poster:hover .ph-poster-action,
-  .ph-discover-poster:focus-within .ph-poster-action { opacity: 1; pointer-events: auto; }
-}
-@media (any-pointer: coarse) {
-  .ph-discover-poster .ph-poster-action { opacity: 1; pointer-events: auto; width: 44px; height: 44px; }
+@media (prefers-reduced-motion: reduce) {
+  .ph-poster-action,
+  .ph-discover-poster__image::after { transition: none; }
 }
 </style>
