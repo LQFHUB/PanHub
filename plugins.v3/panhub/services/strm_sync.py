@@ -1492,6 +1492,11 @@ class StrmSyncService:
             if existing is not None:
                 self._mark_asset_missing(existing, existing.sync_version)
                 result["updated"] = int(result.get("updated", 0) or 0) + (0 if removed else 1)
+            if not removed and existing is None and not mapping_matches:
+                if own_summary:
+                    result["status"] = "ignored"
+                    result["reason"] = "delete event outside configured mappings"
+                return result
             if not removed and existing is None:
                 result["skipped"] = int(result.get("skipped", 0) or 0) + 1
             result["total"] = int(result.get("total", 0) or 0) + 1
@@ -1526,7 +1531,9 @@ class StrmSyncService:
             return result
         mapping_matches = self._find_matching_mappings(provider_id, account_id, remote_path, mappings)
         if not mapping_matches:
-            result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+            if own_summary:
+                result["status"] = "ignored"
+                result["reason"] = "event path outside configured mappings"
             return result
         # move/rename：若事件携带旧路径或资产已有旧 strm_path，先清理旧本地文件
         old_paths: list[str] = []
@@ -1670,6 +1677,221 @@ class StrmSyncService:
             return int(value) if value.strip().isdigit() else None
         return None
 
+    @classmethod
+    def _event_fingerprint(cls, provider_id: str, account_id: str, event: Any) -> str:
+        """构造增量事件去重指纹（优先 115 事件 ID，其次稳定字段组合）。"""
+        event_id = cls._event_get(event, "event_id", "id")
+        if event_id is None:
+            payload = _get(event, "payload", {}) if not isinstance(event, dict) else event.get("payload", {})
+            if isinstance(payload, dict):
+                event_id = payload.get("event_id") or payload.get("id")
+        if event_id:
+            return f"id:{provider_id}:{account_id}:{event_id}"
+        parts = [
+            str(provider_id),
+            str(account_id),
+            str(cls._event_get(event, "event_type", "type", default="") or ""),
+            str(cls._event_get(event, "file_id", "fid", default="") or ""),
+            str(cls._event_get(event, "remote_path", "path", default="") or ""),
+            str(cls._event_get(event, "name", "file_name", default="") or ""),
+            str(cls._event_get(event, "occurred_at", "occurred", "time", default="") or ""),
+            str(cls._event_get(event, "is_dir", default="") or ""),
+        ]
+        return "fp:" + "|".join(parts)
+
+    def _load_seen_event_fingerprints(self, provider_id: str, account_id: str) -> list[str]:
+        """读取持久化的增量事件指纹窗口，避免同秒边界事件重复处理。"""
+        try:
+            raw = self.store.get_kv("panhub", f"incremental_event_fps:{provider_id}:{account_id}")
+        except Exception:
+            return []
+        if not isinstance(raw, list):
+            return []
+        return [str(item) for item in raw if str(item or "").strip()]
+
+    def _save_seen_event_fingerprints(
+        self, provider_id: str, account_id: str, fingerprints: Iterable[str]
+    ) -> None:
+        """保存有界增量事件指纹窗口（写入失败不影响主流程）。"""
+        try:
+            ordered = list(dict.fromkeys(str(fp) for fp in fingerprints if str(fp).strip()))
+            if len(ordered) > 2048:
+                ordered = ordered[-2048:]
+            self.store.set_kv("panhub", f"incremental_event_fps:{provider_id}:{account_id}", ordered)
+        except Exception:
+            pass
+
+    def _finalize_incremental_cursor(
+        self,
+        candidate: Optional[str],
+        *,
+        original_watermark: Optional[int],
+        latest_watermark: Optional[int],
+        had_events: bool,
+    ) -> Optional[str]:
+        """收尾增量游标：同秒边界事件处理后将水位推进到下一整数秒，避免永久重放。"""
+        text = str(candidate).strip() if candidate is not None else ""
+        if not text:
+            if latest_watermark is None:
+                return None
+            text = str(int(latest_watermark))
+        watermark = self._cursor_watermark(text)
+        if watermark is None:
+            # off: 分页游标等非纯水位格式原样保留
+            return text
+        if original_watermark is not None and had_events:
+            if int(watermark) == int(original_watermark):
+                return str(int(original_watermark) + 1)
+            if int(watermark) < int(original_watermark):
+                # 旧事件/重复事件不应让游标倒退
+                return str(int(original_watermark))
+        if latest_watermark is not None and int(watermark) < int(latest_watermark):
+            watermark = int(latest_watermark)
+            if original_watermark is not None and had_events and int(watermark) == int(original_watermark):
+                return str(int(original_watermark) + 1)
+            return str(watermark)
+        return str(watermark)
+
+    def _reconcile_missing_strm_for_mapping(
+        self,
+        info: dict[str, Any],
+        provider_obj: Any,
+        session: AuthSession,
+        summary: dict[str, Any],
+        *,
+        dry_run: bool = False,
+    ) -> int:
+        """核对当前映射下 active 资产，补全本地缺失的 .strm 文件。
+
+        仅在云端事件已消费完成后调用，因此云端删除事件已先把资产标记 missing，
+        不会把云端已删文件误补回本地。目标路径始终经由映射根目录安全计算。
+        """
+        provider_id = str(info["provider"])
+        account_id = str(info["account_id"])
+        changed_paths: list[str] = summary.setdefault("changed_paths", [])
+        errors: list[str] = summary.setdefault("errors", [])
+        try:
+            root = self._safe_root(info["local_path"])
+        except Exception as exc:
+            errors.append(f"映射 {info['id']} 本地路径非法: {exc}")
+            return 0
+        if not dry_run:
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                errors.append(f"映射 {info['id']} 无法创建本地目录: {exc}")
+                return 0
+        assets: list[AssetRecord] = []
+        try:
+            if info["id"]:
+                assets = list(self.store.list_assets(mapping_id=info["id"], status="active"))
+                # 兼容历史未写入 mapping_id 的 active 记录：仅补当前映射 remote_path 下的记录
+                try:
+                    legacy = [
+                        a for a in self.store.list_assets(
+                            provider=provider_id, account_id=account_id, status="active"
+                        )
+                        if not a.mapping_id and a.strm_path
+                        and self._relative_parts(info["remote_path"], a.cloud_path or "") is not None
+                    ]
+                except Exception:
+                    legacy = []
+                seen_keys = {(a.provider, a.account_id, a.file_id) for a in assets}
+                for item in legacy:
+                    key = (item.provider, item.account_id, item.file_id)
+                    if key not in seen_keys:
+                        assets.append(item)
+                        seen_keys.add(key)
+            else:
+                assets = [
+                    a for a in self.store.list_assets(
+                        provider=provider_id, account_id=account_id, status="active"
+                    )
+                    if a.strm_path
+                    and self._relative_parts(info["remote_path"], a.cloud_path or "") is not None
+                ]
+        except Exception as exc:
+            errors.append(f"映射 {info['id']} 读取资产索引失败: {type(exc).__name__}: {exc}")
+            return 0
+        if not assets:
+            return 0
+        account_cfg = self._config_account(account_id)
+        user_agent = str(_get(_get(account_cfg, "auth", None), "user_agent", "") or "") or None
+        used_targets: dict[str, str] = {}
+        version: Optional[int] = None
+        recreated = 0
+        for asset in assets:
+            cloud_path = str(asset.cloud_path or "").strip()
+            if not cloud_path:
+                continue
+            rel = self._relative_parts(info["remote_path"], cloud_path)
+            if not rel:
+                continue
+            name = str(asset.file_name or Path(cloud_path).name or "")
+            if not self._matches_media(info, name, cloud_path):
+                continue
+            try:
+                target, _strm_rel = self._allocate_unique_strm_target(
+                    root, rel, str(asset.file_id), used_targets
+                )
+                resolved = target.resolve(strict=False)
+                if not resolved.is_relative_to(root):
+                    raise ValueError("目标路径逃逸出 STRM 根目录")
+                if target.exists():
+                    continue
+                cloud_file = CloudFile(
+                    provider=provider_id,
+                    file_id=str(asset.file_id),
+                    parent_id=asset.parent_id,
+                    name=name,
+                    is_dir=False,
+                    size=asset.file_size,
+                    sha1=asset.sha1,
+                    pickcode=asset.pickcode,
+                    path=cloud_path,
+                    mtime=asset.mtime,
+                )
+                url = self._build_url(
+                    info, provider_id, account_id, cloud_file, user_agent=user_agent
+                )
+                action = self._write_strm(
+                    root,
+                    target,
+                    url,
+                    conflict="overwrite",
+                    cloud_mtime=asset.mtime,
+                    dry_run=dry_run,
+                )
+                if action == "created":
+                    recreated += 1
+                    summary["created"] = int(summary.get("created", 0) or 0) + 1
+                    summary["total"] = int(summary.get("total", 0) or 0) + 1
+                    changed_paths.append(str(target))
+                    if not dry_run:
+                        if version is None:
+                            version = self._next_sync_version()
+                        self._upsert_asset(
+                            provider_id,
+                            account_id,
+                            info,
+                            cloud_file,
+                            str(target),
+                            cloud_path,
+                            version,
+                        )
+                elif action == "updated":
+                    summary["updated"] = int(summary.get("updated", 0) or 0) + 1
+                    summary["total"] = int(summary.get("total", 0) or 0) + 1
+                    changed_paths.append(str(target))
+                else:
+                    summary["skipped"] = int(summary.get("skipped", 0) or 0) + 1
+            except Exception as exc:
+                summary["failed"] = int(summary.get("failed", 0) or 0) + 1
+                errors.append(
+                    f"映射 {info['id']} 补全 {cloud_path} 失败: {type(exc).__name__}: {exc}"
+                )
+        return recreated
+
     def sync_incremental(
         self,
         mappings: Optional[Iterable[Any]] = None,
@@ -1711,11 +1933,16 @@ class StrmSyncService:
                 since: Optional[int] = self._cursor_watermark(cursor)
                 original_since: Optional[int] = since
                 persisted_cursor = str(cursor) if cursor is not None else None
+                seen_fps: list[str] = self._load_seen_event_fingerprints(provider_id, account_id)
+                seen_set = set(seen_fps)
+                events_consumed_ok = True
+                poll_had_events = False
                 pages = 0
                 while True:
                     pages += 1
                     if pages > 100:
                         errors.append(f"增量分页过多，已中止 {provider_id}/{account_id}")
+                        events_consumed_ok = False
                         break
                     try:
                         try:
@@ -1727,12 +1954,20 @@ class StrmSyncService:
                                 page = list_changes(session)
                     except NotImplementedError:
                         errors.append(f"驱动未实现增量变更: {provider_id}/{account_id}")
+                        events_consumed_ok = False
                         break
                     except Exception as exc:
                         errors.append(f"list_changes 失败 {provider_id}/{account_id}: {type(exc).__name__}: {exc}")
+                        events_consumed_ok = False
                         break
                     events = list(_get(page, "items", page if isinstance(page, list) else []) or [])
+                    if events:
+                        poll_had_events = True
                     for ev in events:
+                        fingerprint = self._event_fingerprint(provider_id, account_id, ev)
+                        if fingerprint in seen_set:
+                            # 同秒边界重放/重复事件按事件 ID 或字段指纹跳过，不重复计入统计
+                            continue
                         try:
                             self.apply_event(
                                 provider_id,
@@ -1745,6 +1980,8 @@ class StrmSyncService:
                                 summary=summary,
                                 notify=False,
                             )
+                            seen_set.add(fingerprint)
+                            seen_fps.append(fingerprint)
                         except Exception as exc:
                             summary["failed"] += 1
                             errors.append(f"处理事件失败: {type(exc).__name__}: {exc}")
@@ -1758,27 +1995,48 @@ class StrmSyncService:
                             latest_int = None
                         if latest_int is not None:
                             since = latest_int if since is None else max(int(since), latest_int)
-                    if next_cursor is not None and str(next_cursor) != str(cursor):
-                        cursor = str(next_cursor)
-                        if not has_more:
-                            if not dry_run:
-                                try:
-                                    self.store.set_sync_cursor(provider_id, account_id, cursor)
-                                except Exception:
-                                    pass
-                            persisted_cursor = cursor
-                    if not has_more:
-                        # 全部页完成后再推进持久化时间水位
-                        if next_cursor is None and since is not None and since != original_since:
-                            final_cursor = str(since)
-                            if not dry_run and final_cursor != persisted_cursor:
-                                try:
-                                    self.store.set_sync_cursor(provider_id, account_id, final_cursor)
-                                except Exception:
-                                    pass
-                        break
-                    if next_cursor is None:
-                        break
+                    if has_more:
+                        if next_cursor is not None and str(next_cursor) != str(cursor):
+                            cursor = str(next_cursor)
+                        if next_cursor is None:
+                            break
+                        continue
+                    # 全部页完成：收尾游标，同秒边界已处理事件后推进到下一整数秒
+                    candidate = next_cursor
+                    if candidate is None and since is not None:
+                        candidate = str(since)
+                    final_cursor = self._finalize_incremental_cursor(
+                        candidate,
+                        original_watermark=original_since,
+                        latest_watermark=since,
+                        had_events=poll_had_events,
+                    )
+                    if final_cursor is not None:
+                        cursor = final_cursor
+                        if not dry_run and final_cursor != persisted_cursor:
+                            try:
+                                self.store.set_sync_cursor(provider_id, account_id, final_cursor)
+                            except Exception:
+                                pass
+                            persisted_cursor = final_cursor
+                    break
+                if not dry_run and seen_fps:
+                    self._save_seen_event_fingerprints(provider_id, account_id, seen_fps)
+                # 关键顺序：先消费完云盘行为事件（含删除/移动），再核对 active 索引补全本地缺失 STRM
+                if events_consumed_ok:
+                    for info in group_infos:
+                        try:
+                            self._reconcile_missing_strm_for_mapping(
+                                info,
+                                provider_obj,
+                                session,
+                                summary,
+                                dry_run=dry_run,
+                            )
+                        except Exception as exc:
+                            errors.append(
+                                f"映射 {info['id']} 补全本地缺失 STRM 失败: {type(exc).__name__}: {exc}"
+                            )
             self._finalize_summary(summary, started)
             if not dry_run and summary["changed_paths"]:
                 self._notify_refresh(summary["changed_paths"])

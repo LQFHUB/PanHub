@@ -1275,6 +1275,13 @@ class P115Provider(CloudProvider):
         """拉取 115 操作明细（behavior/detail），按时间水位 + offset 实现增量分页。"""
         offset, is_continuation, cursor_watermark, cursor_latest = self._parse_cursor_offset(cursor, since)
         original_since = cursor_watermark if cursor_watermark is not None else since
+        cursor_text = str(cursor or "").strip()
+        # 纯数字/watermark 游标代表上一轮已完成水位：本轮按“已处理到该秒（含）”做排他边界，
+        # 避免 occurred == cursor 的同秒事件永久重放；off: 分页续传仍保持包含原始水位语义。
+        plain_cursor_exclusive = bool(cursor_text) and (
+            cursor_text.isdigit() or cursor_text.lower().startswith("watermark:")
+        )
+        boundary_skipped = False
         latest_candidates = [value for value in (cursor_latest, since, original_since) if value is not None]
         running_latest = max(latest_candidates) if latest_candidates else None
         try:
@@ -1316,9 +1323,17 @@ class P115Provider(CloudProvider):
                 or raw.get("time")
                 or raw.get("t")
             )
-            if original_since is not None and occurred is not None and occurred < int(original_since):
-                reached_watermark = True
-                continue
+            if original_since is not None and occurred is not None:
+                threshold = int(original_since)
+                if plain_cursor_exclusive:
+                    if occurred <= threshold:
+                        if occurred == threshold:
+                            boundary_skipped = True
+                        reached_watermark = True
+                        continue
+                elif occurred < threshold:
+                    reached_watermark = True
+                    continue
             if occurred is not None and (latest is None or occurred > latest):
                 latest = occurred
             event_type = self._map_behavior_event_type(raw.get("type"))
@@ -1370,6 +1385,12 @@ class P115Provider(CloudProvider):
             next_cursor = f"off:{next_offset}:{original_text}:{latest_text}"
         elif latest is not None:
             next_cursor = str(latest)
+            if (
+                boundary_skipped
+                and original_since is not None
+                and int(latest) <= int(original_since)
+            ):
+                next_cursor = str(int(original_since) + 1)
         elif cursor:
             next_cursor = str(cursor)
         else:

@@ -320,6 +320,81 @@ class LifeEventWatcher:
             except TypeError:
                 return fetcher()
 
+    @staticmethod
+    def _cursor_watermark(cursor: Optional[str]) -> Optional[int]:
+        """从游标文本中提取数字时间水位。"""
+        text = str(cursor or "").strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return int(text)
+        if text.lower().startswith("watermark:"):
+            _, _, value = text.partition(":")
+            return int(value) if value.strip().isdigit() else None
+        if text.startswith(("off:", "offset:")):
+            parts = text.split(":")
+            for index in (2, 3):
+                if len(parts) > index and str(parts[index]).strip().isdigit():
+                    return int(str(parts[index]).strip())
+        return None
+
+    def _advance_cursor(
+        self,
+        previous_cursor: Optional[str],
+        next_cursor: Optional[str],
+        events: list[Any],
+    ) -> Optional[str]:
+        """推进生活事件游标：同秒边界处理后前进到下一整数秒，且绝不倒退。"""
+        if next_cursor is None:
+            return previous_cursor
+        candidate = str(next_cursor).strip()
+        if candidate.startswith(("off:", "offset:")):
+            return candidate
+        new_wm = self._cursor_watermark(candidate)
+        old_wm = self._cursor_watermark(previous_cursor)
+        if new_wm is None:
+            return candidate
+        if old_wm is not None and events:
+            if int(new_wm) == int(old_wm):
+                return str(int(old_wm) + 1)
+            if int(new_wm) < int(old_wm):
+                return str(int(old_wm))
+        if old_wm is not None and int(new_wm) < int(old_wm):
+            return str(int(old_wm))
+        return str(new_wm)
+
+    def _load_persisted_fingerprints(self, provider_id: str, account_id: str) -> list[str]:
+        """读取持久化事件指纹窗口（用于跨重启/跨轮询去重）。"""
+        if self.store is None:
+            return []
+        get_kv = getattr(self.store, "get_kv", None)
+        if not callable(get_kv):
+            return []
+        try:
+            raw = get_kv("life_events", f"fingerprints:{provider_id}:{account_id}")
+        except Exception:
+            return []
+        if not isinstance(raw, list):
+            return []
+        return [str(item) for item in raw if str(item or "").strip()]
+
+    def _save_persisted_fingerprints(
+        self, provider_id: str, account_id: str, fingerprints: list[str]
+    ) -> None:
+        """保存有界事件指纹窗口，失败不影响主流程。"""
+        if self.store is None:
+            return
+        set_kv = getattr(self.store, "set_kv", None)
+        if not callable(set_kv):
+            return
+        try:
+            ordered = list(dict.fromkeys(str(x) for x in fingerprints if str(x).strip()))
+            if len(ordered) > 4096:
+                ordered = ordered[-4096:]
+            set_kv("life_events", f"fingerprints:{provider_id}:{account_id}", ordered)
+        except Exception:
+            pass
+
     def _fetch_source(
         self,
         provider_id: str,
@@ -465,11 +540,14 @@ class LifeEventWatcher:
                 "watch_events": list(self.watch_events),
             }
         fingerprint = self._fingerprint(provider_id, account_id, event)
-        if self._is_duplicate(fingerprint):
+        persisted_fingerprints = self._load_persisted_fingerprints(provider_id, account_id)
+        if self._is_duplicate(fingerprint) or fingerprint in set(persisted_fingerprints):
             with self._lock:
                 self._deduplicated += 1
             return {"status": "duplicate", "fingerprint": fingerprint}
         self._record_event(provider_id, account_id, event)
+        persisted_fingerprints.append(fingerprint)
+        self._save_persisted_fingerprints(provider_id, account_id, persisted_fingerprints)
         event_type = str(_attr(event, "event_type", _attr(event, "type", "")))
         result: dict[str, Any]
         try:
@@ -526,6 +604,15 @@ class LifeEventWatcher:
             if self._stop_event.is_set():
                 break
             try:
+                key = (provider_id, account_id)
+                previous_cursor = self._cursors.get(key)
+                if previous_cursor is None and self.store is not None:
+                    try:
+                        previous_cursor = self.store.get_kv(
+                            "life_events", f"cursor:{provider_id}:{account_id}"
+                        )
+                    except Exception:
+                        previous_cursor = None
                 events, next_cursor = self._fetch_source(provider_id, account_id, fetcher or self.event_fetcher if fetcher is None else fetcher)
                 fetched += len(events)
                 for event in events:
@@ -544,12 +631,16 @@ class LifeEventWatcher:
                     else:
                         processed += 1
                 if next_cursor is not None:
-                    self._cursors[(provider_id, account_id)] = next_cursor
-                    if self.store is not None:
-                        try:
-                            self.store.set_kv("life_events", f"cursor:{provider_id}:{account_id}", next_cursor)
-                        except Exception:
-                            pass
+                    advanced_cursor = self._advance_cursor(previous_cursor, next_cursor, events)
+                    if advanced_cursor is not None:
+                        self._cursors[key] = advanced_cursor
+                        if self.store is not None:
+                            try:
+                                self.store.set_kv(
+                                    "life_events", f"cursor:{provider_id}:{account_id}", advanced_cursor
+                                )
+                            except Exception:
+                                pass
             except Exception as exc:
                 errors += 1
                 with self._lock:
