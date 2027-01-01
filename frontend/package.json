@@ -1,7 +1,7 @@
 {
   "name": "panhub-frontend",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -14,6 +14,7 @@
     "vuetify": "^3.4.0"
   },
   "devDependencies": {
+    "@mdi/font": "^7.4.47",
     "@originjs/vite-plugin-federation": "^1.3.5",
     "@vitejs/plugin-vue": "^4.4.0",
     "@vue/compiler-sfc": "^3.4.21",

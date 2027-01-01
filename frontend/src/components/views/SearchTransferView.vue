@@ -2,10 +2,12 @@
   <div class="ph-page panhub-ui">
     <!-- 简洁单行页头 -->
     <div class="ph-page-header">
-      <div class="d-flex align-center ga-2">
-        <span class="ph-page-title">网盘搜索</span>
-        <span v-if="hasSearched && !searching" class="text-caption text-medium-emphasis">
-          · 命中 {{ searchMeta.total }} 条（{{ searchMeta.took_ms ?? 0 }}ms）
+      <div class="d-flex flex-wrap align-center ga-2">
+        <v-btn v-if="initialSearch" icon="mdi-arrow-left" size="small" variant="tonal"
+          title="返回影视榜单" aria-label="返回影视榜单" @click="$emit('back')" />
+        <h1 ref="heading" tabindex="-1" class="ph-page-title">{{ initialSearch || hasSearched ? '资源搜索结果' : '网盘搜索' }}</h1>
+        <span v-if="hasSearched && !searching" class="text-caption text-medium-emphasis" aria-live="polite">
+          {{ searchMeta.total }} 条结果（{{ searchMeta.took_ms ?? 0 }}ms）
         </span>
       </div>
 
@@ -15,71 +17,29 @@
           variant="outlined"
           icon="mdi-broom"
           title="清空搜索缓存"
+          aria-label="清空搜索缓存"
           :loading="clearingCache"
           @click="handleClearCache"
         />
-        <v-btn
-          size="small"
-          variant="tonal"
-          color="primary"
-          prepend-icon="mdi-history"
-          @click="openHistoryDialog"
-        >
-          转存历史
-          <v-chip
-            v-if="historyTotal > 0"
-            size="x-small"
-            variant="flat"
-            color="primary"
-            class="ml-2"
-          >
-            {{ historyTotal }}
-          </v-chip>
-        </v-btn>
+        <v-btn size="small" variant="tonal" color="primary" icon="mdi-history"
+          :title="historyLabel" :aria-label="historyLabel" @click="openHistoryDialog" />
       </div>
     </div>
 
     <!-- 单行聚焦搜索栏 + 一行紧凑过滤条 -->
     <div class="ph-card pa-3 mb-4">
-      <div class="d-flex flex-column flex-sm-row align-stretch align-sm-center ga-2">
-        <v-text-field
-          v-model="searchForm.keyword"
-          placeholder="输入片名或关键词（请勿拼接年份，如：流浪地球、沙丘）"
-          prepend-inner-icon="mdi-magnify"
-          variant="outlined"
-          density="compact"
-          clearable
-          hide-details="auto"
-          class="flex-grow-1"
-          @keyup.enter="handleSearch(1)"
-        />
-
-        <v-btn-toggle
-          v-model="searchForm.media_type"
-          mandatory
-          color="primary"
-          variant="outlined"
-          density="compact"
-          rounded="lg"
-          class="flex-shrink-0"
-        >
-          <v-btn value="" size="small">全部</v-btn>
-          <v-btn value="movie" size="small">电影</v-btn>
-          <v-btn value="tv" size="small">剧集</v-btn>
+      <form class="ph-search-form" role="search" @submit.prevent="handleSearch(1)">
+        <v-text-field v-model="searchForm.keyword" aria-label="搜索关键词" placeholder="搜索片名或关键词"
+          prepend-inner-icon="mdi-cloud-search-outline" variant="solo-filled" density="compact"
+          rounded="pill" flat clearable hide-details class="ph-search-form__input" />
+        <v-btn-toggle v-model="searchForm.media_type" mandatory color="primary" variant="tonal"
+          density="compact" rounded="lg" aria-label="媒体类型">
+          <v-btn v-for="kind in mediaKinds" :key="kind.value" :value="kind.value" type="button" size="small"
+            :icon="kind.icon" :title="kind.label" :aria-label="kind.label" :aria-pressed="searchForm.media_type === kind.value" />
         </v-btn-toggle>
-
-        <v-btn
-          color="primary"
-          variant="flat"
-          size="small"
-          prepend-icon="mdi-magnify"
-          class="px-4 flex-shrink-0"
-          :loading="searching"
-          @click="handleSearch(1)"
-        >
-          搜索
-        </v-btn>
-      </div>
+        <v-btn type="submit" color="primary" variant="tonal" size="small" icon="mdi-magnify"
+          title="搜索网盘资源" aria-label="提交网盘资源搜索" :loading="searching" :disabled="Boolean(initialSearch) && !optionsLoaded" />
+      </form>
 
       <!-- 一行紧凑过滤条：来源、网盘类型、排序 -->
       <div class="ph-compact-filters d-flex flex-wrap align-center justify-space-between ga-3 mt-3 pt-3">
@@ -127,7 +87,7 @@
         <div class="d-flex flex-wrap align-center ga-3">
           <!-- 排序 -->
           <div class="d-flex align-center ga-1">
-            <span class="text-caption text-medium-emphasis mr-1">当前页排序</span>
+            <span class="text-caption text-medium-emphasis mr-1">排序</span>
             <button
               v-for="opt in sortOptions"
               :key="opt.value"
@@ -264,12 +224,13 @@
           </div>
 
           <!-- 右侧操作区 -->
-          <div class="d-flex align-center ga-2 flex-shrink-0">
+          <div class="d-flex flex-wrap align-center ga-2 flex-shrink-0">
             <v-btn
               size="small"
               icon="mdi-content-copy"
               variant="text"
               title="复制分享链接"
+              aria-label="复制分享链接"
               @click="copyText(item.share_url || item.url, '分享链接')"
             />
             <template v-if="isP115Resource(item)">
@@ -766,7 +727,15 @@ import ConfirmDialog from "../dialogs/ConfirmDialog.vue";
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
   pluginId: { type: String, default: "PanHub" },
+  initialSearch: { type: Object, default: null },
 });
+defineEmits(["back"]);
+const heading = ref(null);
+function focusHeading() {
+  heading.value?.focus({ preventScroll: true });
+  heading.value?.closest(".ph-page")?.scrollIntoView({ block: "start" });
+}
+defineExpose({ focusHeading });
 
 const { snackbar, success, info, warning, error: showError } = useSnackbar();
 
@@ -782,6 +751,11 @@ const confirmDeleteHistory = reactive({
   record: null,
 });
 
+const mediaKinds = [
+  { value: "", label: "全部类型", icon: "mdi-view-grid-outline" },
+  { value: "movie", label: "电影", icon: "mdi-filmstrip" },
+  { value: "tv", label: "剧集", icon: "mdi-television-classic" },
+];
 const sortOptions = [
   { value: "default", label: "综合" },
   { value: "size", label: "体积" },
@@ -810,10 +784,10 @@ const historyStatusOptions = [
 ];
 
 const searchForm = reactive({
-  keyword: "",
+  keyword: props.initialSearch?.keyword || "",
   sources: ["pansou", "tg_channel"],
   cloud_types: ["115"],
-  media_type: "",
+  media_type: props.initialSearch?.mediaType || "",
   refresh: false,
 });
 
@@ -837,6 +811,7 @@ const historyDialogOpen = ref(false);
 const historyLoading = ref(false);
 const historyItems = ref([]);
 const historyTotal = ref(0);
+const historyLabel = computed(() => historyTotal.value ? `转存历史（${historyTotal.value} 条）` : "转存历史");
 const historyPage = ref(1);
 const historyPageSize = 20;
 const retryingId = ref("");
@@ -1041,6 +1016,7 @@ async function loadOptions() {
 }
 
 async function handleSearch(page = 1) {
+  if (searching.value || (props.initialSearch && !optionsLoaded.value)) return;
   const kw = String(searchForm.keyword || "").trim();
   if (!kw) {
     warning("请输入搜索关键词");
@@ -1261,13 +1237,17 @@ async function confirmDeleteHistoryItem() {
   }
 }
 
-onMounted(() => {
-  loadOptions();
+onMounted(async () => {
   fetchHistory(1);
+  await loadOptions();
+  if (props.initialSearch?.keyword) handleSearch(1);
 });
 </script>
 
 <style scoped>
+.ph-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ph-search-form__input { flex: 1 1 260px; min-width: 0; }
+.ph-compact-filters > div, .ph-compact-filters > div > div { flex-wrap: wrap; min-width: 0; }
 .ph-compact-filters {
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
 }

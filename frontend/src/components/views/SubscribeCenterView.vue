@@ -2,24 +2,12 @@
   <div class="ph-page panhub-ui">
     <!-- 统一简洁页头 + 双子标签切换 -->
     <div class="ph-page-header">
-      <div class="d-flex flex-wrap align-center ga-3">
-        <span class="ph-page-title">订阅管理</span>
-        <v-btn-toggle
-          v-model="activeTab"
-          mandatory
-          color="primary"
-          variant="tonal"
-          density="compact"
-          rounded="lg"
-        >
-          <v-btn value="subscriptions" size="small" prepend-icon="mdi-bookmark-check-outline" class="px-4 font-weight-medium">
-            追更订阅
-          </v-btn>
-          <v-btn value="charts" size="small" prepend-icon="mdi-trophy-outline" class="px-4 font-weight-medium">
-            自动榜单
-          </v-btn>
-        </v-btn-toggle>
-      </div>
+      <h1 class="ph-page-title">订阅管理</h1>
+      <v-btn-toggle v-model="activeTab" mandatory color="primary" variant="tonal" density="compact"
+        rounded="lg" aria-label="订阅视图">
+        <v-btn v-for="tab in tabs" :key="tab.value" :value="tab.value" :icon="tab.icon" size="small"
+          :title="tab.label" :aria-label="tab.label" :aria-pressed="activeTab === tab.value" />
+      </v-btn-toggle>
     </div>
 
     <KeepAlive>
@@ -48,4 +36,8 @@ defineProps({
 });
 
 const activeTab = ref("subscriptions");
+const tabs = [
+  { value: "subscriptions", label: "追更订阅", icon: "mdi-bookmark-check-outline" },
+  { value: "charts", label: "自动榜单", icon: "mdi-trophy-outline" },
+];
 </script>

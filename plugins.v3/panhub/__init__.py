@@ -125,6 +125,7 @@ try:  # 相对导入（作为插件包加载）
         resolve_tmdb_settings,
         tmdb_host_status,
     )
+    from .search.emby_libraries import EmbyLibraryLabels
     from .search.http import validate_http_url
     from .services import (
         CascadeDeleteService,
@@ -192,6 +193,7 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         resolve_tmdb_settings,
         tmdb_host_status,
     )
+    from search.emby_libraries import EmbyLibraryLabels
     from search.http import validate_http_url
     from services import (
         CascadeDeleteService,
@@ -501,7 +503,7 @@ class PanHub(_PluginBase):
         "Phase 3 新增多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.7.0"
+    plugin_version = "0.8.0"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -535,6 +537,7 @@ class PanHub(_PluginBase):
         self._subscription_service: Optional[SubscriptionService] = None
         self._chart_service: Optional[ChartSubscriptionService] = None
         self._discover_service: Optional[DiscoverService] = None
+        self._emby_library_labels = EmbyLibraryLabels()
         self._qr_context: Dict[str, Dict[str, Any]] = {}
         self._account_meta: Dict[str, Dict[str, Any]] = {}
         self._state_lock = threading.RLock()
@@ -4590,7 +4593,7 @@ class PanHub(_PluginBase):
         page: Any = 1,
         page_size: Any = 30,
     ) -> Dict[str, Any]:
-        """实时多维筛选豆瓣 / TMDB 影视榜单，并标注是否已订阅。"""
+        """筛选豆瓣 / TMDB 影视榜单，标注订阅状态和 Emby 媒体库名称。"""
         service = self._discover_service
         if service is None:
             try:
@@ -4615,7 +4618,10 @@ class PanHub(_PluginBase):
         except Exception as exc:
             code = int(getattr(exc, "code", 0) or 4504)
             return self._err(getattr(exc, "message", None) or str(exc), code)
-        self._mark_subscribed(result.get("items") or [])
+        items = result.get("items") or []
+        self._mark_subscribed(items)
+        if items:
+            self._emby_library_labels.annotate(items, self._resolve_effective_emby_safe())
         return self._ok(result)
 
     def api_poster_proxy(self, url: Any = "") -> Any:

@@ -1,8 +1,9 @@
 <template>
-  <div class="panhub-dev-shell pa-4">
+  <v-app>
+  <div class="panhub-dev-shell pa-2 pa-sm-4">
     <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-4">
       <div class="text-h6 font-weight-bold">PanHub 本地预览</div>
-      <v-btn-toggle v-model="view" mandatory density="compact" color="primary">
+      <v-btn-toggle v-model="view" mandatory density="compact" color="primary" class="flex-wrap h-auto">
         <v-btn value="app-main">侧栏主入口</v-btn>
         <v-btn value="app-search">侧栏搜索</v-btn>
         <v-btn value="app-subscribe">侧栏订阅</v-btn>
@@ -66,6 +67,7 @@
       :refresh-interval="0"
     />
   </div>
+  </v-app>
 </template>
 
 <script setup>
@@ -88,8 +90,22 @@ function onLayout(payload) {
   }
 }
 
+const fixturesPoster = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 270"><defs><linearGradient id="a" x2="1" y2="1"><stop stop-color="#604885"/><stop offset="1" stop-color="#183451"/></linearGradient></defs><rect width="180" height="270" fill="url(#a)"/><circle cx="90" cy="106" r="38" fill="#be9ff2"/><path d="M0 232 80 137l100 81v52H0" fill="#36365e"/></svg>')}`;
 const mockApi = {
-  async get(url) {
+  async get(url, { params = {} } = {}) {
+    if (url.endsWith("/discover")) {
+      const { source = "douban", media_type = "movie", page = 1 } = params;
+      const items = Array.from({ length: 30 }, (_, index) => ({
+        id: `${page}-${index}`, source, media_type,
+        title: `${source === "tmdb" ? "TMDB" : "豆瓣"}${media_type === "tv" ? "剧集" : "电影"} · 样片 ${(page - 1) * 30 + index + 1}`,
+        original_title: "Sample title", year: Number(params.year) || 2025,
+        rating: Math.max(8.4, params.min_rating || 0), genres: [params.genre === "all" ? "剧情" : params.genre],
+        overview: "此合成示例用于本地验证影片详情、追更订阅以及从榜单发起网盘资源搜索。",
+        poster_url: fixturesPoster, region_label: "示例地区",
+        emby_library_names: index === 0 ? ["家庭影院", "高画质馆藏", "用于验证截断的超长媒体库显示名称示例"] : [],
+      }));
+      return { code: 0, data: { items, page, total: 60, has_more: page === 1 } };
+    }
     if (String(url).endsWith("search/options")) {
       return {
         code: 0,
@@ -119,7 +135,13 @@ const mockApi = {
     }
     return { code: 0, msg: "ok", data: { items: [], total: 0 } };
   },
-  async post() {
+  async post(url, body) {
+    if (url.endsWith("/search/query")) {
+      return { code: 0, data: { total: 1, took_ms: 12, items: [{
+        id: "example-result", title: `${body.keyword} · 网盘示例资源`, cloud_type: "115", source: "pansou",
+        source_label: "PanSou", share_url: "https://115.com/s/example",
+      }] } };
+    }
     return { code: 0, msg: "ok", data: { items: [], total: 0 } };
   },
   async delete() {

@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.7.0`
+- 插件版本：`0.8.0`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -229,7 +229,15 @@ print('PanHub self-check OK')
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 
-### v0.7.0 302 直连播放修复（当前版本 0.7.0）
+### v0.8.0 影视榜单与网盘资源搜索
+
+- 影视榜单采用 MoviePilot v3「探索」风格：豆瓣 / TMDB 标签页、移动端可折叠筛选和响应式 2:3 海报。
+- 海报左上角显示由当前生效 Emby 服务返回的真实库名；空间不足时显示剩余数量，影片详情可查看全部库名。未配置 Emby 或无法匹配时不显示占位库名。
+- 点击影片查看剧情、影片信息及追更订阅；从榜单顶部或影片详情发起 PanSou / Telegram 网盘搜索，进入可返回榜单的资源结果视图，继续预览或一键转存 115 资源。
+- 搜索操作与订阅切换采用小图标，保留可访问名称及提示。
+- 本地复验：先在 `frontend/` 运行 `npm ci` 与 `npm run build`，再启动 `npm run dev -- --host 127.0.0.1 --port 4180`；从仓库根目录运行 `python3 frontend/tests/discover_playwright.py`（需 Playwright 和 Chromium）。浏览器测试使用合成数据，不调用实际网盘服务。
+
+### v0.7.0 302 直连播放修复
 
 - **STRM 长期稳定签名标识**：`build_strm_url` / STRM 同步默认写入 v2 HMAC-SHA256 签名标识（不含短时 `exp`），跨重启、超过旧 `token_ttl_seconds=300` 期限仍可播放；签名校验、篡改拒绝、`sign_secret` 轮换撤销与账号禁用撤销全部保留。旧 v1 短时 token 仍兼容读取，`/direct-link/issue` 仍签发短时调试 token。
 - **播放时按真实播放器 UA 取链**：`/direct-link/{token}` 解析时读取请求头 `User-Agent`（缺省回退网关配置 UA），按 UA 分别缓存，再调用 115 官方 Android 客户端加密下载接口（`https://proapi.115.com/android/2.0/ufile/download`，与 P115StrmHelper 同源）换取短时 CDN 地址；携带 115 登录 Cookie 的请求强制经过证书校验的 HTTPS，拒绝明文 HTTP 与重定向降级，响应返回非 HTTPS 播放地址也会明确报错。返回地址不携带登录 Cookie，客户端 302 跟随即可从 115 CDN 获得真实视频字节。
