@@ -545,6 +545,29 @@ def test_tmdb_bearer_token_and_meta_host_reuse_and_graceful_no_key():
     assert http2.calls[0]["params"]["api_key"] == "host-dummy-key"
 
 
+def test_discover_cancellation_requires_unambiguous_subscription_identity():
+    rows = [
+        {"id": "movie", "title": "同名", "media_type": "movie", "year": 2026, "douban_id": "10"},
+        {"id": "series", "title": "同名", "media_type": "tv", "year": 2026, "tmdb_id": 11},
+        {"id": "ambiguous-one", "title": "多订阅", "media_type": "movie", "year": 2025},
+        {"id": "ambiguous-two", "title": "多订阅", "media_type": "movie", "year": 2025},
+    ]
+    items = [
+        {"title": "同名", "media_type": "movie", "year": 2024},
+        {"title": "同名", "media_type": "movie", "douban_id": "99"},
+        {"title": "同名", "media_type": "movie"},
+        {"title": "同名", "media_type": "movie", "douban_id": "10"},
+        {"title": "同名", "media_type": "tv", "year": 2026},
+        {"title": "多订阅", "media_type": "movie", "year": 2025},
+    ]
+    plugin = PanHub()
+    plugin._store = SimpleNamespace(list_subscriptions=lambda **_: (rows, len(rows)))
+    plugin._mark_subscribed(items)
+    assert [(item["subscribed"], item["subscription_id"]) for item in items] == [
+        (False, None), (False, None), (True, None), (True, "movie"), (True, "series"), (True, None),
+    ]
+
+
 def test_plugin_discover_subscribed_marking_and_discover_custom_subscription(
     monkeypatch, tmp_path,
 ):
@@ -569,7 +592,9 @@ def test_plugin_discover_subscribed_marking_and_discover_custom_subscription(
         assert res["code"] == 0
         items = res["data"]["items"]
         assert items[0]["douban_id"] == "1292052" and items[0]["subscribed"] is True
+        assert items[0]["subscription_id"] == created["id"]
         assert items[1]["douban_id"] == "1292053" and items[1]["subscribed"] is False
+        assert items[1]["subscription_id"] is None
 
         meta = instance.api_discover_meta()
         assert meta["code"] == 0 and meta["data"]["tmdb_configured"] is False

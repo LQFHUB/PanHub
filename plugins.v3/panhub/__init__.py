@@ -503,7 +503,7 @@ class PanHub(_PluginBase):
         "Phase 3 新增多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.8.0"
+    plugin_version = "0.8.1"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -4524,60 +4524,56 @@ class PanHub(_PluginBase):
         except Exception as exc:
             return self._err(f"获取筛选元数据失败: {type(exc).__name__}: {exc}", 5001)
 
-    def _subscription_match_sets(self) -> Dict[str, Any]:
-        """读取当前独立追更订阅，构建 douban_id/tmdb_id/规范化标题索引。"""
-        douban_ids: set[str] = set()
-        tmdb_ids: set[str] = set()
-        titles: set[str] = set()
-        title_years: set[Tuple[str, str]] = set()
+    def _mark_subscribed(self, items: List[Dict[str, Any]]) -> None:
+        if not items:
+            return
+        fields = ("douban_id", "tmdb_id", "title")
+
+        def text(row, key):
+            return str(row.get(key) or "").strip().casefold()
+
+        index: dict[tuple[str, str, str], list[dict]] = {}
         store = self._store
-        if store is None:
-            return {"douban_ids": douban_ids, "tmdb_ids": tmdb_ids,
-                    "titles": titles, "title_years": title_years}
+        complete = True
         page = 1
-        while True:
+        while store is not None:
             try:
                 batch, total = store.list_subscriptions(page=page, page_size=200)
             except Exception:
+                complete = False
                 break
             for sub in batch or []:
-                did = sub.get("douban_id")
-                if did not in (None, ""):
-                    douban_ids.add(str(did))
-                tid = sub.get("tmdb_id")
-                if tid not in (None, ""):
-                    tmdb_ids.add(str(tid))
-                title = str(sub.get("title") or "").strip().lower()
-                if title:
-                    titles.add(title)
-                    year_val = sub.get("year")
-                    title_years.add((title, "" if year_val in (None, "") else str(year_val)))
+                for field in fields:
+                    value = text(sub, field)
+                    if value:
+                        index.setdefault((text(sub, "media_type"), field, value), []).append(sub)
             if not batch or page * 200 >= int(total or 0):
                 break
             page += 1
-        return {"douban_ids": douban_ids, "tmdb_ids": tmdb_ids,
-                "titles": titles, "title_years": title_years}
 
-    def _mark_subscribed(self, items: List[Dict[str, Any]]) -> None:
-        sets = self._subscription_match_sets()
-        for item in items or []:
+        for item in items:
             if not isinstance(item, dict):
                 continue
-            douban_id = str(item.get("douban_id") or "")
-            tmdb_id = str(item.get("tmdb_id") or "")
-            title = str(item.get("title") or "").strip().lower()
-            year_val = item.get("year")
-            matched = False
-            if douban_id and douban_id in sets["douban_ids"]:
-                matched = True
-            elif tmdb_id and tmdb_id in sets["tmdb_ids"]:
-                matched = True
-            elif title and (
-                title in sets["titles"]
-                or (title, "" if year_val in (None, "") else str(year_val)) in sets["title_years"]
-            ):
-                matched = True
-            item["subscribed"] = matched
+            ids = {field: text(item, field) for field in fields[:2] if text(item, field)}
+            year = text(item, "year")
+            matches = {}
+            for field in fields:
+                for sub in index.get((text(item, "media_type"), field, text(item, field)), []):
+                    if any(text(sub, key) not in ("", value) for key, value in ids.items()):
+                        continue
+                    sub_year = text(sub, "year")
+                    if field == "title" and year and sub_year and year != sub_year:
+                        continue
+                    sub_id = str(sub.get("id") or "")
+                    if sub_id:
+                        matches[sub_id] = matches.get(sub_id, False) or (
+                            field != "title" or bool(year and sub_year == year)
+                        )
+            item["subscribed"] = bool(matches)
+            # 同名但无年份、或匹配到多个订阅时不从海报直接执行删除。
+            item["subscription_id"] = (
+                next(iter(matches)) if complete and len(matches) == 1 and any(matches.values()) else None
+            )
 
     def api_discover(
         self,

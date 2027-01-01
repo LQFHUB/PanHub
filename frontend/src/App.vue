@@ -99,7 +99,8 @@ const mockApi = {
         id: `${page}-${index}`, source, media_type,
         title: `${source === "tmdb" ? "TMDB" : "豆瓣"}${media_type === "tv" ? "剧集" : "电影"} · 样片 ${(page - 1) * 30 + index + 1}`,
         original_title: "Sample title", year: Number(params.year) || 2025,
-        rating: Math.max(8.4, params.min_rating || 0), genres: [params.genre === "all" ? "剧情" : params.genre],
+        rating: index === 1 ? null : Math.max(8.4, params.min_rating || 0),
+        genres: [params.genre === "all" ? "剧情" : params.genre],
         overview: "此合成示例用于本地验证影片详情、追更订阅以及从榜单发起网盘资源搜索。",
         poster_url: fixturesPoster, region_label: "示例地区",
         emby_library_names: index === 0 ? ["家庭影院", "高画质馆藏", "用于验证截断的超长媒体库显示名称示例"] : [],
@@ -136,6 +137,9 @@ const mockApi = {
     return { code: 0, msg: "ok", data: { items: [], total: 0 } };
   },
   async post(url, body) {
+    if (url.endsWith("/subscriptions")) {
+      return { code: 0, data: { subscription: { id: "example-subscription" } } };
+    }
     if (url.endsWith("/search/query")) {
       return { code: 0, data: { total: 1, took_ms: 12, items: [{
         id: "example-result", title: `${body.keyword} · 网盘示例资源`, cloud_type: "115", source: "pansou",

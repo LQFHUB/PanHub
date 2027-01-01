@@ -5,6 +5,7 @@ Run `npm run dev -- --host 127.0.0.1 --port 4180` in frontend/, then
 `python3 frontend/tests/discover_playwright.py` from the repository root.
 Requires Python Playwright with Chromium installed.
 """
+import json
 import math
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 BASE = os.environ.get("PANHUB_PREVIEW_URL", "http://127.0.0.1:4180/")
 DIST = Path(__file__).resolve().parents[2] / "plugins.v3/panhub/dist/assets"
+EMBY_FIXTURE = os.environ.get("PANHUB_EMBY_FIXTURE")
 
 
 def no_overflow(page):
@@ -35,13 +37,21 @@ def poster_contract(page, mobile=False):
     card = page.locator(".ph-discover-poster").first
     poster = card.locator(".ph-discover-poster__image")
     expect(poster.locator("img")).to_be_visible()
-    expect(card.locator(".ph-library-badge")).to_have_text(["家庭影院", "高画质馆藏", "+1"])
+    expect(card.locator(".ph-library-badge")).to_have_text(["家庭影院", "高画质馆藏", "用于验证截断的超长媒体库显示名称示例"])
+    rating = card.locator(".ph-discover-poster__rating")
+    expect(rating).to_have_text("★ 8.4")
+    no_badges = page.locator(".ph-discover-poster").nth(1).locator(".ph-discover-poster__rating, .ph-library-stack")
+    expect(no_badges).to_have_count(0)
+    expect(page.get_by_role("textbox", name="搜索网盘资源")).to_have_count(0)
     dims = poster.bounding_box()
     badges = card.locator(".ph-library-stack").bounding_box()
     assert math.isclose(dims["width"] / dims["height"], 2 / 3, abs_tol=.004), dims
     assert dims["width"] >= (104 if mobile else 144), dims
     assert 0 < badges["x"] - dims["x"] <= 8 and 0 < badges["y"] - dims["y"] <= 8
     assert badges["width"] < dims["width"] * .75 and badges["height"] < dims["height"] * .37
+    score = rating.bounding_box()
+    assert 0 < dims["x"] + dims["width"] - score["x"] - score["width"] <= 8
+    assert 0 < score["y"] - dims["y"] <= 8 and badges["x"] + badges["width"] < score["x"]
     return card
 
 
@@ -51,8 +61,38 @@ def desktop(page):
     expect(page.get_by_role("tab", name="豆瓣")).to_have_attribute("aria-selected", "true")
     for label in ("排序", "题材", "地区", "年份", "评分"):
         expect(page.get_by_role("group", name=label, exact=True)).to_be_visible()
-    first.focus()
-    first.press("Enter")
+    details = first.get_by_role("button", name="查看《豆瓣电影 · 样片 1》详情")
+    search = first.get_by_role("button", name="搜网盘资源")
+    subscribe = first.get_by_role("button", name="未订阅 · 追更订阅")
+    expect(search).to_have_css("opacity", "0")
+    first.hover()
+    expect(search).to_have_css("opacity", "1")
+    expect(subscribe).to_have_css("opacity", "1")
+    assert_icon(search)
+    assert_icon(subscribe)
+    image_box = first.locator(".ph-discover-poster__image").bounding_box()
+    left, right = search.bounding_box(), subscribe.bounding_box()
+    assert 0 < left["x"] - image_box["x"] <= 8
+    assert 0 < image_box["x"] + image_box["width"] - right["x"] - right["width"] <= 8
+    for button in (left, right):
+        assert 0 < image_box["y"] + image_box["height"] - button["y"] - button["height"] <= 8
+    neutral = subscribe.evaluate("node => getComputedStyle(node).color")
+    subscribe.click()
+    subscribed = first.get_by_role("button", name="已订阅 · 管理订阅")
+    assert_icon(subscribed)
+    assert neutral != subscribed.evaluate("node => getComputedStyle(node).color")
+    subscribed.click()
+    confirm = page.get_by_role("dialog").filter(has_text="取消追更订阅")
+    confirm.get_by_role("button", name="保留订阅").click()
+    expect(confirm).not_to_be_visible()
+    expect(subscribed).to_be_focused()
+    subscribed.click()
+    confirm.get_by_role("button", name="取消追更", exact=True).click()
+    expect(subscribe).to_be_attached()
+    page.mouse.move(1270, 50)
+    details.focus()
+    expect(search).to_have_css("opacity", "1")
+    details.press("Enter")
     dialog = page.get_by_role("dialog", name="豆瓣电影 · 样片 1 · 影片详情")
     expect(dialog.get_by_role("heading", name="剧情简介")).to_be_visible()
     expect(dialog.get_by_text("用于验证截断的超长媒体库显示名称示例")).to_be_visible()
@@ -61,7 +101,7 @@ def desktop(page):
     expect(dialog.get_by_role("button", name="已订阅")).to_be_disabled()
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
-    expect(first).to_be_focused()
+    expect(details).to_be_focused()
 
     page.get_by_role("tab", name="TMDB").click()
     expect(page.get_by_role("tab", name="TMDB")).to_have_attribute("aria-selected", "true")
@@ -73,16 +113,15 @@ def desktop(page):
     expect(page.get_by_role("button", name="查看《TMDB剧集 · 样片 1》详情")).to_be_visible()
     no_overflow(page)
 
-    top_search = page.get_by_role("textbox", name="搜索网盘资源")
-    top_search.fill("星海")
-    top_search.press("Enter")
+    first.hover()
+    search.click()
     expect(page.get_by_role("heading", name="资源搜索结果")).to_be_focused()
-    expect(page.get_by_text("星海 · 网盘示例资源")).to_be_visible()
+    expect(page.get_by_text("TMDB剧集 · 样片 1 · 网盘示例资源")).to_be_visible()
     expect(page.get_by_role("button", name="一键转存")).to_be_visible()
     assert_icon(page.get_by_role("button", name="清空搜索缓存"))
     assert_icon(page.get_by_role("button", name="转存历史"))
     page.get_by_role("button", name="返回影视榜单").click()
-    expect(top_search).to_have_value("星海")
+    expect(search).to_be_focused()
     expect(page.get_by_role("tab", name="TMDB")).to_have_attribute("aria-selected", "true")
     expect(region).to_have_attribute("aria-pressed", "true")
 
@@ -104,6 +143,11 @@ def desktop(page):
     page.get_by_role("button", name="侧栏搜索").click()
     expect(page.get_by_role("heading", name="网盘搜索")).to_be_visible()
     assert_icon(page.get_by_role("button", name="全部类型"))
+    keyword = page.get_by_role("textbox", name="搜索关键词")
+    keyword.fill("星海")
+    keyword.press("Enter")
+    expect(page.get_by_role("heading", name="资源搜索结果")).to_be_visible()
+    expect(page.get_by_text("星海 · 网盘示例资源")).to_be_visible()
     page.get_by_role("button", name="侧栏订阅").click()
     follow = page.get_by_role("button", name="追更订阅", exact=True)
     chart = page.get_by_role("button", name="自动榜单", exact=True)
@@ -148,11 +192,14 @@ def phone(page):
     page.get_by_role("button", name="8.5+").click()
     expect(page.get_by_role("button", name="8.5+")).to_have_attribute("aria-pressed", "true")
     no_overflow(page)
-    card.click()
-    dialog = page.get_by_role("dialog")
-    expect(dialog.get_by_text("用于验证截断的超长媒体库显示名称示例")).to_be_visible()
-    assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth + 1")
-    dialog.get_by_role("button", name="搜网盘资源").click()
+    search = card.get_by_role("button", name="搜网盘资源")
+    subscribe = card.get_by_role("button", name="未订阅 · 追更订阅")
+    for action in (search, subscribe):
+        expect(action).to_have_css("opacity", "1")
+        assert action.bounding_box()["width"] >= 44
+    subscribe.tap()
+    expect(card.get_by_role("button", name="已订阅 · 管理订阅")).to_be_visible()
+    search.tap()
     expect(page.get_by_role("heading", name="资源搜索结果")).to_be_visible()
     expect(page.get_by_role("button", name="一键转存")).to_be_visible()
     no_overflow(page)
@@ -171,7 +218,10 @@ def federation(page):
 
     page.route("**/__panhub_release/**", serve_asset)
     page.goto(BASE)
-    names = page.evaluate("""async () => {
+    items = json.loads(Path(EMBY_FIXTURE).read_text()) if EMBY_FIXTURE else [
+        {"id": 1, "title": "联邦构建示例", "media_type": "movie", "source": "douban", "emby_library_names": ["示例媒体库"]},
+    ]
+    names = page.evaluate("""async items => {
       const vue = await import('/node_modules/.vite/deps/vue.js');
       const vuetify = await import('/node_modules/.vite/deps/vuetify.js');
       const components = await import('/node_modules/.vite/deps/vuetify_components.js');
@@ -185,16 +235,23 @@ def federation(page):
       const mount = document.createElement('div');
       mount.id = 'release-smoke';
       document.body.append(mount);
-      const api = { get: async () => ({ code: 0, data: { items: [
-        {id: 1, title: '联邦构建示例', media_type: 'movie', source: 'douban', emby_library_names: ['示例媒体库']},
-      ] } }) };
+      const api = { get: async () => ({ code: 0, data: { items } }) };
       vue.createApp({ render: () => vue.h(components.VApp, null, { default: () => vue.h(exports[3], { api }) }) })
         .use(vuetify.createVuetify({ components, directives })).mount(mount);
       return exposed;
-    }""")
+    }""", items)
     assert len(names) == 6
-    expect(page.locator("#release-smoke").get_by_role("button", name="查看《联邦构建示例》详情")).to_be_visible()
-    expect(page.locator("#release-smoke").get_by_text("示例媒体库")).to_be_visible()
+    release = page.locator("#release-smoke")
+    for item in items:
+        button = release.get_by_role("button", name=f"查看《{item['title']}》详情", exact=True)
+        expect(button).to_be_visible()
+        badges = button.locator(".ph-library-badge")
+        library_names = item["emby_library_names"]
+        if library_names:
+            expect(badges).to_have_text(library_names)
+        else:
+            expect(badges).to_have_count(0)
+    no_overflow(page)
 
 
 with sync_playwright() as playwright:
@@ -202,7 +259,7 @@ with sync_playwright() as playwright:
     for name, viewport, test in [("桌面", {"width": 1280, "height": 900}, desktop),
                                  ("触屏", {"width": 320, "height": 700}, phone),
                                  ("生产联邦", {"width": 1280, "height": 900}, federation)]:
-        page = browser.new_page(viewport=viewport, has_touch=name == "触屏")
+        page = browser.new_page(viewport=viewport, has_touch=name == "触屏", is_mobile=name == "触屏")
         failures = []
         page.on("pageerror", lambda error: failures.append(str(error)))
         page.on("console", lambda message: failures.append(message.text) if message.type == "error" else None)

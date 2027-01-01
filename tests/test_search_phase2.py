@@ -334,7 +334,7 @@ def test_pansou_kw_never_includes_year_and_custom_options():
         "pansou_extra_params": {
             "kw": "hack-year-2099",
             "cloud_types": ["quark"],
-            "res": "merge",
+            "res": "results",
             "refresh": False,
             "foo": "bar",
         },
@@ -355,7 +355,7 @@ def test_pansou_kw_never_includes_year_and_custom_options():
     assert body["kw"] == "流浪地球"
     assert "2023" not in body["kw"]
     assert body["refresh"] is True
-    assert body["res"] == "results"
+    assert body["res"] == "merge"
     assert body["src"] == "all"
     assert body["cloud_types"] == ["115"]
     assert body["foo"] == "bar"
@@ -365,7 +365,7 @@ def test_pansou_kw_never_includes_year_and_custom_options():
     assert headers["X-Custom"] == "trace-1"
     assert headers["Authorization"] == "Bearer static-token"
 
-    assert len(results) == 2
+    assert len(results) == 1
     first = results[0]
     assert first.title == "流浪地球2 2160p"
     assert first.resource_type == "115"
@@ -373,14 +373,49 @@ def test_pansou_kw_never_includes_year_and_custom_options():
     assert "password=ab12" in first.share_url
     assert first.source == "pansou"
     assert first.provider == "p115"
-    assert results[1].resource_type == "quark"
 
     # 请求显式指定 cloud_types 时覆盖配置
     fake2 = FakeHttp({"https://pansou.example.test/api/search": search_response})
     client = PanSouClient(config, http=fake2)
-    client.search("流浪地球", cloud_types=["115", "quark"])
+    assert [item.resource_type for item in client.search("流浪地球", cloud_types=["115", "quark"])] == ["115", "quark"]
     assert fake2.calls[-1]["data"]["cloud_types"] == ["115", "quark"]
     assert fake2.calls[-1]["data"]["kw"] == "流浪地球"
+
+
+def test_pansou_legacy_results_filter_before_applying_source_limit():
+    fake = FakeHttp({"https://pansou.example.test/api/search": {"code": 0, "data": {"results": [
+        {"title": "测试片名", "links": [
+            {"type": "quark", "url": "https://pan.quark.cn/s/qk001"},
+            {"type": "quark", "url": "https://pan.quark.cn/s/qk002"},
+            {"type": "115", "url": "https://115.com/s/sw3aaa"},
+        ]},
+    ]}}})
+    client = PanSouClient(_base_config(search={"pansou_result_limit": 2}), http=fake)
+    assert [row.share_code for row in client.search("测试片名", cloud_types=["115"])] == ["sw3aaa"]
+    assert client.build_payload("测试片名", cloud_types=["thunder", "xunlei"])["cloud_types"] == ["xunlei"]
+
+
+def test_pansou_native_merge_response_keeps_115_for_movie_and_preserves_note():
+    fake = FakeHttp({"https://pansou.example.test/api/search": {"code": 0, "data": {
+        "total": 3,
+        "results": [],
+        "merged_by_type": {
+            "quark": [{"url": "https://pan.quark.cn/s/qk001", "note": "其他网盘"}],
+            "115": [
+                {"url": "https://115.com/s/sw3aaa", "password": "ab12", "note": "🎬 欢迎来龙餐馆 (2026) 2160p · 8GB",
+                 "datetime": "2026-12-30T02:18:51Z"},
+                {"url": "https://115.com/s/sw3aab", "note": "电视剧｜同名剧集 S01E01"},
+            ],
+        },
+    }}})
+    service = SearchService(_base_config(), http=fake)
+    result = service.search(SearchRequest(keyword="欢迎来龙餐馆", cloud_types=["115"], sources=["pansou"], media_type="movie"))
+    assert fake.calls[-1]["data"]["res"] == "merge"
+    assert result["total"] == 1
+    row = result["items"][0]
+    assert row["title"] == "🎬 欢迎来龙餐馆 (2026) 2160p · 8GB"
+    assert row["cloud_type"] == "115" and row["password"] == "ab12"
+    assert row["published_at"] == "2026-12-30T02:18:51Z" and row["size_bytes"] > 0
 
 
 def test_pansou_login_mode_health_and_error():

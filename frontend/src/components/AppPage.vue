@@ -44,6 +44,6 @@ async function returnToCharts() {
   await nextTick();
   for (const [node, top] of savedScroll) node.scrollTo({ top, behavior: "instant" });
   if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
-  else discover.value?.focusSearch();
+  else discover.value?.focusCharts();
 }
 </script>

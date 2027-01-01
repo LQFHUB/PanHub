@@ -29,6 +29,7 @@ _LINK_TYPE_ALIASES = {
     "alipan": "aliyun",
     "quark": "quark",
     "115": "115",
+    "p115": "115",
     "123": "123",
     "tianyi": "tianyi",
     "189": "tianyi",
@@ -183,15 +184,15 @@ class PanSouClient:
         filter_exclude: Optional[list[str]] = None,
         refresh: Optional[bool] = None,
         concurrency: Optional[int] = None,
-        response_mode: str = "results",
+        response_mode: str = "merge",
     ) -> dict[str, Any]:
         """构造请求体；kw 始终为纯关键词，extra_params 不可覆盖核心字段。"""
         kw = str(keyword or "").strip()
         if not kw:
             raise SearchSourceError("搜索关键词不能为空", code=4101, source="pansou")
-        mode = str(response_mode or "results").strip().lower()
+        mode = str(response_mode or "merge").strip().lower()
         if mode not in {"results", "merge"}:
-            mode = "results"
+            mode = "merge"
 
         body: dict[str, Any] = {}
         # 先铺 extra_params，再用核心字段覆盖，确保核心字段不可被覆盖
@@ -205,7 +206,11 @@ class PanSouClient:
 
         effective_cloud = self.cloud_types if cloud_types is None else list(cloud_types or [])
         if effective_cloud:
-            body["cloud_types"] = effective_cloud
+            # PanHub 的迅雷标识是 thunder，PanSou 则使用 xunlei。
+            body["cloud_types"] = list(dict.fromkeys(
+                "xunlei" if kind == "thunder" else kind
+                for kind in map(_normalize_link_type, effective_cloud)
+            ))
         else:
             body.pop("cloud_types", None)
 
@@ -238,7 +243,7 @@ class PanSouClient:
         filter_exclude: Optional[list[str]] = None,
         refresh: bool = False,
         concurrency: Optional[int] = None,
-        response_mode: str = "results",
+        response_mode: str = "merge",
     ) -> list[SearchResult]:
         base = self._require_base()
         body = self.build_payload(
@@ -266,9 +271,13 @@ class PanSouClient:
         if code not in (0, "0", None):
             message = str(payload.get("message") or payload.get("msg") or "PanSou 返回错误")
             raise SearchSourceError(f"PanSou 搜索失败({code}): {message}", source="pansou")
-        return self._parse_payload(payload, body["kw"])
+        # res=results on some PanSou builds still returns every cloud type.
+        # Enforce the selection locally before the result cap, even on legacy responses.
+        return self._parse_payload(payload, body["kw"], body.get("cloud_types", []))
 
-    def _parse_payload(self, payload: dict[str, Any], keyword: str) -> list[SearchResult]:
+    def _parse_payload(
+        self, payload: dict[str, Any], keyword: str, cloud_types: list[str],
+    ) -> list[SearchResult]:
         data = payload.get("data")
         if isinstance(data, dict):
             raw_results = data.get("results")
@@ -278,12 +287,8 @@ class PanSouClient:
             merged = payload.get("merged_by_type")
 
         items: list[Any] = []
-        if isinstance(raw_results, list):
-            items.extend(raw_results)
-        elif isinstance(raw_results, dict):
-            items.append(raw_results)
-        elif isinstance(merged, dict):
-            # merged_by_type 兜底：{type: [ {url,password,title,...} ]}
+        if isinstance(merged, dict) and merged:
+            # PanSou 的 merge 模式已按网盘类型分组、过滤并去重；note 是资源标题。
             for rtype, entries in merged.items():
                 if not isinstance(entries, list):
                     continue
@@ -291,7 +296,7 @@ class PanSouClient:
                     if not isinstance(entry, dict):
                         continue
                     item = dict(entry)
-                    item.setdefault("title", entry.get("work_title") or entry.get("title") or "")
+                    item["title"] = entry.get("work_title") or entry.get("title") or entry.get("note") or ""
                     item["links"] = [{
                         "type": rtype,
                         "url": entry.get("url") or "",
@@ -299,7 +304,12 @@ class PanSouClient:
                         "work_title": entry.get("work_title") or entry.get("title") or "",
                     }]
                     items.append(item)
+        elif isinstance(raw_results, list):
+            items.extend(raw_results)
+        elif isinstance(raw_results, dict):
+            items.append(raw_results)
 
+        wanted_clouds = {_normalize_link_type(kind) for kind in cloud_types}
         results: list[SearchResult] = []
         for item in items:
             if not isinstance(item, dict):
@@ -336,6 +346,8 @@ class PanSouClient:
                 rtype = raw_type or parsed.resource_type
                 if not rtype:
                     rtype = resource_type_from_url(parsed.url)
+                if wanted_clouds and rtype not in wanted_clouds:
+                    continue
                 password = link_password or parsed.password
                 share_url = parsed.share_url or parsed.url
                 if password and parsed.password != password:
@@ -427,15 +439,7 @@ class PanSouSearchSource(SearchSource):
         except Exception as exc:
             self.last_errors.append({"source": self.source_id, "message": str(exc)})
             raise SearchSourceError(f"PanSou 搜索异常: {exc}", source=self.source_id) from exc
-        if request.media_type:
-            filtered = [
-                r for r in results
-                if not r.media_type or r.media_type == request.media_type
-                or request.media_type == "mixed"
-            ]
-            if filtered:
-                results = filtered
-        return results[:limit]
+        return results[:limit]  # 媒体类型由聚合层统一后置过滤
 
 
 __all__ = ["PanSouClient", "PanSouSearchSource", "PROTECTED_BODY_KEYS"]

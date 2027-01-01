@@ -26,7 +26,7 @@ def _ids(values: dict[str, Any]) -> dict[str, str]:
 class _Catalog:
     def __init__(self) -> None:
         self.by_id: dict[tuple[str, str, str], set[str]] = defaultdict(set)
-        self.by_title: dict[tuple[str, str, str], list[tuple[str, dict[str, str]]]] = defaultdict(list)
+        self.by_title: dict[tuple[str, str], list[tuple[str, str, dict[str, str]]]] = defaultdict(list)
 
     def add(self, name: str, item: dict[str, Any]) -> None:
         kind = {"Movie": "movie", "Series": "tv"}.get(str(item.get("Type")))
@@ -37,9 +37,8 @@ class _Catalog:
         for provider, identifier in ids.items():
             self.by_id[kind, provider, identifier].add(name)
         year = str(item.get("ProductionYear") or "")
-        if year:
-            for title in _titles(item.get("Name"), item.get("OriginalTitle")):
-                self.by_title[kind, title, year].append((name, ids))
+        for title in _titles(item.get("Name"), item.get("OriginalTitle")):
+            self.by_title[kind, title].append((name, year, ids))
 
     def names_for(self, item: dict[str, Any]) -> list[str]:
         kind = str(item.get("media_type") or "")
@@ -47,14 +46,25 @@ class _Catalog:
         matches: set[str] = set()
         for provider, identifier in ids.items():
             matches.update(self.by_id.get((kind, provider, identifier), ()))
-        # Douban IDs are not always scraped into Emby. Require both an exact
-        # normalized title and a year, and reject known provider-ID conflicts.
+        # Douban 热门条目可能只有标题和豆瓣 ID（Emby 通常未刮削该 ID）。
+        # 有年份时按精确标题+年份匹配；缺年份时只接受不指向多个作品的精确标题。
         year = str(item.get("year") or "")
-        if year:
-            for title in _titles(item.get("title"), item.get("original_title")):
-                for name, candidate_ids in self.by_title.get((kind, title, year), ()):
-                    if all(candidate_ids.get(key, val) == val for key, val in ids.items()):
-                        matches.add(name)
+        candidates = [
+            (name, candidate_year, candidate_ids)
+            for title in _titles(item.get("title"), item.get("original_title"))
+            for name, candidate_year, candidate_ids in self.by_title.get((kind, title), ())
+            if (not year or year == candidate_year)
+            and all(candidate_ids.get(key, val) == val for key, val in ids.items())
+        ]
+        if not year and candidates:
+            years = {candidate_year for _, candidate_year, _ in candidates if candidate_year}
+            ids_by_provider: dict[str, set[str]] = defaultdict(set)
+            for _, _, candidate_ids in candidates:
+                for provider, identifier in candidate_ids.items():
+                    ids_by_provider[provider].add(identifier)
+            if len(years) > 1 or any(len(values) > 1 for values in ids_by_provider.values()):
+                candidates = []
+        matches.update(name for name, _, _ in candidates)
         return sorted(matches, key=lambda name: (name.casefold(), name))
 
 
@@ -151,7 +161,7 @@ class EmbyLibraryLabels:
                 seen_ids.add(folder_id)
                 try:
                     for item in scan("/Items", ParentId=folder_id, Recursive="true", IncludeItemTypes="Movie,Series",
-                                     Fields="ProviderIds", EnableImages="false", SortBy="SortName"):
+                                     Fields="ProviderIds,OriginalTitle,ProductionYear", EnableImages="false", SortBy="SortName"):
                         catalog.add(name, item)
                 except (httpx.HTTPError, TimeoutError, ValueError):
                     complete = False

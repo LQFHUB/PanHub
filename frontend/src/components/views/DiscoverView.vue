@@ -1,24 +1,6 @@
 <template>
   <section class="ph-page panhub-ui ph-discover" aria-label="影视榜单">
-    <form class="ph-discover-search mb-3" role="search" @submit.prevent="openResourceSearch(keyword)">
-      <v-text-field
-        ref="searchField"
-        v-model="keyword"
-        aria-label="搜索网盘资源"
-        placeholder="搜索网盘资源（PanSou / Telegram）"
-        prepend-inner-icon="mdi-cloud-search-outline"
-        density="compact"
-        variant="solo-filled"
-        rounded="pill"
-        flat
-        hide-details
-        clearable
-      />
-      <v-btn type="submit" icon="mdi-magnify" size="small" variant="tonal" color="primary"
-        title="搜索网盘资源" aria-label="提交网盘资源搜索" :disabled="!keyword?.trim()" />
-    </form>
-
-    <div class="ph-discover-tabs">
+    <div ref="tabs" class="ph-discover-tabs">
       <v-tabs v-model="filters.source" color="primary" density="compact" aria-label="榜单来源"
         @update:model-value="changeCategory">
         <v-tab v-for="src in meta.sources" :key="src.value" :value="src.value">{{ src.label }}</v-tab>
@@ -81,7 +63,8 @@
     <template v-else>
       <div class="ph-discover-grid">
         <DiscoverPoster v-for="item in items" :key="cardKey(item)" :item="item" :poster="posterUrl(item)"
-          @select="openDetails(item, $event)" />
+          :busy="subscribingKey === cardKey(item)" @select="openDetails(item, $event)"
+          @search="openResourceSearch(item.title, item.media_type)" @subscription="openSubscription(item, $event)" />
       </div>
       <div ref="sentinel" class="d-flex flex-column align-center justify-center text-center mt-4 ga-2" aria-live="polite">
         <v-alert v-if="loadMoreError" type="warning" variant="tonal" density="compact">
@@ -96,7 +79,11 @@
     <DiscoverDetail v-if="detailItem" v-model="detailOpen" :item="detailItem" :poster="posterUrl(detailItem)"
       :source-label="sourceLabel(detailItem.source)" :subscribing="subscribingKey === cardKey(detailItem)"
       @closed="restoreDetailsFocus" @search="openResourceSearch(detailItem.title, detailItem.media_type)"
-      @subscribe="subscribe(detailItem)" />
+      @subscribe="openSubscription(detailItem)" />
+
+    <ConfirmDialog v-model="cancelSubscription.open" title="取消追更订阅" confirm-text="取消追更"
+      cancel-text="保留订阅" :message="`确定取消「${cancelSubscription.item?.title}」的追更订阅？已转存资源不会删除。`"
+      :loading="Boolean(subscribingKey)" @confirm="removeSubscription" @after-leave="restoreSubscriptionFocus" />
 
     <v-dialog v-model="saveChart.open" max-width="540" aria-label="保存为定时自动榜单">
       <v-card rounded="lg">
@@ -128,6 +115,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { buildPosterProxyUrl, createPanHubClient, extractErrorMessage } from "../../api/http.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
+import ConfirmDialog from "../dialogs/ConfirmDialog.vue";
 import DiscoverDetail from "./DiscoverDetail.vue";
 import DiscoverPoster from "./DiscoverPoster.vue";
 
@@ -169,8 +157,7 @@ const selectionLabels = computed(() => [
   ...changedRows.value.map(({ key, options }) => options.find((opt) => opt.value === filters[key])?.label ?? filters[key]),
 ]);
 const filtersExpanded = ref(false);
-const keyword = ref("");
-const searchField = ref(null);
+const tabs = ref(null);
 const loading = ref(true);
 const loadingMore = ref(false);
 const errorMsg = ref("");
@@ -186,10 +173,12 @@ const subscribingKey = ref("");
 const sentinel = ref(null);
 const detailItem = ref(null);
 const detailOpen = ref(false);
+const cancelSubscription = reactive({ open: false, item: null });
 const saveChart = reactive({ open: false, saving: false, name: "", auto_subscribe: true, auto_transfer: false });
 let requestSeq = 0;
 let debounceTimer;
 let detailTrigger;
+let subscriptionTrigger;
 let pendingDetailSearch;
 
 const getClient = () => createPanHubClient(props.api, props.pluginId);
@@ -338,25 +327,59 @@ function openResourceSearch(text, mediaType = "") {
     emit("search", request);
   }
 }
-function focusSearch() {
-  searchField.value?.$el?.querySelector("input")?.focus({ preventScroll: true });
+function focusCharts() {
+  tabs.value?.querySelector('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
 }
-defineExpose({ focusSearch });
+defineExpose({ focusCharts });
+
+function openSubscription(item, event) {
+  if (subscribingKey.value) return;
+  if (!item.subscribed) return subscribe(item);
+  if (!item.subscription_id) return warning("请在侧边栏「订阅管理」中管理该影片的订阅");
+  subscriptionTrigger = event?.currentTarget;
+  Object.assign(cancelSubscription, { open: true, item });
+}
+
+function restoreSubscriptionFocus() {
+  if (props.active) subscriptionTrigger?.focus({ preventScroll: true });
+  subscriptionTrigger = null;
+}
+
+function updateSubscription(item, subscribed, subscriptionId = null) {
+  const state = { subscribed, subscription_id: subscriptionId };
+  Object.assign(item, state);
+  const target = items.value.find((entry) => cardKey(entry) === cardKey(item));
+  if (target && target !== item) Object.assign(target, state);
+}
+
+async function removeSubscription() {
+  const item = cancelSubscription.item;
+  if (!item?.subscription_id || subscribingKey.value) return;
+  subscribingKey.value = cardKey(item);
+  try {
+    await getClient().del(`subscriptions/${encodeURIComponent(item.subscription_id)}`);
+    updateSubscription(item, false);
+    cancelSubscription.open = false;
+    success(`已取消追更订阅「${item.title}」`);
+  } catch (err) {
+    showError(extractErrorMessage(err, "取消订阅失败"));
+  } finally {
+    subscribingKey.value = "";
+  }
+}
 
 async function subscribe(item) {
   if (item.subscribed || subscribingKey.value) return;
   const key = cardKey(item);
   subscribingKey.value = key;
   try {
-    await getClient().post("subscriptions", {
+    const data = await getClient().post("subscriptions", {
       title: String(item.title || "").trim(), original_title: String(item.original_title || "").trim(),
       media_type: item.media_type || filters.media_type, year: item.year ? Number(item.year) : null,
       poster: item.poster_url || "", douban_id: item.douban_id ? String(item.douban_id) : null,
       tmdb_id: item.tmdb_id ? Number(item.tmdb_id) : null, status: "active", enabled: true, auto_transfer: true,
     });
-    item.subscribed = true;
-    const target = items.value.find((entry) => cardKey(entry) === key);
-    if (target) target.subscribed = true;
+    updateSubscription(item, true, data.subscription?.id ?? null);
     success(`已添加追更订阅「${item.title}」`);
   } catch (err) {
     showError(extractErrorMessage(err, "创建订阅失败"));
@@ -395,8 +418,6 @@ onUnmounted(() => { ++requestSeq; clearTimeout(debounceTimer); });
 </script>
 
 <style scoped>
-.ph-discover-search { display: flex; align-items: center; gap: 8px; max-width: 640px; }
-.ph-discover-search :deep(.v-input) { min-width: 0; }
 .ph-discover-tabs { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
 .ph-discover-tabs :deep(.v-tabs) { min-width: 0; }
 .ph-discover-filters { margin-block: 12px 16px; }
