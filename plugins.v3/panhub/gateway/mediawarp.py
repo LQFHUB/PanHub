@@ -36,6 +36,59 @@ _SENSITIVE_KEY_HINTS = (
 )
 _UNSET = object()
 
+# MediaWarp 0.1.12 的 Web.Head 会被原样注入 </head> 之前。旧 PanHub 模板默认打开
+# emby-crx/ActorPlus/FanartShow，其中 emby-crx 的 .misty-loading 全屏遮罩与
+# Emby 4.10.3.0 冲突会导致首页一直转圈；共同观影注入的 2gether 外链脚本同步
+# 阻塞首屏且右下角会悬浮 loading/小图标/推广面板。这里通过默认关闭冲突模块、
+# 注入隐藏样式与轻量异步加载器，在不关闭 Web.VideoTogether 的前提下根治问题。
+MEDIAWARP_WEB_HEAD_STYLE_ID = "panhub-hide-videotogether"
+MEDIAWARP_WEB_HEAD_CSP_ID = "panhub-vt-csp"
+MEDIAWARP_WEB_HEAD_CSP_HTML = (
+    f'<meta id="{MEDIAWARP_WEB_HEAD_CSP_ID}" http-equiv="Content-Security-Policy" '
+    "content=\"script-src-elem 'self' 'unsafe-inline' blob: data: "
+    "https://videotogether.github.io https://fastly.jsdelivr.net "
+    "https://videotogether.oss-cn-hangzhou.aliyuncs.com "
+    "https://raw.githubusercontent.com\">"
+)
+MEDIAWARP_WEB_HEAD_STYLE_HTML = (
+    f'<style id="{MEDIAWARP_WEB_HEAD_STYLE_ID}">'
+    "#videoTogetherLoading,#videoTogetherLoadingwrap,#videoTogetherSamllIcon,"
+    "#VideoTogetherWrapper,#videoTogetherFlyPannel,#videoTogetherExtension"
+    "{display:none!important;}"
+    "</style>"
+)
+MEDIAWARP_WEB_HEAD_LOADER_HTML = (
+    "<script>(function(){if(window.__panhubVtAsyncLoader)return;"
+    "window.__panhubVtAsyncLoader=true;"
+    "var c=window.AbortController?new AbortController():null;"
+    "var t=setTimeout(function(){try{c&&c.abort()}catch(e){}},8000);"
+    'fetch("https://videotogether.github.io/release/extension.website.user.js",'
+    '{mode:"cors",credentials:"omit",signal:c&&c.signal})'
+    '.then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.text()})'
+    ".then(function(x){clearTimeout(t);(0,eval)(x)})"
+    ".catch(function(){clearTimeout(t)});})();</script>"
+)
+MEDIAWARP_WEB_HEAD_HTML = (
+    MEDIAWARP_WEB_HEAD_CSP_HTML
+    + MEDIAWARP_WEB_HEAD_STYLE_HTML
+    + MEDIAWARP_WEB_HEAD_LOADER_HTML
+)
+
+
+def _ensure_mediawarp_web_head(raw_head: Any = "") -> str:
+    """保留已有自定义 Head，并确保注入去广告/防阻塞所需的最小片段。"""
+    text = "" if raw_head is None else str(raw_head)
+    parts: list[str] = []
+    if MEDIAWARP_WEB_HEAD_CSP_ID not in text:
+        parts.append(MEDIAWARP_WEB_HEAD_CSP_HTML)
+    if MEDIAWARP_WEB_HEAD_STYLE_ID not in text:
+        parts.append(MEDIAWARP_WEB_HEAD_STYLE_HTML)
+    if "__panhubVtAsyncLoader" not in text:
+        parts.append(MEDIAWARP_WEB_HEAD_LOADER_HTML)
+    if not parts:
+        return text
+    return text + "".join(parts)
+
 
 def _cfg_value(config: Any, name: str, default: Any = None) -> Any:
     """兼容 Pydantic 对象 / 字典 / None 读取配置字段。"""
@@ -275,10 +328,10 @@ class MediaWarpConfigRenderer:
                 "Enable": True,
                 "Custom": True,
                 "Index": False,
-                "Head": "",
-                "Crx": True,
-                "ActorPlus": True,
-                "FanartShow": True,
+                "Head": MEDIAWARP_WEB_HEAD_HTML,
+                "Crx": False,
+                "ActorPlus": False,
+                "FanartShow": False,
                 "ExternalPlayerUrl": True,
                 "Danmaku": False,
                 "VideoTogether": True,
@@ -442,6 +495,31 @@ class MediaWarpConfigRenderer:
         call_overrides_dict = overrides if isinstance(overrides, dict) else None
         merge_real(configured_dict)
         merge_real(call_overrides_dict)
+
+        # Web 冲突模块安全默认：旧版 PanHub 模板写入的 Crx/ActorPlus/FanartShow=true
+        # 会在热更新时从既有 config.yaml 合并回来，导致 emby-crx 遮罩继续卡死首页。
+        # 仅当调用方/插件 overrides 显式给出该开关时才尊重其值，否则统一强制 false。
+        web_section = merged.setdefault("Web", {})
+        if not isinstance(web_section, dict):
+            web_section = {}
+            merged["Web"] = web_section
+        explicit_web: dict[str, Any] = {}
+        for source in (configured_dict, call_overrides_dict):
+            if not isinstance(source, dict):
+                continue
+            section = source.get("Web")
+            if isinstance(section, dict):
+                explicit_web.update(section)
+        for toggle in ("Crx", "ActorPlus", "FanartShow"):
+            if toggle in explicit_web:
+                web_section[toggle] = self._bool(explicit_web[toggle], False)
+            else:
+                web_section[toggle] = False
+        if "Head" in explicit_web:
+            head_base = explicit_web.get("Head")
+        else:
+            head_base = web_section.get("Head")
+        web_section["Head"] = _ensure_mediawarp_web_head(head_base)
 
         # 显式配置的 listen_port 应覆盖既有 config.yaml 中的旧端口（迁移保护仅在
         # 用户未显式配置端口时保留旧文件 Port），避免改端口保存后仍监听旧端口。

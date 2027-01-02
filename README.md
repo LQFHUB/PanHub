@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.9.1`
+- 插件版本：`0.9.2`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -229,6 +229,12 @@ print('PanHub self-check OK')
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 
+### v0.9.2 MediaWarp 9099 卡转圈与右下角广告修复
+
+- 默认关闭与 Emby 4.10.3.0 冲突的 `Web.Crx`（emby-crx）/`Web.ActorPlus`/`Web.FanartShow`，热更新时自动迁移旧配置中误开的 `true`，消除 `.misty-loading` 全屏遮罩导致的永久转圈；`Web.VideoTogether` 仍默认保持 `true` 不关闭共同观影。
+- 在 `Web.Head` 注入隐藏样式，彻底屏蔽右下角 `#videoTogetherLoading`、`#videoTogetherLoadingwrap`、`#videoTogetherSamllIcon`、`#VideoTogetherWrapper`、`#videoTogetherFlyPannel` 等悬浮 loading 卡片/图标/推广面板。
+- `Web.Head` 同时通过 `script-src-elem` 仅拦截同步外链 `2gether.video`，并改用带 8 秒超时与 `AbortController` 的异步 fetch 加载共同观影脚本，避免外网脚本挂起时阻塞首屏解析（实测外网脚本 12 秒无响应时登录与首页仍在 2 秒内完成）。
+
 ### v0.9.1 禁止转存 ISO 格式资源
 
 - 选片与订阅追更：自动跳过标题/标签/文件名含 `.iso` 扩展名、独立词 `ISO`、`BDISO`、`DVDISO`、`UHD-ISO`、`蓝光ISO`、`原盘ISO`、`BDMV` 等明确 ISO 原盘特征的候选，不误杀 `BluRay Remux`、`UHD BluRay MKV` 及 `Prison`/`Episode`/`Poison` 等无关词；防滤空兜底同样严格排除 ISO 资源。
@@ -311,7 +317,7 @@ print('PanHub self-check OK')
 - **播放时按真实播放器 UA 取链**：`/direct-link/{token}` 解析时读取请求头 `User-Agent`（缺省回退网关配置 UA），按 UA 分别缓存，再调用 115 官方 Android 客户端加密下载接口（`https://proapi.115.com/android/2.0/ufile/download`，与 P115StrmHelper 同源）换取短时 CDN 地址；携带 115 登录 Cookie 的请求强制经过证书校验的 HTTPS，拒绝明文 HTTP 与重定向降级，响应返回非 HTTPS 播放地址也会明确报错。返回地址不携带登录 Cookie，客户端 302 跟随即可从 115 CDN 获得真实视频字节。
 - **禁止静默中转**：默认接口只做 302 重定向；若上游返回仍需 Cookie/固定 UA 绑定的地址，明确返回 `5021` 错误，不再静默切换到服务端流式代理（仅显式 `format/mode=proxy` 调试模式保留）。
 - **旧 STRM 自动修复**：同步写入前识别旧 v1、已过期、旧格式或验签失败的 PanHub 托管链接，即使 `conflict=newer` 或 `conflict=skip` 也不再跳过，自动重写为当前稳定标识；外部非 PanHub URL 不受影响。
-- **MediaWarp 开箱可用**：默认 `HTTPStrm.FinalURL=true`，自动收集 `strm_mappings[].local_path` 与 `cascade_delete.hardlink_roots` 并合并既有/覆盖前缀写入 `HTTPStrm.PrefixList`；新配置默认保持 `Web.ExternalPlayerUrl=true` 与 `Web.VideoTogether=true`，旧配置显式关闭（`Web` 字段或旧版 `custom` 字段为 false）仍受尊重。
+- **MediaWarp 开箱可用**：默认 `HTTPStrm.FinalURL=true`，自动收集 `strm_mappings[].local_path` 与 `cascade_delete.hardlink_roots` 并合并既有/覆盖前缀写入 `HTTPStrm.PrefixList`；新配置默认保持 `Web.ExternalPlayerUrl=true` 与 `Web.VideoTogether=true`，并默认关闭与 Emby 4.10.3.0 冲突的 `Web.Crx`/`Web.ActorPlus`/`Web.FanartShow`（v0.9.2 起同时在 `Web.Head` 注入右下角悬浮广告隐藏样式与共同观影异步加载器），旧配置显式关闭（`Web` 字段或旧版 `custom` 字段为 false）仍受尊重。
 - **正式库迁移方式**：升级到 v0.7.0 后，无需手工改库；对既有 STRM 目录执行一次全量同步（`force` 或不开启 `conflict=skip` 时自动重写）即可把旧 v1/过期 `direct-link` URL 升级为 v2 稳定标识，增量同步/生活事件命中同一文件时也会自动重写。建议先在测试目录验证，再在低峰期对正式电影/剧集映射执行；不要手工删除库文件，同步只改写 PanHub 托管的 `.strm`。
 
 ### v0.6.2 设置面板顶部 Tab 栏布局修复
