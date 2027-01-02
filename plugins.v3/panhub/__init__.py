@@ -106,7 +106,14 @@ try:  # 相对导入（作为插件包加载）
         list_host_emby_servers_public,
         resolve_effective_emby,
     )
-    from .core.models import ChartsConfig, NotifyConfig, SearchConfig, SubscriptionsConfig, TransferConfig
+    from .core.models import (
+        ChartsConfig,
+        NotifyConfig,
+        SearchConfig,
+        SubscriptionsConfig,
+        TransferConfig,
+        resolve_auto_sync_host_subscribe,
+    )
     from .gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed, collect_mediawarp_prefixes
     from .providers.p115 import (
         P115Provider,
@@ -132,6 +139,7 @@ try:  # 相对导入（作为插件包加载）
         CascadeDeleteService,
         ChartSubscriptionError,
         ChartSubscriptionService,
+        HostSubscribeSyncService,
         LifeEventWatcher,
         MediaRefreshService,
         StrmFsWatcher,
@@ -175,7 +183,14 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         list_host_emby_servers_public,
         resolve_effective_emby,
     )
-    from core.models import ChartsConfig, NotifyConfig, SearchConfig, SubscriptionsConfig, TransferConfig
+    from core.models import (
+        ChartsConfig,
+        NotifyConfig,
+        SearchConfig,
+        SubscriptionsConfig,
+        TransferConfig,
+        resolve_auto_sync_host_subscribe,
+    )
     from gateway import DirectLinkGateway, MediaWarpConfigRenderer, MediaWarpManager, is_client_ip_allowed, collect_mediawarp_prefixes
     from providers.p115 import (
         P115Provider,
@@ -201,6 +216,7 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
         CascadeDeleteService,
         ChartSubscriptionError,
         ChartSubscriptionService,
+        HostSubscribeSyncService,
         LifeEventWatcher,
         MediaRefreshService,
         StrmFsWatcher,
@@ -532,6 +548,11 @@ class PanHub(_PluginBase):
         self._cascade_delete: Optional[CascadeDeleteService] = None
         self._fs_watcher: Optional[StrmFsWatcher] = None
         self._host_webhook_registered: bool = False
+        self._host_subscribe_registered: bool = False
+        self._host_subscribe_handler: Any = None
+        self._host_subscribe_event_type: Any = None
+        self._host_subscribe_manager: Any = None
+        self._host_subscribe_sync: Optional[HostSubscribeSyncService] = None
         self._life_watcher: Optional[LifeEventWatcher] = None
         self._qr_manager: Optional[P115QRLoginManager] = None
         self._search_service: Optional[SearchService] = None
@@ -696,6 +717,12 @@ class PanHub(_PluginBase):
                 discover_service=self._discover_service,
                 notification=self._send_notification,
             )
+            self._host_subscribe_sync = HostSubscribeSyncService(
+                self._config,
+                self._store,
+                self._subscription_service,
+                logger=_LOGGER,
+            )
             self._initialized = True
             _LOGGER.info(
                 "PanHub 插件初始化完成: version=%s enabled=%s accounts=%d mappings=%d",
@@ -733,6 +760,12 @@ class PanHub(_PluginBase):
                 except Exception as exc:
                     _LOGGER.warning("PanHub 级联删除文件监听启动失败: %s", exc)
             self._register_host_webhook_event()
+            if self._enabled and resolve_auto_sync_host_subscribe(self._config, True):
+                try:
+                    self._register_host_subscribe_event()
+                except Exception as exc:
+                    _LOGGER.warning("PanHub 宿主订阅联动事件注册失败: %s", exc)
+
     def get_state(self) -> bool:
         """返回插件当前启用状态。"""
         return bool(self._enabled)
@@ -763,6 +796,10 @@ class PanHub(_PluginBase):
                 pass
         try:
             self._unregister_host_webhook_event()
+        except Exception:
+            pass
+        try:
+            self._unregister_host_subscribe_event()
         except Exception:
             pass
         refresh = getattr(self, "_media_refresh", None)
@@ -807,6 +844,7 @@ class PanHub(_PluginBase):
         self._transfer_service = None
         self._subscription_service = None
         self._chart_service = None
+        self._host_subscribe_sync = None
         self._registry = None
         self.provider_registry = None
         self._store = None
@@ -853,6 +891,7 @@ class PanHub(_PluginBase):
             cfg.enabled = raw_enabled.strip().lower() not in {"0", "false", "no", "off", ""}
         else:
             cfg.enabled = bool(raw_enabled)
+        cfg.auto_sync_host_subscribe = resolve_auto_sync_host_subscribe(data, True)
 
         def validate_model(model_cls: Any, value: Any, name: str) -> Any:
             if value is None:
@@ -1016,6 +1055,7 @@ class PanHub(_PluginBase):
             data = {}
         data = copy.deepcopy(data or {})
         data.setdefault("enabled", True)
+        data.setdefault("auto_sync_host_subscribe", True)
         data.setdefault("accounts", [])
         data.setdefault("strm_mappings", [])
         data.setdefault("sync", {})
@@ -1991,6 +2031,112 @@ class PanHub(_PluginBase):
         self._host_webhook_handler = None
         self._host_webhook_event_type = None
         self._host_webhook_manager = None
+
+    @staticmethod
+    def _resolve_host_event_runtime() -> Tuple[Any, Any]:
+        """解析宿主事件总线与 EventType（兼容 v3 新旧模块路径）。"""
+        import importlib
+
+        host_eventmanager = None
+        for module_name in ("app.core.event", "app.sdk.events", "app.runtime.events"):
+            try:
+                module = importlib.import_module(module_name)
+            except Exception:
+                continue
+            candidate = getattr(module, "eventmanager", None)
+            if candidate is not None:
+                host_eventmanager = candidate
+                break
+        event_type_cls = None
+        try:
+            from app.schemas.types import EventType  # type: ignore
+
+            event_type_cls = EventType
+        except Exception:
+            try:
+                event_type_cls = getattr(
+                    importlib.import_module("app.schemas.types"), "EventType", None,
+                )
+            except Exception:
+                event_type_cls = None
+        return host_eventmanager, event_type_cls
+
+    def _handle_host_subscribe_added(self, event: Any = None) -> Any:
+        """MoviePilot EventType.SubscribeAdded 事件处理入口。"""
+        if not bool(getattr(self, "_enabled", False)):
+            return None
+        service = getattr(self, "_host_subscribe_sync", None)
+        if service is None:
+            return None
+        try:
+            return service.handle_event(event)
+        except Exception as exc:
+            _LOGGER.warning("PanHub 处理宿主订阅新增事件异常: %s", exc)
+            return None
+
+    def _register_host_subscribe_event(self) -> bool:
+        """注册 EventType.SubscribeAdded 监听；离线或未启用时安静跳过。"""
+        if not bool(getattr(self, "_enabled", False)):
+            return False
+        if not resolve_auto_sync_host_subscribe(getattr(self, "_config", None), True):
+            return False
+        if bool(getattr(self, "_host_subscribe_registered", False)):
+            return True
+        try:
+            host_eventmanager, EventType = self._resolve_host_event_runtime()
+            subscribe_event = (
+                getattr(EventType, "SubscribeAdded", None) if EventType is not None else None
+            )
+            if host_eventmanager is None or subscribe_event is None:
+                return False
+            handler = self._handle_host_subscribe_added
+            add_listener = getattr(host_eventmanager, "add_event_listener", None)
+            if callable(add_listener):
+                add_listener(subscribe_event, handler)
+            else:
+                register = getattr(host_eventmanager, "register", None)
+                if not callable(register):
+                    return False
+                decorator = register(subscribe_event)
+                if not callable(decorator):
+                    return False
+                decorator(handler)
+            self._host_subscribe_handler = handler
+            self._host_subscribe_event_type = subscribe_event
+            self._host_subscribe_manager = host_eventmanager
+            self._host_subscribe_registered = True
+            return True
+        except Exception:
+            return False
+
+    def _unregister_host_subscribe_event(self) -> None:
+        """从宿主事件总线移除 SubscribeAdded 监听。"""
+        if not bool(getattr(self, "_host_subscribe_registered", False)):
+            return
+        manager = getattr(self, "_host_subscribe_manager", None)
+        event_type = getattr(self, "_host_subscribe_event_type", None)
+        handler = getattr(self, "_host_subscribe_handler", None)
+        if manager is not None:
+            for method_name in (
+                "remove_event_listener", "unregister", "deregister", "remove", "off"
+            ):
+                fn = getattr(manager, method_name, None)
+                if callable(fn):
+                    try:
+                        fn(event_type, handler)
+                        break
+                    except TypeError:
+                        try:
+                            fn(handler)
+                            break
+                        except Exception:
+                            continue
+                    except Exception:
+                        continue
+        self._host_subscribe_registered = False
+        self._host_subscribe_handler = None
+        self._host_subscribe_event_type = None
+        self._host_subscribe_manager = None
 
     def api_overview(self) -> Dict[str, Any]:
         """获取仪表板与详情页聚合状态。"""

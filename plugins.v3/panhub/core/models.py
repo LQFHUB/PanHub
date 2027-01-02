@@ -886,8 +886,81 @@ class NotifyConfig(_PanHubModel):
         return data
 
 
+_AUTO_SYNC_HOST_SUBSCRIBE_SECTIONS = ("subscriptions", "subscription", "discover")
+
+
+def coerce_bool_flag(value: Any, default: bool = True) -> bool:
+    """把配置中的布尔开关值规范化为 bool，缺失或无法识别时回退默认值。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"1", "true", "yes", "on", "enabled"}:
+            return True
+        if text in {"0", "false", "no", "off", "disabled", ""}:
+            return False
+        return default
+    return bool(value)
+
+
+def _config_mapping(value: Any) -> dict[str, Any]:
+    """把配置对象/字典安全转为普通字典，供兼容读取使用。"""
+    if isinstance(value, dict):
+        return dict(value)
+    if value is None:
+        return {}
+    for method in ("model_dump", "dict"):
+        fn = getattr(value, method, None)
+        if callable(fn):
+            try:
+                dumped = fn()
+            except Exception:
+                continue
+            if isinstance(dumped, dict):
+                return dict(dumped)
+    if hasattr(value, "__dict__"):
+        return {k: v for k, v in vars(value).items() if not k.startswith("_")}
+    return {}
+
+
+def resolve_auto_sync_host_subscribe(config: Any, default: bool = True) -> bool:
+    """读取宿主订阅自动联动开关：顶层优先，兼容 subscriptions/subscription/discover 回退。"""
+    if config is None:
+        return default
+    if isinstance(config, dict):
+        if config.get("auto_sync_host_subscribe") is not None:
+            return coerce_bool_flag(config.get("auto_sync_host_subscribe"), default)
+        for section in _AUTO_SYNC_HOST_SUBSCRIBE_SECTIONS:
+            section_value = config.get(section)
+            if section_value is None:
+                continue
+            section_map = _config_mapping(section_value)
+            if section_map.get("auto_sync_host_subscribe") is not None:
+                return coerce_bool_flag(section_map.get("auto_sync_host_subscribe"), default)
+        return default
+    if hasattr(config, "auto_sync_host_subscribe"):
+        value = getattr(config, "auto_sync_host_subscribe", None)
+        if value is not None:
+            return coerce_bool_flag(value, default)
+    for section in _AUTO_SYNC_HOST_SUBSCRIBE_SECTIONS:
+        section_value = getattr(config, section, None)
+        if section_value is None:
+            continue
+        section_map = _config_mapping(section_value)
+        if section_map.get("auto_sync_host_subscribe") is not None:
+            return coerce_bool_flag(section_map.get("auto_sync_host_subscribe"), default)
+    return default
+
+
 class PanHubConfig(_PanHubModel):
     enabled: bool = True
+    # 宿主（MoviePilot）新增电影/电视剧订阅时自动联动创建网盘订阅。
+    # 顶层字段为主，旧配置兼容从 subscriptions/subscription/discover 回退读取。
+    auto_sync_host_subscribe: bool = True
     accounts: list[AccountConfig] = Field(default_factory=list)
     strm_mappings: list[StrmMappingConfig] = Field(default_factory=list)
     sync: SyncConfig = Field(default_factory=SyncConfig)
@@ -902,6 +975,25 @@ class PanHubConfig(_PanHubModel):
     charts: ChartsConfig = Field(default_factory=ChartsConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _compat_auto_sync_host_subscribe(cls, data: Any) -> Any:
+        """兼容旧配置：顶层缺失时从嵌套分区迁移同名字段，并规范化布尔值。"""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if data.get("auto_sync_host_subscribe") is None:
+            for section in _AUTO_SYNC_HOST_SUBSCRIBE_SECTIONS:
+                section_map = _config_mapping(data.get(section))
+                if section_map.get("auto_sync_host_subscribe") is not None:
+                    data["auto_sync_host_subscribe"] = section_map.get("auto_sync_host_subscribe")
+                    break
+        if data.get("auto_sync_host_subscribe") is not None:
+            data["auto_sync_host_subscribe"] = coerce_bool_flag(
+                data.get("auto_sync_host_subscribe"), True,
+            )
+        return data
+
     @staticmethod
     def _public_section(value: Any, model_cls: Any) -> dict[str, Any]:
         if hasattr(value, "public_dict"):
@@ -914,6 +1006,7 @@ class PanHubConfig(_PanHubModel):
         """整体脱敏输出，供 GET API 使用。"""
         return {
             "enabled": self.enabled,
+            "auto_sync_host_subscribe": bool(self.auto_sync_host_subscribe),
             "accounts": [a.public_dict() for a in self.accounts],
             "strm_mappings": [m.model_dump() for m in self.strm_mappings],
             "sync": self.sync.model_dump(),

@@ -3,6 +3,7 @@
 from .cascade_delete import CascadeDeleteService
 from .chart_subscriptions import ChartSubscriptionError, ChartSubscriptionService
 from .fs_watcher import StrmFsWatcher
+from .host_subscribe_sync import HostSubscribeSyncService, extract_host_subscribe_payload
 from .life_events import LifeEventWatcher
 from .media_refresh import MediaRefreshService
 from .strm_sync import StrmSyncService
@@ -12,6 +13,8 @@ from .transfer import TransferService, TransferServiceError
 __all__ = [
     "CascadeDeleteService",
     "StrmFsWatcher",
+    "HostSubscribeSyncService",
+    "extract_host_subscribe_payload",
     "LifeEventWatcher",
     "MediaRefreshService",
     "StrmSyncService",
