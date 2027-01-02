@@ -22,6 +22,30 @@ def button_pair(left, right):
     return gap
 
 
+def audit_field_rows(container):
+    """Measure the actual control boxes, pairing columns on the same grid line."""
+    rows = container.locator('.v-row:visible').evaluate_all("""rows => rows.flatMap(row => {
+      const lines = new Map();
+      for (const col of row.children) {
+        const field = col.querySelector('.v-field, .ph-dir-picker-field, .ph-inline-field-switch .v-selection-control, .ph-switch-row__control');
+        if (!field?.getClientRects().length) continue;
+        const label = col.querySelector('.ph-field-label, .v-label, .ph-switch-row__title')?.textContent.trim();
+        const line = Math.round(col.getBoundingClientRect().top);
+        const fields = lines.get(line) ?? [];
+        fields.push({ label, rect: field.getBoundingClientRect().toJSON() });
+        lines.set(line, fields);
+      }
+      return [...lines.values()].filter(fields => fields.length >= 2);
+    })""")
+    for fields in rows:
+        first = fields[0]["rect"]
+        for field in fields[1:]:
+            rect = field["rect"]
+            assert abs(rect["top"] - first["top"]) <= 1, fields
+            assert abs(rect["height"] - first["height"]) <= 2, fields
+    return len(rows)
+
+
 def check_config(page, mobile):
     page.goto(urljoin(BASE, "?config-fixture"))
     page.get_by_role("button", name="插件配置", exact=True).click()
@@ -53,7 +77,17 @@ def check_config(page, mobile):
         }""")
         assert body.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), name
         expect(footer.get_by_role("button", name="保存配置")).to_be_in_viewport()
-        expect(body.get_by_text("高级设置", exact=False)).to_have_count(0)
+        if name not in ('302 与 MediaWarp', '级联删除'):
+            expect(body.locator('.v-window-item:visible').get_by_text("高级设置", exact=False)).to_have_count(0)
+
+    audited_rows = 0
+
+    def audit(container=None):
+        nonlocal audited_rows
+        audited_rows += audit_field_rows(container or body.locator('.v-window-item:visible'))
+
+    def switch(title):
+        return body.locator('.ph-switch-row').filter(has=page.get_by_text(title, exact=True)).get_by_role('checkbox')
 
     def wheel_if_needed(required=False):
         expect(body).to_have_js_property("scrollTop", 0)
@@ -66,13 +100,17 @@ def check_config(page, mobile):
             expect(footer.get_by_role("button", name="保存配置")).to_be_in_viewport()
         return overflowing
 
+    select_tab("网盘账号")
+    audit()
     account = body.locator(".ph-acc-card")
     edit = account.get_by_role("button", name="编辑账号与签到计划")
     delete = account.get_by_role("button", name="删除账号")
     gap = button_pair(edit, delete)
     edit.click()
     expect(page.get_by_role("dialog").get_by_text("编辑网盘账号")).to_be_visible()
-    page.get_by_role("dialog").get_by_role("button", name="取消", exact=True).click()
+    account_dialog = page.get_by_role('dialog').filter(has_text='编辑网盘账号')
+    audit(account_dialog)
+    account_dialog.get_by_role("button", name="取消", exact=True).click()
     delete.click()
     confirm = page.get_by_role("dialog")
     expect(confirm).to_contain_text("115 网盘")
@@ -85,20 +123,88 @@ def check_config(page, mobile):
     expect(body.get_by_label("定时全量同步")).to_be_attached()
     expect(body.get_by_label("增量同步 Cron")).to_be_attached()
     wheel_if_needed(required=mobile)
-    button_pair(body.get_by_role("button", name="编辑映射"), body.get_by_role("button", name="删除映射"))
+    edit_mapping = body.get_by_role("button", name="编辑映射")
+    button_pair(edit_mapping, body.get_by_role("button", name="删除映射"))
+    edit_mapping.click()
+    mapping_dialog = page.get_by_role('dialog').filter(has_text='编辑 STRM 目录映射')
+    expect(mapping_dialog).to_be_visible()
+    audit(mapping_dialog)
+    mapping_dialog.get_by_role('button', name='取消', exact=True).click()
+    refresh_service = switch('同步后自动刷新媒体库')
+    had_refresh_service = refresh_service.is_checked()
+    if not had_refresh_service:
+        refresh_service.click()
+    expect(body.get_by_text('媒体库刷新服务', exact=True)).to_be_attached()
+    audit()
+    if not had_refresh_service:
+        refresh_service.click()
     expect(body.get_by_text("同步并发任务数")).to_have_count(0)
+
+    select_tab('302 与 MediaWarp')
+    wheel_if_needed(required=True)
+    mediawarp = switch('启用 MediaWarp 内置托管')
+    restore_mediawarp = not mediawarp.is_checked()
+    if restore_mediawarp:
+        mediawarp.click()
+    custom_emby = switch('自定义 Emby 覆盖')
+    restore_custom_emby = not custom_emby.is_checked()
+    if restore_custom_emby:
+        custom_emby.click()
+    expect(body.get_by_label('自定义 Emby 地址')).to_be_attached()
+    body.get_by_role('button', name='高级设置').click()
+    expect(body.get_by_label('本机监听端口')).to_be_visible()
+    audit()
+    if restore_custom_emby:
+        custom_emby.click()
+    if restore_mediawarp:
+        mediawarp.click()
+
+    select_tab('级联删除')
+    wheel_if_needed(required=True)
+    body.get_by_role('button', name='高级设置').click()
+    expect(body.get_by_label('Webhook 密钥（敏感，推荐配置）', exact=True)).to_be_visible()
+    audit()
 
     select_tab("榜单与通知")
     expect(body.get_by_text("榜单定时同步")).to_be_visible()
     expect(body.get_by_text("追更定时检查")).to_be_visible()
+    auto_sync = body.get_by_role('checkbox', name='自动同步电影／剧集订阅', exact=True)
+    expect(auto_sync).to_be_checked()
+    auto_sync.click()
+    expect(auto_sync).not_to_be_checked()
     expect(body.get_by_role("combobox", name="通知消息渠道分类")).to_be_visible()
     expect(body.get_by_text("默认最低评分")).to_have_count(0)
     wheel_if_needed()
+    audit()
 
     select_tab("搜索与转存")
     expect(body.get_by_text("默认转存目标")).to_be_attached()
     expect(body.get_by_text("PanSou 请求超时（秒）")).to_have_count(0)
     wheel_if_needed(required=mobile)
+    targets = body.locator('.ph-transfer-targets')
+    expect(targets.get_by_role('combobox', name='默认转存网盘账号')).to_be_attached()
+    expect(targets.get_by_role('button', name='重置为根目录')).to_be_attached()
+    field_boxes = targets.locator('.v-field, .ph-dir-picker-field')
+    boxes = field_boxes.evaluate_all('nodes => nodes.map(el => el.getBoundingClientRect().toJSON())')
+    assert len(boxes) == 4, boxes
+    if page.viewport_size['width'] >= 600:
+        for left, right in (boxes[:2], boxes[2:]):
+            assert abs(left['top'] - right['top']) <= 1, (left, right)
+            assert abs(left['height'] - right['height']) <= 2, (left, right)
+        assert audited_rows >= 10, audited_rows
+    else:
+        assert boxes[0]['bottom'] < boxes[1]['top'], boxes
+    audit()
+    expect(targets.get_by_text('CID: 1234567890123456789')).to_be_visible()
+    assert targets.locator('.ph-dir-picker-field').evaluate_all(
+        'nodes => nodes.every(el => el.scrollWidth <= el.clientWidth + 1)')
+    assert body.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+    targets.get_by_role('button', name='重置为根目录').click()
+    root = field_boxes.nth(1).evaluate('el => el.getBoundingClientRect().toJSON()')
+    assert abs(root['height'] - boxes[0]['height']) <= 2, root
+    print(f"{page.viewport_size}：转存首行 (top,bottom,height) " +
+          str([(box['top'], box['bottom'], box['height']) for box in boxes[:2]]) +
+          f"；巡检 {audited_rows} 组并排表单")
     channels = body.get_by_role("list", name="Telegram 频道列表")
     legacy = channels.get_by_role("listitem").filter(has_text="legacy_channel")
     expect(legacy).to_have_count(1)
@@ -118,8 +224,11 @@ def check_config(page, mobile):
     channels.get_by_role("listitem").filter(has_text="已有中文名").get_by_role("button", name="删除频道").click()
     footer.get_by_role("button", name="保存配置").click()
     expect(footer).to_contain_text("当前配置已是最新")
+    select_tab('榜单与通知')
+    expect(auto_sync).not_to_be_checked()
 
     page.get_by_role("button", name="侧栏搜索", exact=True).click()
+    page.get_by_role('group', name='搜索来源').get_by_role('button', name='Telegram 频道').click()
     page.get_by_role("textbox", name="搜索关键词").fill("频道来源")
     page.get_by_role("button", name="提交网盘资源搜索").click()
     expect(page.get_by_text("中文资源发布频道", exact=True)).to_be_visible()
@@ -133,15 +242,44 @@ def check_config(page, mobile):
     print(f"{page.viewport_size}：账号图标间距 {gap:g}px；固定弹窗、46px 标签、滚轮、Telegram 新增/编辑/删除及结果标签通过")
 
 
+def check_nested_host_sync(page, scope):
+    page.goto(urljoin(BASE, f'?config-fixture&host-sync-scope={scope}'))
+    page.get_by_role('button', name='插件配置', exact=True).click()
+    page.get_by_role('tab', name='榜单与通知', exact=True).click()
+    auto_sync = page.get_by_role('checkbox', name='自动同步电影／剧集订阅', exact=True)
+    footer = page.locator('.panhub-modal-footer')
+    save = footer.get_by_role('button', name='保存配置', exact=True)
+    expect(auto_sync).to_be_checked()
+    auto_sync.click()
+    expect(footer).to_contain_text('有未保存更改')
+    save.click()
+    expect(footer).to_contain_text('当前配置已是最新')
+    expect(auto_sync).not_to_be_checked()
+    auto_sync.click()
+    expect(footer).to_contain_text('有未保存更改')
+    save.click()
+    expect(footer).to_contain_text('当前配置已是最新')
+    expect(auto_sync).to_be_checked()
+    print(f'{scope}.auto_sync_host_subscribe：默认开启并可保存关闭与开启')
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        for viewport in ({"width": 1280, "height": 940}, {"width": 390, "height": 760}):
+        for viewport in ({"width": 1280, "height": 940}, {"width": 670, "height": 900}, {"width": 390, "height": 760}):
             page = browser.new_page(viewport=viewport)
             errors = []
             page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
             page.on("pageerror", lambda error: errors.append(str(error)))
             check_config(page, viewport["width"] < 960)
+            assert not errors, errors
+            page.close()
+        for scope in ('subscription', 'discover'):
+            page = browser.new_page()
+            errors = []
+            page.on('console', lambda message: errors.append(message.text) if message.type == 'error' else None)
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            check_nested_host_sync(page, scope)
             assert not errors, errors
             page.close()
         browser.close()

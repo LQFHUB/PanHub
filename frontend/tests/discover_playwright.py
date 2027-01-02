@@ -315,13 +315,30 @@ def link_checks(page):
     keyword = page.get_by_role("textbox", name="搜索关键词")
     keyword.fill("验活展示")
     keyword.press("Enter")
-    rows = page.locator(".ph-share-row")
+    active = page.locator('[data-result-list="active"]')
+    rows = active.locator(".ph-share-row")
+    collapsed = page.get_by_role("button", name="展开查看", exact=True)
+    expanded = page.get_by_role("button", name="收起", exact=True)
+    disclosure = page.locator(".ph-invalid-disclosure")
+    invalid = page.locator('[data-result-list="invalid"] .ph-share-row')
     expect(rows).to_have_count(3)
     expect(page.get_by_text("https://115.com/s/gone", exact=True)).to_be_visible()
     expect(page.get_by_text("检测中", exact=True)).to_have_count(3)
     gone = rows.filter(has_text="验活展示 · gone")
     expect(gone.get_by_role("button", name="一键转存")).to_be_enabled()
+    expect(disclosure).to_contain_text("已隐藏 1 条失效链接")
+    expect(rows).to_have_count(2)
+    expect(gone).to_have_count(0)
+    expect(invalid).to_have_count(0)
+    assert active.bounding_box()['y'] + active.bounding_box()['height'] <= disclosure.bounding_box()['y']
+    expect(collapsed).to_have_attribute("aria-expanded", "false")
+    collapsed.focus()
+    collapsed.press("Enter")
+    expect(expanded).to_have_attribute("aria-expanded", "true")
+    expect(invalid).to_have_count(1)
+    gone = invalid.filter(has_text="验活展示 · gone")
     expect(gone.get_by_text("已失效", exact=True)).to_have_attribute("title", "分享已取消")
+    expect(gone.get_by_text("失效原因：分享已取消", exact=True)).to_be_visible()
     expect(gone).to_have_class(re.compile('ph-share-row--invalid'))
     expect(gone.locator(".ph-result-title")).to_have_css("opacity", "0.72")
     expect(gone.get_by_role("button", name="一键转存")).to_be_disabled()
@@ -332,6 +349,38 @@ def link_checks(page):
     expect(unknown.get_by_role("button", name="一键转存")).to_be_enabled()
     if SHOTS:
         page.screenshot(path=str(Path(SHOTS) / "link-checks.png"), animations="disabled")
+
+    expanded.click()
+    expect(invalid).to_have_count(0)
+    collapsed.click()
+    page.get_by_role("button", name="体积", exact=True).click()
+    expect(invalid).to_have_count(0)
+    collapsed.click()
+    page.get_by_role("button", name="Telegram 频道", exact=True).click()
+    expect(invalid).to_have_count(0)
+    collapsed.click()
+    keyword.press("Enter")
+    expect(disclosure).to_contain_text("已隐藏 1 条失效链接")
+    expect(invalid).to_have_count(0)
+
+    collapsed.click()
+    keyword.fill("验活全失效")
+    expect(invalid).to_have_count(0)
+    keyword.press("Enter")
+    expect(rows).to_have_count(2)
+    expect(disclosure).to_contain_text("当前 2 条结果均已失效")
+    expect(rows).to_have_count(0)
+    expect(page.get_by_text("未找到匹配资源")).to_have_count(0)
+    collapsed.click()
+    expect(invalid).to_have_count(2)
+    expect(invalid.get_by_text("已失效", exact=True)).to_have_count(2)
+    expanded.click()
+    expect(invalid).to_have_count(0)
+
+    keyword.fill("验活无结果")
+    keyword.press("Enter")
+    expect(page.get_by_text("未找到匹配资源")).to_be_visible()
+    expect(disclosure).to_have_count(0)
 
     keyword.fill("验活批次")
     keyword.press("Enter")
@@ -350,7 +399,19 @@ def link_checks(page):
     # Mock transport intentionally ignores AbortSignal; old invalid result must never overwrite the same URL.
     page.wait_for_timeout(2500)
     expect(race.get_by_text("有效", exact=True)).to_be_visible()
-    expect(page.get_by_text("已失效", exact=True)).not_to_be_visible()
+    expect(disclosure).to_have_count(0)
+
+    keyword.fill("验活换筛选")
+    keyword.press("Enter")
+    expect(rows.filter(has_text="验活换筛选 · race").get_by_text("检测中", exact=True)).to_be_visible()
+    page.get_by_role("button", name="电影", exact=True).click()
+    keyword.press("Enter")
+    race = rows.filter(has_text="验活换筛选 · race")
+    expect(race.get_by_text("有效", exact=True)).to_be_visible()
+    page.wait_for_timeout(2500)
+    expect(race.get_by_text("有效", exact=True)).to_be_visible()
+    expect(disclosure).to_have_count(0)
+
     keyword.fill("验活旧词")
     keyword.press("Enter")
     expect(rows.filter(has_text="验活旧词 · race").get_by_text("检测中", exact=True)).to_be_visible()
@@ -358,6 +419,98 @@ def link_checks(page):
     expect(page.locator(".ph-discover-poster").first).to_be_visible()
     expect(page.get_by_text("检测中", exact=True)).to_have_count(0)
     no_overflow(page)
+
+
+def search_controls(page):
+    page.goto(BASE)
+    page.get_by_role('button', name='侧栏搜索').click()
+    form = page.get_by_role('search')
+    media = form.get_by_role('group', name='媒体类型')
+    sizes = [media.get_by_role('button', name=name, exact=True).bounding_box() for name in ('全部类型', '电影', '剧集')]
+    gaps = [right['x'] - left['x'] - left['width'] for left, right in zip(sizes, sizes[1:])]
+    assert all(rect['width'] >= 34 and rect['height'] >= 34 for rect in sizes), sizes
+    assert min(gaps) >= 4, gaps
+    media_box = media.bounding_box()
+    submit = form.get_by_role('button', name='提交网盘资源搜索', exact=True)
+    assert submit.bounding_box()['x'] - media_box['x'] - media_box['width'] >= 8
+    assert sizes[0]['x'] - media_box['x'] >= 3
+    assert media_box['x'] + media_box['width'] - sizes[-1]['x'] - sizes[-1]['width'] >= 3
+    keyword = form.get_by_role('textbox', name='搜索关键词')
+    input_box = form.locator('.v-field').bounding_box()
+    form_gap = (media_box['x'] - input_box['x'] - input_box['width'] if media_box['y'] < input_box['y'] + input_box['height']
+                else media_box['y'] - input_box['y'] - input_box['height'])
+    assert form_gap >= 8, form_gap
+
+    sources = page.get_by_role('group', name='搜索来源')
+    pan = sources.get_by_role('button', name='PanSou', exact=True)
+    tg = sources.get_by_role('button', name='Telegram 频道', exact=True)
+    expect(pan).to_have_attribute('aria-pressed', 'true')
+    expect(tg).to_have_attribute('aria-pressed', 'false')
+    keyword.fill('验活换来源')
+    submit.click()
+    rows = page.locator('.ph-share-row')
+    expect(rows).to_have_count(1)
+    expect(rows.get_by_text('PanSou', exact=True)).to_be_visible()
+    expect(rows.get_by_text('检测中', exact=True)).to_be_visible()
+    tg.click()
+    expect(pan).to_have_attribute('aria-pressed', 'false')
+    expect(tg).to_have_attribute('aria-pressed', 'true')
+    expect(rows).to_have_count(2)
+    expect(rows.get_by_text('PanSou', exact=True)).to_have_count(0)
+    expect(rows.get_by_text('Telegram 频道', exact=True)).to_have_count(2)
+    expect(rows.get_by_text('有效', exact=True)).to_have_count(2)
+    page.wait_for_timeout(2500)
+    expect(rows.get_by_text('有效', exact=True)).to_have_count(2)
+    expect(page.locator('.ph-invalid-disclosure')).to_have_count(0)
+    tg.click()
+    expect(tg).to_have_attribute('aria-pressed', 'true')
+    expect(rows).to_have_count(2)
+
+    keyword.fill('验活慢查询')
+    pan.click()
+    expect(page.get_by_text('正在聚合检索网盘资源...')).to_be_visible()
+    expect(rows).to_have_count(0)
+    tg.click()
+    expect(rows).to_contain_text('fast-query')
+    page.wait_for_timeout(2250)
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text('fast-query')
+    expect(page.get_by_text('slow-query', exact=False)).to_have_count(0)
+
+    rows.get_by_role('button', name='一键转存').click()
+    dialog = page.locator('.ph-transfer-dialog')
+    expect(dialog.get_by_text('一键转存到网盘', exact=True)).to_be_visible()
+    expect(dialog.locator('xpath=..')).to_have_css('transform', 'none')
+    expect(dialog.locator('.v-field-label--floating')).to_have_count(0)
+    expect(dialog.locator('.ph-transfer-label')).to_have_count(8)
+
+    def field(role, label):
+        return dialog.get_by_role(role, name=label, exact=True).locator('xpath=ancestor::*[contains(@class,"v-field ")][1]')
+
+    def aligned(a, b, side_by_side=True):
+        left, right = a.bounding_box(), b.bounding_box()
+        assert left and right and abs(left['height'] - right['height']) <= 2, (left, right)
+        if side_by_side:
+            assert abs(left['y'] - right['y']) <= 1, (left, right)
+            assert right['x'] > left['x'] + left['width'], (left, right)
+        else:
+            assert left['y'] + left['height'] < right['y'], (left, right)
+        return [(r['y'], r['y'] + r['height'], r['height']) for r in (left, right)]
+
+    desktop = page.viewport_size['width'] >= 600
+    directory = aligned(field('textbox', '目标保存目录'), dialog.get_by_role('button', name='浏览网盘目录'))
+    strategy = aligned(field('combobox', '重复冲突策略'), dialog.locator('.ph-transfer-dialog__switch'), desktop)
+    aligned(field('textbox', '分享链接'), field('textbox', '提取码'), desktop)
+    aligned(field('combobox', '目标网盘账号'), field('combobox', '媒体类型'), desktop)
+    dialog.get_by_role('checkbox', name='按片名建子目录').click()
+    expect(dialog.get_by_role('textbox', name='子目录名称')).to_be_visible()
+    expect(dialog.locator('.v-field-label--floating')).to_have_count(0)
+    expect(dialog.get_by_role('button', name='确认转存')).to_be_enabled()
+    dialog.get_by_role('button', name='关闭', exact=True).click()
+    expect(dialog).not_to_be_visible()
+    no_overflow(page)
+    print(f"{page.viewport_size}：媒体图标 {sizes[0]['width']:g}×{sizes[0]['height']:g}px、间距 {gaps}px；"
+          f"转存控件 (top,bottom,height) 目录 {directory}、冲突策略/建目录 {strategy}")
 
 
 def host_search(page):
@@ -517,6 +670,8 @@ with sync_playwright() as playwright:
     for name, viewport, test in [("桌面", {"width": 1280, "height": 900}, desktop),
                                  ("触屏", {"width": 390, "height": 844}, phone),
                                  ("链接验活", {"width": 1280, "height": 900}, link_checks),
+                                 ("搜索控件和转存弹框", {"width": 1280, "height": 900}, search_controls),
+                                 ("搜索控件和转存弹框（窄屏）", {"width": 390, "height": 844}, search_controls),
                                  ("宿主搜索", {"width": 1280, "height": 900}, host_search),
                                  ("生产联邦", {"width": 1280, "height": 900}, federation)]:
         page = browser.new_page(viewport=viewport, has_touch=name == "触屏", is_mobile=name == "触屏")

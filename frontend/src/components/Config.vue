@@ -848,21 +848,16 @@
                     />
                   </v-col>
                   <v-col cols="12" sm="6">
-                    <div class="ph-switch-row">
-                      <div class="ph-switch-row__text">
-                        <div class="ph-switch-row__title">强制 HMAC 签名校验</div>
-                        <div class="ph-switch-row__desc">防止未授权客户端直接请求 302 跳转接口</div>
-                      </div>
-                      <div class="ph-switch-row__control">
-                        <v-switch
-                          v-model="form.gateway.sign_enabled"
-                          color="primary"
-                          density="compact"
-                          inset
-                          hide-details
-                        />
-                      </div>
-                    </div>
+                    <v-switch
+                      v-model="form.gateway.sign_enabled"
+                      class="ph-inline-field-switch"
+                      label="强制 HMAC 签名校验"
+                      hint="防止未授权客户端直接请求 302 跳转接口"
+                      persistent-hint
+                      color="primary"
+                      density="compact"
+                      inset
+                    />
                   </v-col>
                   <v-col cols="12" sm="4">
                     <v-text-field
@@ -998,7 +993,7 @@
                       hide-details="auto"
                     />
                   </v-col>
-                  <v-col cols="12" sm="6">
+                  <v-col cols="12" sm="6" class="ph-switch-col">
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
                         <div class="ph-switch-row__title">启用反代转发</div>
@@ -1015,7 +1010,7 @@
                       </div>
                     </div>
                   </v-col>
-                  <v-col cols="12" sm="6">
+                  <v-col cols="12" sm="6" class="ph-switch-col">
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
                         <div class="ph-switch-row__title">启用 STRM 直链拦截</div>
@@ -1131,17 +1126,18 @@
               />
             </div>
 
-            <v-row dense>
+            <v-row dense class="ph-transfer-targets">
               <v-col cols="12" sm="6">
+                <div class="ph-field-label">默认转存网盘账号</div>
                 <v-select
                   v-model="form.transfer.default_account_id"
                   :items="accountSelectOptions"
-                  label="默认转存网盘账号"
+                  aria-label="默认转存网盘账号"
                   placeholder="留空自动使用首个有效账号"
                   clearable
                   density="compact"
                   variant="outlined"
-                  hide-details="auto"
+                  hide-details
                 />
               </v-col>
 
@@ -1161,6 +1157,7 @@
                   <span
                     v-if="form.transfer.default_target_cid"
                     class="ph-dir-picker-field__meta"
+                    :title="`CID: ${form.transfer.default_target_cid}`"
                   >
                     CID: {{ form.transfer.default_target_cid }}
                   </span>
@@ -1203,6 +1200,7 @@
                   <span
                     v-if="form.transfer.movie_target_cid"
                     class="ph-dir-picker-field__meta"
+                    :title="`CID: ${form.transfer.movie_target_cid}`"
                   >
                     CID: {{ form.transfer.movie_target_cid }}
                   </span>
@@ -1245,6 +1243,7 @@
                   <span
                     v-if="form.transfer.tv_target_cid"
                     class="ph-dir-picker-field__meta"
+                    :title="`CID: ${form.transfer.tv_target_cid}`"
                   >
                     CID: {{ form.transfer.tv_target_cid }}
                   </span>
@@ -1344,6 +1343,16 @@
                 />
               </v-col>
             </v-row>
+            <div class="ph-switch-row mt-2">
+              <div class="ph-switch-row__text">
+                <div class="ph-switch-row__title">自动同步电影／剧集订阅</div>
+                <div class="ph-switch-row__desc">在 MoviePilot 添加电影或剧集订阅时，同时添加网盘订阅</div>
+              </div>
+              <div class="ph-switch-row__control">
+                <v-switch v-model="form.auto_sync_host_subscribe" aria-label="自动同步电影／剧集订阅"
+                  color="primary" density="compact" inset hide-details />
+              </div>
+            </div>
           </div>
 
           <!-- 核心区：消息通知 -->
@@ -1691,7 +1700,7 @@
             <v-divider class="my-2" />
 
             <v-row dense>
-              <v-col cols="12" sm="6">
+              <v-col cols="12" sm="6" class="ph-switch-col">
                 <div class="ph-switch-row">
                   <div class="ph-switch-row__text">
                     <div class="ph-switch-row__title">Emby 删除事件入口</div>
@@ -1708,7 +1717,7 @@
                   </div>
                 </div>
               </v-col>
-              <v-col cols="12" sm="6">
+              <v-col cols="12" sm="6" class="ph-switch-col">
                 <div class="ph-switch-row">
                   <div class="ph-switch-row__text">
                     <div class="ph-switch-row__title">文件系统删除监听入口</div>
@@ -2239,7 +2248,7 @@
                 <!-- 副文件与空目录清理 -->
                 <div class="ph-adv-group-label">副文件、空目录清理与通知</div>
                 <v-row dense>
-                  <v-col cols="12" sm="6">
+                  <v-col cols="12" sm="6" class="ph-switch-col">
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
                         <div class="ph-switch-row__title">清理同主名副文件</div>
@@ -2256,7 +2265,7 @@
                       </div>
                     </div>
                   </v-col>
-                  <v-col cols="12" sm="6">
+                  <v-col cols="12" sm="6" class="ph-switch-col">
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
                         <div class="ph-switch-row__title">逐级清理空目录</div>
@@ -2287,7 +2296,7 @@
                       :disabled="!form.cascade_delete.delete_sidecars"
                     />
                   </v-col>
-                  <v-col cols="12" sm="6">
+                  <v-col cols="12" sm="6" class="ph-switch-col">
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
                         <div class="ph-switch-row__title d-flex align-center ga-1">
@@ -2311,7 +2320,7 @@
                       </div>
                     </div>
                   </v-col>
-                  <v-col cols="12" sm="6">
+                  <v-col cols="12" sm="6" class="ph-switch-col">
                     <div class="ph-switch-row">
                       <div class="ph-switch-row__text">
                         <div class="ph-switch-row__title">熔断与删除告警通知</div>
@@ -2837,6 +2846,7 @@ import {
   formatTimestamp,
   getCascadeStatusMeta,
   normalizeConfig,
+  hostSubscribeConfigScope,
 } from "../config/fields.js";
 import { copyToClipboard } from "../utils/clipboard.js";
 import { useAccounts } from "../composables/useAccounts.js";
@@ -3982,6 +3992,14 @@ function assertRange(val, min, max, tab, label, { integer = true, expandAdv = tr
 
 function buildSavePayload() {
   const payload = JSON.parse(JSON.stringify(form));
+  const hostSubscribeScope = hostSubscribeConfigScope(props.initialConfig);
+  if (hostSubscribeScope) {
+    payload[hostSubscribeScope] = {
+      ...props.initialConfig[hostSubscribeScope],
+      auto_sync_host_subscribe: payload.auto_sync_host_subscribe,
+    };
+    delete payload.auto_sync_host_subscribe;
+  }
 
   // Tab 2: STRM 映射与同步参数校验
   if (Array.isArray(payload.strm_mappings)) {
@@ -4565,6 +4583,49 @@ onMounted(() => {
   line-height: 1.35;
   color: rgba(var(--v-theme-on-surface), 0.72);
   margin-bottom: 6px;
+}
+
+.ph-transfer-targets {
+  /* Match the compact picker even when its 32px clear icon is present. */
+  --ph-transfer-field-height: 42px;
+}
+
+.ph-transfer-targets :deep(.v-field__input),
+.ph-transfer-targets .ph-dir-picker-field {
+  min-height: var(--ph-transfer-field-height);
+}
+
+.ph-transfer-targets .ph-dir-picker-field__path {
+  min-width: 3ch;
+}
+
+.ph-transfer-targets .ph-dir-picker-field__meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 36%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 599px) {
+  .ph-transfer-targets .ph-dir-picker-field {
+    gap: 4px;
+    padding-left: 8px;
+  }
+}
+
+/* Keep side-by-side toggles on one baseline even when a description wraps. */
+.ph-switch-col {
+  display: flex;
+}
+
+.ph-switch-col .ph-switch-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.ph-inline-field-switch :deep(.v-selection-control) {
+  min-height: 40px;
 }
 
 .ph-url-guide {
