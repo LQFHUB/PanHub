@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Chromium regression for the Config.vue preview; start `npm run dev` first."""
 import os
+from pathlib import Path
 from urllib.parse import urljoin
 
 from playwright.sync_api import expect, sync_playwright
@@ -47,6 +48,7 @@ def audit_field_rows(container):
 
 
 def check_config(page, mobile):
+    page.add_init_script("window.addEventListener('panhub:config-saved', event => { window.savedConfig = event.detail; });")
     page.goto(urljoin(BASE, "?config-fixture"))
     page.get_by_role("button", name="插件配置", exact=True).click()
     shell = page.locator(".panhub-modal-shell")
@@ -77,7 +79,7 @@ def check_config(page, mobile):
         }""")
         assert body.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), name
         expect(footer.get_by_role("button", name="保存配置")).to_be_in_viewport()
-        if name not in ('302 与 MediaWarp', '级联删除'):
+        if name != '级联删除':
             expect(body.locator('.v-window-item:visible').get_by_text("高级设置", exact=False)).to_have_count(0)
 
     audited_rows = 0
@@ -141,23 +143,64 @@ def check_config(page, mobile):
     expect(body.get_by_text("同步并发任务数")).to_have_count(0)
 
     select_tab('302 与 MediaWarp')
-    wheel_if_needed(required=True)
-    mediawarp = switch('启用 MediaWarp 内置托管')
-    restore_mediawarp = not mediawarp.is_checked()
-    if restore_mediawarp:
-        mediawarp.click()
-    custom_emby = switch('自定义 Emby 覆盖')
-    restore_custom_emby = not custom_emby.is_checked()
-    if restore_custom_emby:
-        custom_emby.click()
-    expect(body.get_by_label('自定义 Emby 地址')).to_be_attached()
-    body.get_by_role('button', name='高级设置').click()
-    expect(body.get_by_label('本机监听端口')).to_be_visible()
-    audit()
-    if restore_custom_emby:
-        custom_emby.click()
-    if restore_mediawarp:
-        mediawarp.click()
+    active = body.locator('.v-window-item:visible')
+    expect(active.get_by_role('checkbox')).to_have_count(3)
+    expect(active.locator('.v-field')).to_have_count(2)
+    expect(active.locator('.v-expansion-panels')).to_have_count(0)
+    expect(active.get_by_text('应用配置', exact=True)).to_have_count(0)
+    port = active.get_by_label('302 反代监听端口')
+    base_url = active.get_by_label('STRM 直链访问基地址')
+    mediawarp = active.get_by_role('checkbox', name='启用内置 302 反代')
+    external = active.get_by_role('checkbox', name='外置播放器')
+    together = active.get_by_role('checkbox', name='共同观影')
+    expect(port).to_have_value('8098')  # The canonical override is the active port, not either legacy alias.
+    expect(port).to_be_disabled()
+    expect(external).to_be_disabled()
+    expect(base_url).to_have_value('')
+    expect(active.get_by_text('留空自动推断', exact=False)).to_be_visible()
+    mediawarp.click()
+    expect(external).not_to_be_checked()
+    expect(together).not_to_be_checked()
+    port.fill('65536')
+    footer.get_by_role('button', name='保存配置').click()
+    expect(page.get_by_text('302 反代监听端口必须是 1 至 65535 的整数')).to_be_visible()
+    assert page.evaluate('window.savedConfig === undefined')
+    port.fill('8198')
+    external.click()
+    base_url.fill('https://mp.example.test/')
+    audit(active)
+    fields = active.locator('.v-field').evaluate_all('nodes => nodes.map(el => el.getBoundingClientRect().toJSON())')
+    if page.viewport_size['width'] >= 600:
+        assert fields[0]['top'] == fields[1]['top'] and fields[0]['height'] == fields[1]['height'], fields
+    else:
+        assert fields[0]['bottom'] < fields[1]['top'], fields
+    body.evaluate('el => { el.scrollTop = 0; }')
+    wheel_if_needed(required=page.viewport_size['width'] < 600)
+    body.evaluate('el => { el.scrollTop = 0; }')
+    footer.get_by_role('button', name='保存配置').click()
+    expect(footer).to_contain_text('当前配置已是最新')
+    saved = page.evaluate('window.savedConfig')
+    assert saved['gateway'] == {
+        'public_base_url': 'https://mp.example.test', 'enabled': False, 'sign_enabled': False,
+        'sign_secret': '***', 'token_ttl_seconds': 720, 'link_cache_ttl_seconds': 45,
+        'cache_max_entries': 987, 'user_agent': 'Fixture UA', 'allowed_client_cidrs': ['192.0.2.0/24'],
+    }
+    assert saved['mediawarp'] == {
+        'enabled': True, 'managed': False, 'base_url': 'http://legacy.invalid',
+        'config_dir': '/fixture/mediawarp', 'binary_path': '/fixture/bin/mediawarp', 'template': 'config.yaml',
+        'emby_server_name': 'MoviePilot Emby', 'use_custom_emby': True, 'emby_host': 'https://legacy-emby.invalid',
+        'emby_api_key': '***', 'listen_port': 8198,
+        'overrides': {
+            'Port': 8198, 'server': {'port': 8097, 'emby_url': 'https://legacy-emby.invalid'},
+            'proxy': {'enable': False, 'instances': [{'api_key': '***', 'timeout': 15}]},
+            'strm': {'enable': False}, 'custom': {'external_player': {'enable': False}},
+            'Web': {'ExternalPlayerUrl': True, 'VideoTogether': False, 'Head': '<meta name=fixture>'},
+            'HTTPStrm': {'FinalURL': False, 'PrefixList': ['/fixture/legacy-prefix']},
+        },
+    }
+    if screenshot_dir := os.getenv('PANHUB_SCREENSHOT_DIR'):
+        page.screenshot(path=Path(screenshot_dir) / f'gateway-{page.viewport_size["width"]}.png')
+    print(f"{page.viewport_size}：302 控件 (top,height) {[(box['top'], box['height']) for box in fields]}；隐藏配置原样回传")
 
     select_tab('级联删除')
     wheel_if_needed(required=True)

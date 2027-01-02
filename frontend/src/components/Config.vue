@@ -562,111 +562,20 @@
 
         <!-- ==================== Tab 3: 302 与 MediaWarp ==================== -->
         <v-window-item value="gateway">
-          <!-- 核心区：302 网关 -->
           <div class="ph-section-card">
             <div class="ph-section-title">
-              <span>302 直链签名网关</span>
+              <span>MediaWarp 反代</span>
             </div>
 
             <div class="ph-switch-row mb-2">
               <div class="ph-switch-row__text">
-                <div class="ph-switch-row__title">启用 302 直链网关</div>
-                <div class="ph-switch-row__desc">
-                  为 STRM 文件提供高性能 302 重定向直链，不消耗服务器带宽
-                </div>
-              </div>
-              <div class="ph-switch-row__control">
-                <v-switch
-                  v-model="form.gateway.enabled"
-                  color="primary"
-                  density="compact"
-                  inset
-                  hide-details
-                />
-              </div>
-            </div>
-
-            <div class="d-flex flex-column ga-2">
-              <div class="d-flex flex-column flex-sm-row align-stretch align-sm-start ga-2">
-                <v-text-field
-                  v-model="form.gateway.public_base_url"
-                  label="MoviePilot 访问地址（用于生成 STRM 302 链接）"
-                  placeholder="例如：http://192.0.2.10:3000（局域网）或 https://mp.example.com（外网）"
-                  :rules="[validatePublicBaseUrlRule]"
-                  density="compact"
-                  variant="outlined"
-                  clearable
-                  hide-details="auto"
-                  class="flex-grow-1"
-                />
-                <v-btn
-                  size="small"
-                  variant="tonal"
-                  color="primary"
-                  prepend-icon="mdi-web-check"
-                  class="flex-shrink-0 mt-sm-1"
-                  @click="fillCurrentOrigin"
-                >
-                  使用当前访问地址
-                </v-btn>
-              </div>
-
-              <!-- 分段填写说明 -->
-              <div class="ph-url-guide text-caption text-medium-emphasis">
-                <div><strong>局域网观看：</strong>填写播放器可访问的 MoviePilot 内网地址（含协议与端口，如 <code>http://192.0.2.10:3000</code>）。</div>
-                <div><strong>外网播放：</strong>填写已反代或端口映射的 MoviePilot 公网域名（如 <code>https://mp.example.com</code>）。</div>
-                <div><strong>留空说明：</strong>仅需填写站点根地址，不要包含 <code>/api/v1/...</code>；留空时可能生成相对路径导致播放器无法播放。</div>
-              </div>
-
-              <!-- 留空风险告警 -->
-              <v-alert
-                v-if="showPublicBaseUrlEmptyWarning"
-                type="warning"
-                variant="tonal"
-                density="compact"
-                class="text-caption"
-              >
-                当前已启用 302 直链网关但未填写 MoviePilot 访问地址，生成的 .strm 文件将可能包含相对路径，导致 Emby / Jellyfin / Infuse / PotPlayer 无法播放。建议立即点击「使用当前访问地址」或手动填写。
-              </v-alert>
-
-              <!-- 实时 .strm 链接预览 -->
-              <div v-if="normalizedPublicBaseUrl" class="ph-strm-preview">
-                <span class="ph-strm-preview__label">STRM 链接预览</span>
-                <code class="ph-strm-preview__url">
-                  {{ normalizedPublicBaseUrl }}/api/v1/plugin/{{ pluginId || "PanHub" }}/direct-link/&lt;签名Token&gt;
-                </code>
-              </div>
-            </div>
-          </div>
-
-          <!-- 核心区：MediaWarp 内置托管 -->
-          <div class="ph-section-card">
-            <div class="ph-section-title">
-              <span>MediaWarp 内置托管与增强</span>
-              <v-btn
-                size="x-small"
-                variant="tonal"
-                color="primary"
-                prepend-icon="mdi-content-save-cog-outline"
-                :loading="applyingMediaWarp"
-                :disabled="!form.mediawarp.enabled"
-                @click="applyMediaWarpConfig"
-              >
-                应用配置
-              </v-btn>
-            </div>
-
-            <div class="ph-switch-row mb-2">
-              <div class="ph-switch-row__text">
-                <div class="ph-switch-row__title">启用 MediaWarp 内置托管</div>
-                <div class="ph-switch-row__desc">
-                  由 PanHub 自动生成 config.yaml 并守护进程，健康检查自动探测本机
-                  <code>127.0.0.1:{{ mediaWarpListenPort }}</code>
-                </div>
+                <div class="ph-switch-row__title">启用内置 302 反代</div>
+                <div class="ph-switch-row__desc">默认复用 MoviePilot 中已配置的 Emby 服务。</div>
               </div>
               <div class="ph-switch-row__control">
                 <v-switch
                   v-model="form.mediawarp.enabled"
+                  aria-label="启用内置 302 反代"
                   color="primary"
                   density="compact"
                   inset
@@ -675,362 +584,89 @@
               </div>
             </div>
 
-            <!-- MoviePilot 宿主 Emby 复用状态条 -->
-            <div
-              class="ph-readonly-notice mb-2"
-              :title="embyNoticeTooltip"
-            >
-              <span class="ph-readonly-notice__dot" :class="embyNoticeDotClass" />
-              <span class="ph-readonly-notice__text">{{ embyNoticeText }}</span>
-              <v-chip
-                size="x-small"
-                density="compact"
-                :color="embyNoticeChipColor"
-                variant="tonal"
-                class="flex-shrink-0"
-              >
-                {{ embyNoticeChipLabel }}
-              </v-chip>
-              <v-btn
-                class="ph-config-icon"
-                icon="mdi-refresh"
-                variant="text"
-                :loading="loadingHostEmby"
-                title="刷新 MoviePilot 宿主 Emby 列表"
-                aria-label="刷新 MoviePilot 宿主 Emby 列表"
-                @click="refreshHostEmby"
-              />
-            </div>
+            <p v-if="mediaWarpEmbyHint" class="ph-section-hint mb-2">{{ mediaWarpEmbyHint }}</p>
 
-            <!-- 宿主 Emby 实例选择器（非自定义覆盖且存在已启用宿主实例时显示） -->
-            <v-row
-              v-if="!form.mediawarp.use_custom_emby && enabledHostEmbyServers.length > 0"
-              dense
-              class="mb-2"
-            >
-              <v-col cols="12">
-                <v-select
-                  v-model="form.mediawarp.emby_server_name"
-                  :items="hostEmbySelectOptions"
-                  item-title="title"
-                  item-value="value"
-                  label="复用 MoviePilot 宿主 Emby 实例"
-                  density="compact"
-                  variant="outlined"
-                  hide-details="auto"
-                  :disabled="!form.mediawarp.enabled"
-                >
-                  <template #item="{ props: itemProps, item }">
-                    <v-list-item
-                      v-bind="itemProps"
-                      :subtitle="item.raw.subtitle || undefined"
-                    />
-                  </template>
-                </v-select>
-              </v-col>
-            </v-row>
-
-            <!-- 可折叠/可选的自定义 Emby 覆盖入口 -->
-            <div class="ph-switch-row">
-              <div class="ph-switch-row__text">
-                <div class="ph-switch-row__title">自定义 Emby 覆盖</div>
-                <div class="ph-switch-row__desc">
-                  默认自动复用 MoviePilot 宿主 Emby；仅在需要单独指定地址或密钥时开启
-                </div>
-              </div>
-              <div class="ph-switch-row__control">
-                <v-switch
-                  v-model="form.mediawarp.use_custom_emby"
-                  color="primary"
-                  density="compact"
-                  inset
-                  hide-details
-                  :disabled="!form.mediawarp.enabled"
-                />
-              </div>
-            </div>
-
-            <v-expand-transition>
-              <div v-if="form.mediawarp.use_custom_emby" class="pt-2 pb-1">
-                <v-row dense>
-                  <v-col cols="12" sm="6">
-                    <v-text-field
-                      v-model="form.mediawarp.emby_host"
-                      label="自定义 Emby 地址"
-                      placeholder="例如：http://emby:8096"
-                      hint="仅开启自定义覆盖时生效（emby_host）"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                      :disabled="!form.mediawarp.enabled"
-                    />
-                  </v-col>
-                  <v-col cols="12" sm="6">
-                    <v-text-field
-                      v-model="form.mediawarp.emby_api_key"
-                      label="自定义 Emby API Key（敏感）"
-                      :placeholder="mediaWarpEmbyKeyPlaceholder"
-                      :type="secretVisible.mediawarp_emby_api_key ? 'text' : 'password'"
-                      :append-inner-icon="
-                        secretVisible.mediawarp_emby_api_key
-                          ? 'mdi-eye-off-outline'
-                          : 'mdi-eye-outline'
-                      "
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                      :disabled="!form.mediawarp.enabled"
-                      @click:append-inner="
-                        secretVisible.mediawarp_emby_api_key = !secretVisible.mediawarp_emby_api_key
-                      "
-                    />
-                  </v-col>
-                </v-row>
-              </div>
-            </v-expand-transition>
-
-            <div class="ph-switch-row">
-              <div class="ph-switch-row__text">
-                <div class="ph-switch-row__title">外置播放器增强</div>
-                <div class="ph-switch-row__desc">在 Emby 播放页注入 Infuse / PotPlayer / IINA 等外置唤起入口</div>
-              </div>
-              <div class="ph-switch-row__control">
-                <v-switch
-                  v-model="form.mediawarp.overrides.Web.ExternalPlayerUrl"
-                  color="primary"
-                  density="compact"
-                  inset
-                  hide-details
-                  :disabled="!form.mediawarp.enabled"
-                />
-              </div>
-            </div>
-
-            <div class="ph-switch-row">
-              <div class="ph-switch-row__text">
-                <div class="ph-switch-row__title">共同观影 (VideoTogether)</div>
-                <div class="ph-switch-row__desc">在 Emby 网页端启用多人同步观影插件支持</div>
-              </div>
-              <div class="ph-switch-row__control">
-                <v-switch
-                  v-model="form.mediawarp.overrides.Web.VideoTogether"
-                  color="primary"
-                  density="compact"
-                  inset
-                  hide-details
-                  :disabled="!form.mediawarp.enabled"
-                />
-              </div>
-            </div>
-          </div>
-
-          <!-- 可折叠高级设置 -->
-          <v-expansion-panels v-model="advPanels.gateway" variant="accordion" class="ph-advanced-panels mt-3">
-            <v-expansion-panel value="adv">
-              <v-expansion-panel-title class="ph-adv-title">
-                <v-icon icon="mdi-tune-variant" size="16" class="mr-2 text-medium-emphasis" />
-                高级设置（签名密钥、缓存 TTL、CIDR/UA 及 MediaWarp 目录与覆写参数）
-              </v-expansion-panel-title>
-              <v-expansion-panel-text class="pt-3">
-                <div class="ph-adv-group-label">302 网关安全与缓存参数</div>
-                <v-row dense class="mb-3">
-                  <v-col cols="12" sm="6">
-                    <v-text-field
-                      v-model="form.gateway.sign_secret"
-                      label="HMAC 签名密钥 (sign_secret)"
-                      :placeholder="secretPlaceholder('gateway_sign_secret', form.gateway.sign_secret)"
-                      :type="showSignSecret ? 'text' : 'password'"
-                      :append-inner-icon="showSignSecret ? 'mdi-eye-off-outline' : 'mdi-eye-outline'"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                      @click:append-inner="showSignSecret = !showSignSecret"
-                    />
-                  </v-col>
-                  <v-col cols="12" sm="6">
+            <v-row dense class="mb-2">
+              <v-col cols="12" sm="6" class="ph-switch-col">
+                <div class="ph-switch-row">
+                  <div class="ph-switch-row__text">
+                    <div class="ph-switch-row__title">外置播放器</div>
+                    <div class="ph-switch-row__desc">在 Emby 网页端显示外置播放入口</div>
+                  </div>
+                  <div class="ph-switch-row__control">
                     <v-switch
-                      v-model="form.gateway.sign_enabled"
-                      class="ph-inline-field-switch"
-                      label="强制 HMAC 签名校验"
-                      hint="防止未授权客户端直接请求 302 跳转接口"
-                      persistent-hint
+                      v-model="form.mediawarp.overrides.Web.ExternalPlayerUrl"
+                      aria-label="外置播放器"
                       color="primary"
                       density="compact"
                       inset
+                      hide-details
+                      :disabled="!form.mediawarp.enabled"
                     />
-                  </v-col>
-                  <v-col cols="12" sm="4">
-                    <v-text-field
-                      v-model.number="form.gateway.token_ttl_seconds"
-                      label="Token 有效期（秒）"
-                      type="number"
-                      min="30"
+                  </div>
+                </div>
+              </v-col>
+              <v-col cols="12" sm="6" class="ph-switch-col">
+                <div class="ph-switch-row">
+                  <div class="ph-switch-row__text">
+                    <div class="ph-switch-row__title">共同观影</div>
+                    <div class="ph-switch-row__desc">在 Emby 网页端开启多人同步观影</div>
+                  </div>
+                  <div class="ph-switch-row__control">
+                    <v-switch
+                      v-model="form.mediawarp.overrides.Web.VideoTogether"
+                      aria-label="共同观影"
+                      color="primary"
                       density="compact"
-                      variant="outlined"
-                      hide-details="auto"
+                      inset
+                      hide-details
+                      :disabled="!form.mediawarp.enabled"
                     />
-                  </v-col>
-                  <v-col cols="12" sm="4">
-                    <v-text-field
-                      v-model.number="form.gateway.link_cache_ttl_seconds"
-                      label="直链缓存 TTL（秒）"
-                      type="number"
-                      min="0"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="12" sm="4">
-                    <v-text-field
-                      v-model.number="form.gateway.cache_max_entries"
-                      label="最大缓存条数"
-                      type="number"
-                      min="100"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="12" sm="6">
-                    <v-text-field
-                      v-model="form.gateway.user_agent"
-                      label="默认请求 User-Agent（可选）"
-                      placeholder="留空透传客户端 UA"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="12" sm="6">
-                    <v-combobox
-                      v-model="form.gateway.allowed_client_cidrs"
-                      label="允许访问的客户端 CIDR 白名单"
-                      placeholder="留空不限制，例如 192.0.2.0/24"
-                      multiple
-                      chips
-                      closable-chips
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                </v-row>
+                  </div>
+                </div>
+              </v-col>
+            </v-row>
 
-                <v-divider class="my-3" />
-
-                <div class="ph-adv-group-label">MediaWarp 目录、二进制与高级覆写</div>
-                <v-row dense>
-                  <v-col cols="12">
-                    <div class="ph-field-label">MediaWarp 配置目录 (config_dir)</div>
-                    <div
-                      class="ph-dir-picker-field"
-                      :class="{ 'ph-dir-picker-field--empty': !form.mediawarp.config_dir }"
-                    >
-                      <v-icon
-                        icon="mdi-folder-cog-outline"
-                        size="16"
-                        class="ph-dir-picker-field__icon"
-                      />
-                      <span
-                        class="ph-dir-picker-field__path"
-                        :title="form.mediawarp.config_dir || '未选择本地配置目录'"
-                      >
-                        {{ form.mediawarp.config_dir || "未选择本地配置目录（默认 /config/mediawarp）" }}
-                      </span>
-                      <div class="ph-dir-picker-field__actions">
-                        <v-btn
-                          v-if="form.mediawarp.config_dir"
-                          class="ph-config-icon"
-                          icon="mdi-close-circle-outline"
-                          variant="text"
-                          title="清空目录"
-                          aria-label="清空目录"
-                          @click="form.mediawarp.config_dir = ''"
-                        />
-                        <v-btn
-                          size="x-small"
-                          color="primary"
-                          variant="tonal"
-                          prepend-icon="mdi-folder-search-outline"
-                          @click="openDirPicker('mediawarp_config_dir')"
-                        >
-                          选择目录
-                        </v-btn>
-                      </div>
-                    </div>
-                  </v-col>
-
-                  <v-col cols="12" sm="4">
-                    <v-text-field
-                      v-model="form.mediawarp.binary_path"
-                      label="MediaWarp 可执行文件路径"
-                      placeholder="/usr/local/bin/mediawarp"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="12" sm="4">
-                    <v-text-field
-                      v-model="form.mediawarp.template"
-                      label="配置模板文件名"
-                      placeholder="config.yaml"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="12" sm="4">
-                    <v-text-field
-                      v-model.number="form.mediawarp.listen_port"
-                      label="本机监听端口"
-                      type="number"
-                      min="1"
-                      max="65535"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="12" sm="6" class="ph-switch-col">
-                    <div class="ph-switch-row">
-                      <div class="ph-switch-row__text">
-                        <div class="ph-switch-row__title">启用反代转发</div>
-                        <div class="ph-switch-row__desc">由 MediaWarp 反向代理上游媒体服务器</div>
-                      </div>
-                      <div class="ph-switch-row__control">
-                        <v-switch
-                          v-model="form.mediawarp.overrides.proxy.enable"
-                          color="primary"
-                          density="compact"
-                          inset
-                          hide-details
-                        />
-                      </div>
-                    </div>
-                  </v-col>
-                  <v-col cols="12" sm="6" class="ph-switch-col">
-                    <div class="ph-switch-row">
-                      <div class="ph-switch-row__text">
-                        <div class="ph-switch-row__title">启用 STRM 直链拦截</div>
-                        <div class="ph-switch-row__desc">拦截 Emby STRM 播放请求并返回 302 直链</div>
-                      </div>
-                      <div class="ph-switch-row__control">
-                        <v-switch
-                          v-model="form.mediawarp.overrides.strm.enable"
-                          color="primary"
-                          density="compact"
-                          inset
-                          hide-details
-                        />
-                      </div>
-                    </div>
-                  </v-col>
-                </v-row>
-              </v-expansion-panel-text>
-            </v-expansion-panel>
-          </v-expansion-panels>
+            <v-row dense>
+              <v-col cols="12" sm="6">
+                <label for="panhub-mediawarp-port" class="ph-field-label d-block">302 反代监听端口</label>
+                <v-text-field
+                  id="panhub-mediawarp-port"
+                  v-model.number="form.mediawarp.listen_port"
+                  placeholder="9099"
+                  type="number"
+                  min="1"
+                  max="65535"
+                  step="1"
+                  density="compact"
+                  variant="outlined"
+                  hide-details
+                  aria-describedby="panhub-mediawarp-port-hint"
+                  :disabled="!form.mediawarp.enabled"
+                />
+                <p id="panhub-mediawarp-port-hint" class="ph-section-hint mt-1">
+                  客户端连接 http://主机地址:端口，请使用未被占用的端口。
+                </p>
+              </v-col>
+              <v-col cols="12" sm="6">
+                <label for="panhub-gateway-base-url" class="ph-field-label d-block">STRM 直链访问基地址</label>
+                <v-text-field
+                  id="panhub-gateway-base-url"
+                  v-model="form.gateway.public_base_url"
+                  placeholder="例如 https://mp.example.com"
+                  :rules="[validatePublicBaseUrlValue]"
+                  density="compact"
+                  variant="outlined"
+                  clearable
+                  hide-details="auto"
+                  aria-describedby="panhub-gateway-base-url-hint"
+                />
+                <p id="panhub-gateway-base-url-hint" class="ph-section-hint mt-1">
+                  留空自动推断；若播放器无法访问，请填 MoviePilot 的可达地址。
+                </p>
+              </v-col>
+            </v-row>
+          </div>
         </v-window-item>
 
         <!-- ==================== Tab 4: 搜索与转存 ==================== -->
@@ -2881,20 +2517,15 @@ const emit = defineEmits(["save", "close", "switch", "layout"]);
 
 const activeTab = ref("accounts");
 const advPanels = reactive({
-  gateway: [],
   cascade_delete: [],
 });
 const saving = ref(false);
-const showSignSecret = ref(false);
 const showRefreshKey = ref(false);
 const secretVisible = reactive({
-  mediawarp_emby_api_key: false,
   cascade_webhook_secret: false,
 });
 const maskedFlags = reactive({
   media_refresh_api_key: false,
-  mediawarp_emby_api_key: false,
-  gateway_sign_secret: false,
   cascade_webhook_secret: false,
 });
 const syncSchedules = [
@@ -2919,8 +2550,6 @@ const confirmDialog = reactive({
 
 const testingMappingId = ref("");
 const testingRefresh = ref(false);
-const applyingMediaWarp = ref(false);
-const loadingHostEmby = ref(false);
 
 const loadingCascadeStatus = ref(false);
 const cascadeStatusLoaded = ref(false);
@@ -3072,52 +2701,10 @@ function validatePublicBaseUrlValue(raw) {
   }
 }
 
-function validatePublicBaseUrlRule(val) {
-  return validatePublicBaseUrlValue(val);
-}
-
 const normalizedPublicBaseUrl = computed(() => {
-  const raw = String(form.gateway?.public_base_url || "").trim();
-  if (!raw) return "";
-  if (validatePublicBaseUrlValue(raw) !== true) return "";
-  return raw.replace(/\/+$/, "");
+  const raw = String(form.gateway.public_base_url || "").trim();
+  return validatePublicBaseUrlValue(raw) === true ? raw.replace(/\/+$/, "") : "";
 });
-
-const hasEnabledGateway302Mapping = computed(() =>
-  form.strm_mappings.some((m) => m.enabled && (m.url_mode || "gateway_302") === "gateway_302"),
-);
-
-const showPublicBaseUrlEmptyWarning = computed(
-  () =>
-    (Boolean(form.gateway?.enabled) || hasEnabledGateway302Mapping.value) &&
-    !String(form.gateway?.public_base_url || "").trim(),
-);
-
-function fillCurrentOrigin() {
-  if (typeof window === "undefined" || !window.location?.origin) {
-    warning("无法获取当前浏览器访问地址，请手动填写");
-    return;
-  }
-  const origin = String(window.location.origin).replace(/\/+$/, "");
-  form.gateway.public_base_url = origin;
-  let isLoopback = false;
-  try {
-    const host = new URL(origin).hostname.toLowerCase();
-    isLoopback =
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host === "[::1]" ||
-      host === "0.0.0.0";
-  } catch {
-    isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?$/i.test(origin);
-  }
-  if (isLoopback) {
-    warning("本机回环/监听地址仅当前主机可访问，其他设备播放请改为局域网地址或公网域名");
-  } else {
-    success(`已填入当前访问地址：${origin}`);
-  }
-}
 
 function openConfirm(opts) {
   confirmDialog.title = opts.title || "确认操作";
@@ -3198,134 +2785,14 @@ const tmdbNoticeChipLabel = computed(() => {
   return "宿主托管";
 });
 
-const mediaWarpListenPort = computed(() => {
-  const raw = Number(form.mediawarp?.listen_port ?? form.mediawarp?.overrides?.server?.port ?? 9099);
-  if (!Number.isNaN(raw) && raw >= 1 && raw <= 65535) return Math.round(raw);
-  return 9099;
-});
-
-const enabledHostEmbyServers = computed(() => {
-  const list = hostEmby.value?.servers || hostEmby.value?.host_servers || [];
-  if (!Array.isArray(list)) return [];
-  return list.filter((s) => s && s.enabled);
-});
-
-const hostEmbySelectOptions = computed(() => {
-  const firstEnabled = enabledHostEmbyServers.value[0];
-  const autoSubtitle = firstEnabled
-    ? `${firstEnabled.name || "Emby"} · ${firstEnabled.host || ""}`
-    : "";
-  return [
-    {
-      title: "自动（首个已启用宿主 Emby）",
-      value: "",
-      subtitle: autoSubtitle,
-    },
-    ...enabledHostEmbyServers.value.map((s) => ({
-      title: s.name || s.host || "Emby",
-      value: s.name || "",
-      subtitle: s.host || "",
-    })),
-  ];
-});
-
-const selectedHostEmbyServer = computed(() => {
-  const servers = enabledHostEmbyServers.value;
-  if (!servers.length) return null;
-  const target = (form.mediawarp?.emby_server_name || "").trim();
-  if (target) {
-    const matched = servers.find((s) => s.name === target);
-    if (matched) return matched;
+const mediaWarpEmbyHint = computed(() => {
+  if (!form.mediawarp.enabled) return "";
+  if (!form.mediawarp.managed) return "仍使用历史配置：MediaWarp 未由 PanHub 托管。";
+  if (form.mediawarp.use_custom_emby) return "仍使用此前配置的 Emby 覆盖。";
+  if (hostEmby.value?.host_emby_available === false) {
+    return "未发现已启用的 Emby 服务，请先在 MoviePilot 中配置。";
   }
-  return servers[0];
-});
-
-const embyNoticeDotClass = computed(() => {
-  if (form.mediawarp?.use_custom_emby) {
-    return form.mediawarp?.emby_host?.trim()
-      ? "ph-readonly-notice__dot--success"
-      : "ph-readonly-notice__dot--warning";
-  }
-  if (selectedHostEmbyServer.value || hostEmby.value?.source === "host") {
-    return "ph-readonly-notice__dot--success";
-  }
-  if (hostEmby.value && !hostEmby.value.host_emby_available) {
-    return "ph-readonly-notice__dot--warning";
-  }
-  return "ph-readonly-notice__dot--muted";
-});
-
-const embyNoticeText = computed(() => {
-  if (form.mediawarp?.use_custom_emby) {
-    const customHost = (form.mediawarp?.emby_host || "").trim();
-    const hasCustomKey = Boolean(
-      isSecretConfigured("mediawarp_emby_api_key", form.mediawarp?.emby_api_key) ||
-        (form.mediawarp?.emby_api_key || "").trim(),
-    );
-    if (!customHost) {
-      return "已开启自定义 Emby 覆盖，请在下方填写 Emby 服务地址";
-    }
-    return `自定义 Emby 覆盖：${customHost}${hasCustomKey ? " · 已配置自定义密钥" : ""}`;
-  }
-
-  const picked = selectedHostEmbyServer.value;
-  if (picked) {
-    const name = picked.name || "Emby";
-    const host = picked.host || "";
-    const keyHint = picked.has_api_key ? " · 已自动复用宿主密钥" : " · 宿主未配置密钥";
-    return `已复用 MoviePilot 宿主 Emby 服务：${name}${host ? ` (${host})` : ""}${keyHint}`;
-  }
-
-  if (hostEmby.value?.source === "host" && hostEmby.value?.active_host) {
-    const name = hostEmby.value.active_server_name || "Emby";
-    const keyHint = hostEmby.value.has_api_key ? " · 已自动复用宿主密钥" : "";
-    return `已复用 MoviePilot 宿主 Emby 服务：${name} (${hostEmby.value.active_host})${keyHint}`;
-  }
-
-  if (hostEmby.value && !hostEmby.value.host_emby_available) {
-    return (
-      hostEmby.value.message ||
-      "未检测到 MoviePilot 已启用的 Emby 媒体服务器，请先在 MoviePilot 媒体服务器设置中配置 Emby，或在下方展开自定义覆盖"
-    );
-  }
-
-  return "默认自动复用 MoviePilot 宿主 Emby 服务";
-});
-
-const embyNoticeTooltip = computed(() => {
-  if (hostEmby.value?.message && !form.mediawarp?.use_custom_emby) {
-    return `${embyNoticeText.value}（${hostEmby.value.message}）`;
-  }
-  return embyNoticeText.value;
-});
-
-const embyNoticeChipColor = computed(() => {
-  if (form.mediawarp?.use_custom_emby) {
-    return form.mediawarp?.emby_host?.trim() ? "info" : "warning";
-  }
-  if (selectedHostEmbyServer.value || hostEmby.value?.source === "host") {
-    return "success";
-  }
-  if (hostEmby.value && !hostEmby.value.host_emby_available) {
-    return "warning";
-  }
-  return "default";
-});
-
-const embyNoticeChipLabel = computed(() => {
-  if (form.mediawarp?.use_custom_emby) return "自定义覆盖";
-  if (selectedHostEmbyServer.value || hostEmby.value?.source === "host") return "宿主复用";
-  if (hostEmby.value && !hostEmby.value.host_emby_available) return "未配置";
-  return "自动复用";
-});
-
-const mediaWarpEmbyKeyPlaceholder = computed(() => {
-  const configured =
-    isSecretConfigured("mediawarp_emby_api_key", form.mediawarp?.emby_api_key) ||
-    Boolean(hostEmby.value?.use_custom_emby && hostEmby.value?.has_api_key);
-  return configured
-    ? "已配置，留空或保持 *** 不变"
-    : "请输入自定义 Emby API Key（仅覆盖时使用）";
+  return "";
 });
 
 function serializeState() {
@@ -3400,12 +2867,8 @@ function maskedCookieText(acc) {
 
 function syncConfigMetadata(cfg) {
   const mr = cfg?.media_refresh || {};
-  const mw = cfg?.mediawarp || {};
-  const gw = cfg?.gateway || {};
   const cd = cfg?.cascade_delete || {};
   maskedFlags.media_refresh_api_key = Boolean(mr.api_key_masked || mr.api_key === "***");
-  maskedFlags.mediawarp_emby_api_key = Boolean(mw.emby_api_key_masked || mw.emby_api_key === "***");
-  maskedFlags.gateway_sign_secret = Boolean(gw.sign_secret_masked || gw.sign_secret === "***");
   maskedFlags.cascade_webhook_secret = Boolean(
     cd.webhook_secret_masked || cd.webhook_secret === "***",
   );
@@ -3444,7 +2907,6 @@ function handleReset() {
 
 async function fetchConfigMeta() {
   const client = createPanHubClient(props.api, props.pluginId);
-  let hasHostEmby = false;
   try {
     const data = await client.get("config");
     if (data?.tmdb_host_status && typeof data.tmdb_host_status === "object") {
@@ -3452,33 +2914,9 @@ async function fetchConfigMeta() {
     }
     if (data?.host_emby && typeof data.host_emby === "object") {
       hostEmby.value = data.host_emby;
-      hasHostEmby = true;
     }
   } catch {
     // 宿主或旧版后端未提供该字段时静默降级
-  }
-  if (!hasHostEmby) {
-    await refreshHostEmby({ silent: true });
-  }
-}
-
-async function refreshHostEmby({ silent = false } = {}) {
-  loadingHostEmby.value = true;
-  try {
-    const client = createPanHubClient(props.api, props.pluginId);
-    const data = await client.get("host/emby");
-    if (data && typeof data === "object") {
-      hostEmby.value = data;
-      if (!silent) {
-        success(data.message || "已刷新 MoviePilot 宿主 Emby 状态");
-      }
-    }
-  } catch (err) {
-    if (!silent) {
-      showError(extractErrorMessage(err, "获取宿主 Emby 状态失败"));
-    }
-  } finally {
-    loadingHostEmby.value = false;
   }
 }
 
@@ -3525,7 +2963,6 @@ function resolveCloudAccount(preferredId) {
 function openDirPicker(target) {
   const isLocal =
     target === "mapping_local" ||
-    target === "mediawarp_config_dir" ||
     target === "cascade_hardlink_root" ||
     target === "cascade_protected_root";
   dirPicker.target = target;
@@ -3575,10 +3012,6 @@ function openDirPicker(target) {
     dirPicker.title = "选择剧集默认转存目录";
     dirPicker.initialPath = form.transfer.tv_target_path || "/";
     dirPicker.initialCid = String(form.transfer.tv_target_cid || "0");
-  } else if (dirPicker.target === "mediawarp_config_dir") {
-    dirPicker.title = "选择 MediaWarp 本地配置目录";
-    dirPicker.initialPath = form.mediawarp.config_dir || "/";
-    dirPicker.initialCid = "";
   } else if (target === "cascade_hardlink_root") {
     dirPicker.title = "选择关联硬链接根目录";
     dirPicker.initialPath = cascadeHardlinkInput.value.trim() || "/";
@@ -3616,8 +3049,6 @@ function onDirPickerSelect(sel) {
   } else if (dirPicker.target === "transfer_tv") {
     form.transfer.tv_target_path = path;
     form.transfer.tv_target_cid = cid;
-  } else if (dirPicker.target === "mediawarp_config_dir") {
-    form.mediawarp.config_dir = path;
   } else if (dirPicker.target === "cascade_hardlink_root") {
     appendUniqueLocalRoot(form.cascade_delete.hardlink_roots, path, "硬链接根目录");
   } else if (dirPicker.target === "cascade_protected_root") {
@@ -3950,36 +3381,6 @@ async function testMediaRefresh() {
   }
 }
 
-async function applyMediaWarpConfig() {
-  if (hasUnsavedChanges.value) {
-    warning("当前有未保存配置，请先点击右下角「保存配置」后再点击「应用配置」");
-    return;
-  }
-  applyingMediaWarp.value = true;
-  try {
-    const client = createPanHubClient(props.api, props.pluginId);
-    const overrides = JSON.parse(JSON.stringify(form.mediawarp.overrides || {}));
-    overrides.server = {
-      ...(overrides.server || {}),
-      port: mediaWarpListenPort.value,
-    };
-    const data = await client.post("mediawarp/config/apply", {
-      overrides,
-      write_file: true,
-      restart: false,
-    });
-    success(
-      data?.written
-        ? `MediaWarp 配置已写入 (${String(data.config_hash || "").slice(0, 14)})`
-        : "MediaWarp 配置已校验",
-    );
-  } catch (err) {
-    showError(extractErrorMessage(err, "应用 MediaWarp 配置失败"));
-  } finally {
-    applyingMediaWarp.value = false;
-  }
-}
-
 function failValidation(tab, message, options = {}) {
   if (tab) {
     activeTab.value = tab;
@@ -4029,49 +3430,41 @@ function buildSavePayload() {
       }
     }
   }
-  // Tab 3: 302 网关 public_base_url 与 MediaWarp 校验
-  if (payload.gateway) {
-    const rawBaseUrl = String(payload.gateway.public_base_url || "").trim();
-    const baseUrlCheck = validatePublicBaseUrlValue(rawBaseUrl);
-    if (baseUrlCheck !== true) {
-      failValidation("gateway", `MoviePilot 访问地址无效：${baseUrlCheck}`);
-    }
-    payload.gateway.public_base_url = rawBaseUrl ? rawBaseUrl.replace(/\/+$/, "") : "";
-    payload.gateway.token_ttl_seconds = assertRange(
-      payload.gateway.token_ttl_seconds,
-      30,
-      null,
-      "gateway",
-      "302 签名 Token 有效期（秒）",
-    );
-    payload.gateway.cache_max_entries = assertRange(
-      payload.gateway.cache_max_entries,
-      100,
-      null,
-      "gateway",
-      "302 缓存最大条目数",
-    );
+  // 这两段后端按整段替换：从原值出发，只覆盖用户改动的控件，不回写表单补齐的默认值。
+  const previous = JSON.parse(savedSnapshot.value);
+  const { gateway, mediawarp } = JSON.parse(JSON.stringify({
+    gateway: props.initialConfig.gateway || {},
+    mediawarp: props.initialConfig.mediawarp || {},
+  }));
+  if (payload.gateway.public_base_url !== previous.gateway.public_base_url) {
+    const url = String(payload.gateway.public_base_url || "").trim();
+    const check = validatePublicBaseUrlValue(url);
+    if (check !== true) failValidation("gateway", `STRM 直链访问基地址无效：${check}`);
+    gateway.public_base_url = url.replace(/\/+$/, "");
   }
-  if (payload.mediawarp) {
-    const portNum = Number(payload.mediawarp.listen_port);
-    const validPort =
-      !Number.isNaN(portNum) && portNum >= 1 && portNum <= 65535 ? Math.round(portNum) : 9099;
-    payload.mediawarp.managed = true;
-    payload.mediawarp.listen_port = validPort;
-    payload.mediawarp.emby_server_name = String(payload.mediawarp.emby_server_name || "").trim();
-    payload.mediawarp.use_custom_emby = Boolean(payload.mediawarp.use_custom_emby);
-    payload.mediawarp.emby_host = String(payload.mediawarp.emby_host || "").trim();
-    if (payload.mediawarp.enabled && payload.mediawarp.use_custom_emby) {
-      if (!payload.mediawarp.emby_host || !/^https?:\/\/[^/\s]+/i.test(payload.mediawarp.emby_host)) {
-        failValidation("gateway", "开启自定义 Emby 覆盖时，请填写有效的 http:// 或 https:// 地址");
-      }
+  if (Object.keys(gateway).length) payload.gateway = gateway;
+  else delete payload.gateway;
+
+  const draft = payload.mediawarp;
+  const before = previous.mediawarp;
+  if (draft.enabled !== before.enabled) mediawarp.enabled = draft.enabled;
+  if (draft.listen_port !== before.listen_port) {
+    const port = Number(draft.listen_port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      failValidation("gateway", "302 反代监听端口必须是 1 至 65535 的整数");
     }
-    payload.mediawarp.overrides = payload.mediawarp.overrides || {};
-    payload.mediawarp.overrides.server = {
-      ...(payload.mediawarp.overrides.server || {}),
-      port: validPort,
-    };
+    mediawarp.listen_port = port;
+    // 真实 schema 的 Port 优先于历史 server.port，也可覆盖既有 YAML 的端口。
+    mediawarp.overrides = { ...mediawarp.overrides, Port: port };
   }
+  for (const key of ["ExternalPlayerUrl", "VideoTogether"]) {
+    if (draft.overrides.Web[key] !== before.overrides.Web[key]) {
+      const overrides = mediawarp.overrides || {};
+      mediawarp.overrides = { ...overrides, Web: { ...overrides.Web, [key]: draft.overrides.Web[key] } };
+    }
+  }
+  if (Object.keys(mediawarp).length) payload.mediawarp = mediawarp;
+  else delete payload.mediawarp;
 
   // Tab 4: 搜索与转存校验
   if (payload.search) {
@@ -4636,18 +4029,6 @@ onMounted(() => {
 .ph-switch-col .ph-switch-row {
   flex: 1;
   min-width: 0;
-}
-
-.ph-inline-field-switch :deep(.v-selection-control) {
-  min-height: 40px;
-}
-
-.ph-url-guide {
-  padding: 8px 12px;
-  border-radius: 8px;
-  background-color: rgba(var(--v-theme-on-surface), 0.03);
-  border: 1px dashed rgba(var(--v-border-color), calc(var(--v-border-opacity) * 0.8));
-  line-height: 1.55;
 }
 
 .ph-strm-preview {
