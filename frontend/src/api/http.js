@@ -104,10 +104,10 @@ export function createPanHubClient(api, pluginId = "PanHub") {
       return unwrapResponse(res);
     },
 
-    async post(path, body = {}) {
+    async post(path, body = {}, options) {
       ensureApi();
       const url = buildPluginPath(path, pluginId);
-      const res = await api.post(url, body);
+      const res = options ? await api.post(url, body, options) : await api.post(url, body);
       return unwrapResponse(res);
     },
 

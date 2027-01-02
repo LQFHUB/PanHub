@@ -76,7 +76,7 @@
       </div>
     </template>
 
-    <DiscoverDetail v-if="detailItem" v-model="detailOpen" :item="detailItem" :poster="posterUrl(detailItem)"
+    <DiscoverDetail v-if="detailItem" v-model="detailOpen" :item="detailItem" :poster="posterUrl(detailItem)" :api="api" :plugin-id="pluginId"
       :source-label="sourceLabel(detailItem.source)" :subscribing="subscribingKey === cardKey(detailItem)"
       @closed="restoreDetailsFocus" @search="openResourceSearch(detailItem.title, detailItem.media_type)"
       @subscribe="openSubscription(detailItem)" />

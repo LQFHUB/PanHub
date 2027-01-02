@@ -127,6 +127,7 @@ try:  # 相对导入（作为插件包加载）
     )
     from .search.emby_libraries import EmbyLibraryLabels
     from .search.http import validate_http_url
+    from .search.link_check import MAX_BATCH, link_checker
     from .services import (
         CascadeDeleteService,
         ChartSubscriptionError,
@@ -195,6 +196,7 @@ except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.pat
     )
     from search.emby_libraries import EmbyLibraryLabels
     from search.http import validate_http_url
+    from search.link_check import MAX_BATCH, link_checker
     from services import (
         CascadeDeleteService,
         ChartSubscriptionError,
@@ -503,7 +505,7 @@ class PanHub(_PluginBase):
         "Phase 3 新增多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.8.2"
+    plugin_version = "0.8.3"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -3945,6 +3947,13 @@ class PanHub(_PluginBase):
         except Exception as exc:
             return self._domain_error(exc)
 
+    def api_search_check_links(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Return one read-only verification verdict per share, in request order."""
+        links = payload.get("links") if isinstance(payload, dict) else None
+        if not isinstance(links, list) or not 1 <= len(links) <= MAX_BATCH:
+            return self._err(f"links 必须为包含 1–{MAX_BATCH} 项的数组", 400)
+        return self._ok({"items": link_checker.check(links)})
+
     def api_search_parse_link(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """解析分享链接并提取网盘类型、分享码与提取码。"""
         if not isinstance(payload, dict):
@@ -5147,6 +5156,13 @@ class PanHub(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "执行跨源关键词搜索（年份仅后置过滤）",
+            },
+            {
+                "path": "/search/check-links",
+                "endpoint": self.api_search_check_links,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "批量检测网盘分享链接有效性",
             },
             {
                 "path": "/search/parse-link",

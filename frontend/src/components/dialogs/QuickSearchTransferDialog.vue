@@ -186,7 +186,8 @@
           <div
             v-for="res in results"
             :key="itemKey(res)"
-            class="ph-card pa-3 d-flex flex-column flex-sm-row align-sm-center justify-space-between ga-3"
+            class="ph-card ph-share-row pa-3 d-flex flex-column flex-sm-row align-sm-center justify-space-between ga-3"
+            :class="{ 'ph-share-row--invalid': isInvalid(res) }"
           >
             <div class="ph-min-w-0 flex-grow-1">
               <div class="d-flex flex-wrap align-center ga-1 mb-1">
@@ -196,6 +197,7 @@
                 <v-chip size="x-small" color="primary" variant="tonal">
                   {{ res.source_label || res.source || "网盘源" }}
                 </v-chip>
+                <LinkCheckBadge :verdict="statusFor(res)" />
                 <v-chip
                   v-if="res.size_text || res.size_bytes"
                   size="x-small"
@@ -220,7 +222,7 @@
               </div>
 
               <div class="d-flex flex-wrap align-center ga-2 mt-1 text-caption text-medium-emphasis">
-                <span class="text-truncate" style="max-width: 320px;">
+                <span class="ph-share-url" :title="res.share_url || res.url">
                   {{ res.share_url || res.url }}
                 </span>
                 <v-chip
@@ -242,6 +244,7 @@
                 icon="mdi-content-copy"
                 variant="text"
                 title="复制链接"
+                :disabled="isInvalid(res)"
                 @click="copyText(res.share_url || res.url, '分享链接')"
               />
               <v-btn
@@ -251,7 +254,7 @@
                 :variant="transferredMap[itemKey(res)] ? 'tonal' : 'flat'"
                 :prepend-icon="transferredMap[itemKey(res)] ? 'mdi-check' : 'mdi-cloud-download-outline'"
                 :loading="transferringKey === itemKey(res)"
-                :disabled="Boolean(transferredMap[itemKey(res)]) || !transferOptions.accounts.length"
+                :disabled="isInvalid(res) || Boolean(transferredMap[itemKey(res)]) || !transferOptions.accounts.length"
                 @click="handleQuickTransfer(res)"
               >
                 {{ transferredMap[itemKey(res)] || "一键转存" }}
@@ -262,6 +265,7 @@
                 variant="tonal"
                 color="secondary"
                 prepend-icon="mdi-content-copy"
+                :disabled="isInvalid(res)"
                 title="当前仅支持 115 网盘一键转存，非 115 资源请复制链接手动转存"
                 @click="copyText(res.share_url || res.url, '分享链接')"
               >
@@ -316,6 +320,8 @@ import { CLOUD_TYPE_OPTIONS, formatBytes } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
 import { copyToClipboard } from "../../utils/clipboard.js";
 import DirectoryPickerDialog from "./DirectoryPickerDialog.vue";
+import LinkCheckBadge from "../LinkCheckBadge.vue";
+import { useLinkChecks } from "../../composables/useLinkChecks.js";
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -329,6 +335,8 @@ const emit = defineEmits(["update:modelValue", "transferred"]);
 const { snackbar, success, info, error: showError } = useSnackbar();
 
 const keyword = ref("");
+const { check, cancel, statusFor, isInvalid } = useLinkChecks(getClient);
+watch(keyword, () => cancel(true), { flush: "sync" });
 const selectedCloud = ref("115");
 const searching = ref(false);
 const hasSearched = ref(false);
@@ -459,6 +467,7 @@ async function runSearch(refresh = false) {
   const kw = String(keyword.value || "").trim();
   if (!kw) return;
   const seq = ++searchSeq;
+  cancel();
   searching.value = true;
   hasSearched.value = true;
   searchError.value = "";
@@ -478,6 +487,7 @@ async function runSearch(refresh = false) {
     total.value = data.total ?? results.value.length;
     tookMs.value = data.took_ms ?? 0;
     searchErrors.value = Array.isArray(data.errors) ? data.errors : [];
+    if (kw === String(keyword.value || "").trim()) void check(results.value);
   } catch (err) {
     if (seq !== searchSeq) return;
     results.value = [];
@@ -497,6 +507,7 @@ function onCloudSelect(val) {
 }
 
 async function handleQuickTransfer(res) {
+  if (isInvalid(res)) return;
   const key = itemKey(res);
   transferringKey.value = key;
   try {
@@ -542,9 +553,9 @@ async function copyText(text, label = "内容") {
 watch(
   () => [props.modelValue, props.item],
   async ([open, item]) => {
+    const seq = ++searchSeq;
+    cancel();
     if (!open) {
-      // 关闭弹窗时递增序号，丢弃在途搜索回调
-      searchSeq += 1;
       searching.value = false;
       return;
     }
@@ -558,12 +569,14 @@ watch(
     Object.keys(transferredMap).forEach((k) => delete transferredMap[k]);
 
     await ensureTransferOptions();
+    if (seq !== searchSeq) return;
     selectedAccountId.value =
       transferOptions.default_account_id || transferOptions.accounts[0]?.id || "";
     targetPath.value = resolveDefaultPath(item.media_type);
     targetCid.value = "0";
     await runSearch(false);
   },
+  { immediate: true, flush: "sync" },
 );
 </script>
 

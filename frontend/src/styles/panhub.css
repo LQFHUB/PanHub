@@ -48,6 +48,12 @@
   background-color: rgb(var(--v-theme-surface));
 }
 
+.ph-share-row { transition: background-color .18s ease, border-color .18s ease; }
+.ph-share-row--invalid { background-color: rgba(var(--v-theme-on-surface), .025); }
+.ph-share-row--invalid :is(.ph-result-title, .ph-share-url, .v-list-item__subtitle, .ph-line-clamp-2) { opacity: .72; }
+.ph-share-url { min-width: 0; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .ph-share-row { transition: none; } }
+
 /* 筛选面板 */
 .ph-filter-panel {
   border-radius: var(--ph-radius-card);

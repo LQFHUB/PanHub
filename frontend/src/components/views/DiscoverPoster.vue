@@ -99,49 +99,61 @@ watch(() => props.poster, () => { broken.value = false; });
 .ph-discover-poster__placeholder { position: absolute; inset: 0; margin: auto; opacity: .45; }
 .ph-poster-badges {
   position: absolute;
-  inset: 6px 6px auto;
+  inset: 7px 7px 43%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
   align-items: start;
-  column-gap: 4px;
+  column-gap: 5px;
+  pointer-events: none;
 }
 .ph-library-stack {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 3px;
-  max-width: 9rem;
+  min-width: 0;
+  max-width: 8.75rem;
+  max-height: 100%;
+  overflow: auto;
+  scrollbar-width: thin;
   text-align: start;
+  pointer-events: auto;
 }
-.ph-library-stack:only-child { max-width: min(9rem, 76%); }
+.ph-library-stack:only-child { max-width: min(8.75rem, 74%); }
 .ph-library-badge,
 .ph-discover-poster__rating {
-  border: 1px solid #ffffff30;
-  border-radius: 999px;
-  padding: 1px 5px;
-  background: #14141dd4;
-  backdrop-filter: blur(6px);
-  font-size: .68rem;
-  line-height: 1.2;
+  border: 1px solid #ffffff24;
+  border-radius: 6px;
+  padding: 2px 5px;
+  background: #151821b8;
+  backdrop-filter: blur(8px) saturate(115%);
+  box-shadow: inset 0 1px 0 #ffffff0d, 0 1px 3px #080b1044;
+  font-size: .625rem;
+  line-height: 1.25;
   white-space: nowrap;
 }
 .ph-library-badge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 4px;
   max-width: 100%;
-  color: #f1edf8;
-  font-weight: 600;
+  color: #f1f4fa;
+  font-weight: 550;
+  letter-spacing: .015em;
 }
 .ph-library-badge::before {
   content: '';
   flex: 0 0 4px;
   height: 4px;
   border-radius: 50%;
-  background: #c4b5f3;
+  background: #a7c4de;
 }
-.ph-library-badge__name { overflow: hidden; text-overflow: ellipsis; }
-.ph-discover-poster__rating { grid-column: 2; color: #ffd573; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ph-library-badge:nth-child(3n + 2)::before { background: #a9ccbd; }
+.ph-library-badge:nth-child(3n + 3)::before { background: #c4b4df; }
+.ph-library-badge__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ph-discover-poster__rating { grid-column: 2; color: #ffd785; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: auto; }
 .ph-discover-poster__caption { min-width: 0; padding: 5px 2px 0; }
 .ph-discover-poster__caption strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .88rem; }
 .ph-discover-poster__caption > span { display: block; font-size: .72rem; opacity: .72; }

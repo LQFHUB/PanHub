@@ -521,9 +521,10 @@
           </div>
           <v-list v-else lines="two" density="compact" class="py-0">
             <template v-for="(hit, idx) in hitsDialog.items" :key="hit.id">
-              <v-list-item class="px-4 py-2">
+              <v-list-item class="ph-share-row px-4 py-2" :class="{ 'ph-share-row--invalid': isInvalid(hit) }">
                 <v-list-item-title class="text-body-2 font-weight-medium d-flex flex-wrap align-center ga-2">
-                  <span>{{ hit.title || hit.share_url }}</span>
+                  <span class="ph-share-url">{{ hit.title || hit.share_url }}</span>
+                  <LinkCheckBadge :verdict="statusFor(hit)" />
                   <v-chip size="x-small" :color="hitStatusColor(hit.status)" variant="tonal">
                     {{ hitStatusLabel(hit.status) }}
                   </v-chip>
@@ -568,7 +569,9 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onDeactivated, onMounted, onScopeDispose, reactive, ref, watch } from "vue";
+import LinkCheckBadge from "../LinkCheckBadge.vue";
+import { useLinkChecks } from "../../composables/useLinkChecks.js";
 import {
   buildPosterProxyUrl,
   createPanHubClient,
@@ -947,19 +950,34 @@ async function openHitsDialog(sub) {
   await fetchHits(1);
 }
 
+const { check, cancel, statusFor, isInvalid } = useLinkChecks(getClient);
+let hitsSeq = 0;
+function cancelHits() {
+  hitsSeq += 1;
+  hitsDialog.loading = false;
+  cancel();
+}
+watch(() => hitsDialog.open, (open) => { if (!open) cancelHits(); }, { flush: "sync" });
+onDeactivated(() => { hitsDialog.open = false; });
+onScopeDispose(cancelHits);
+
 async function fetchHits(targetPage = 1) {
   if (!hitsDialog.sub?.id) return;
+  const seq = ++hitsSeq;
+  cancel();
   hitsDialog.loading = true;
   try {
     const params = { page: targetPage, page_size: 50 };
     if (hitsDialog.status) params.status = hitsDialog.status;
     const data = await getClient().get(`subscriptions/${hitsDialog.sub.id}/hits`, params);
+    if (seq !== hitsSeq) return;
     hitsDialog.items = Array.isArray(data.items) ? data.items : [];
     hitsDialog.total = data.total ?? hitsDialog.items.length;
+    void check(hitsDialog.items);
   } catch (err) {
-    showError(extractErrorMessage(err, "获取命中记录失败"));
+    if (seq === hitsSeq) showError(extractErrorMessage(err, "获取命中记录失败"));
   } finally {
-    hitsDialog.loading = false;
+    if (seq === hitsSeq) hitsDialog.loading = false;
   }
 }
 

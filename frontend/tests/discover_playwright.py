@@ -8,6 +8,7 @@ Requires Python Playwright with Chromium installed.
 import json
 import math
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -16,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 BASE = os.environ.get("PANHUB_PREVIEW_URL", "http://127.0.0.1:4180/")
 DIST = Path(__file__).resolve().parents[2] / "plugins.v3/panhub/dist/assets"
 EMBY_FIXTURE = os.environ.get("PANHUB_EMBY_FIXTURE")
+SHOTS = os.environ.get("PANHUB_SCREENSHOTS")
 
 
 def no_overflow(page):
@@ -47,7 +49,7 @@ def library_contract(poster, names, truncated=()):
     for index, name in enumerate(names):
         badge = badges.nth(index)
         expect(badge).to_have_attribute("title", name)
-        expect(badge).to_have_css("backdrop-filter", "blur(6px)")
+        expect(badge).to_have_css("backdrop-filter", "blur(8px) saturate(1.15)")
         expect(badge).to_have_css("border-top-style", "solid")
         text = badge.locator(".ph-library-badge__name")
         if index in truncated:
@@ -95,6 +97,35 @@ def action_state(visible, *actions):
             return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
         }""")
         assert hit == visible
+
+
+def detail_contract(page, dialog, mobile=False):
+    expect(dialog.get_by_role("heading", name="剧情简介")).to_be_visible()
+    expect(dialog.get_by_text("用于验证截断的超长媒体库显示名称示例")).to_be_visible()
+    expect(dialog.get_by_text("118 分钟", exact=False)).to_be_visible()
+    expect(dialog.get_by_text("示例导演", exact=True)).to_be_attached()
+    expect(dialog.get_by_text("示例主演", exact=True)).to_be_attached()
+    expect(dialog.locator(".ph-detail__rating")).to_contain_text("8.4")
+    expect(dialog.get_by_role("button", name="搜索网盘资源")).to_be_visible()
+    expect(dialog.get_by_text("PT 搜索")).to_have_count(0)
+    hero = dialog.locator(".ph-detail__hero")
+    assert hero.evaluate("node => getComputedStyle(node, '::before').backgroundImage.includes('linear-gradient')")
+    expect(dialog.locator(".ph-detail__backdrop")).to_have_css("filter", "blur(14px) saturate(0.85)")
+    poster = dialog.locator(".ph-detail__poster").bounding_box()
+    assert math.isclose(poster["width"] / poster["height"], 2 / 3, abs_tol=.006), poster
+    heading = dialog.locator(".ph-detail__heading").bounding_box()
+    assert heading["x"] >= poster["x"] + poster["width"]
+    scroller = dialog.locator(".ph-detail__scroll")
+    assert scroller.evaluate("node => node.scrollWidth <= node.clientWidth + 1")
+    no_overflow(page)
+    if SHOTS:
+        page.screenshot(path=str(Path(SHOTS) / f"detail-{'390' if mobile else '1280'}.png"), animations="disabled")
+    if mobile:
+        assert scroller.evaluate("node => node.scrollHeight > node.clientHeight")
+        scroller.hover()
+        page.mouse.wheel(0, 450)
+        page.wait_for_function("document.querySelector('.ph-detail__scroll').scrollTop > 0")
+        expect(dialog.get_by_role("button", name="关闭详情")).to_be_visible()
 
 
 def desktop(page):
@@ -159,11 +190,9 @@ def desktop(page):
     action_state(True, search, subscribe)
     page.keyboard.press("Enter")
     dialog = page.get_by_role("dialog", name="豆瓣电影 · 样片 1 · 影片详情")
-    expect(dialog.get_by_role("heading", name="剧情简介")).to_be_visible()
-    expect(dialog.get_by_text("用于验证截断的超长媒体库显示名称示例")).to_be_visible()
-    expect(dialog.get_by_text("PT 搜索")).to_have_count(0)
-    dialog.get_by_role("button", name="追更订阅").click()
-    expect(dialog.get_by_role("button", name="已订阅")).to_be_disabled()
+    detail_contract(page, dialog)
+    dialog.get_by_role("button", name="添加追更订阅").click()
+    expect(dialog.get_by_role("button", name="已订阅追更")).to_be_disabled()
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
     expect(details).to_be_focused()
@@ -198,7 +227,7 @@ def desktop(page):
     scroll_before = page.evaluate("window.scrollY")
     assert scroll_before > 0
     selected.click()
-    page.get_by_role("dialog").get_by_role("button", name="搜网盘资源").click()
+    page.get_by_role("dialog").get_by_role("button", name="搜索网盘资源").click()
     expect(page.get_by_text("TMDB剧集 · 样片 31 · 网盘示例资源")).to_be_visible()
     expect(page.get_by_role("button", name="剧集")).to_have_attribute("aria-pressed", "true")
     page.get_by_role("button", name="返回影视榜单").click()
@@ -249,6 +278,11 @@ def desktop(page):
 def phone(page):
     page.goto(BASE)
     card = poster_contract(page, mobile=True)
+    card.get_by_role("button", name="查看《豆瓣电影 · 样片 1》详情").tap()
+    dialog = page.get_by_role("dialog", name="豆瓣电影 · 样片 1 · 影片详情")
+    detail_contract(page, dialog, mobile=True)
+    dialog.get_by_role("button", name="关闭详情").tap()
+    expect(dialog).not_to_be_visible()
     filters = page.get_by_role("button", name="筛选", exact=True)
     expect(filters).to_have_attribute("aria-expanded", "false")
     expect(page.get_by_role("group", name="评分")).not_to_be_visible()
@@ -260,6 +294,7 @@ def phone(page):
     search = card.get_by_role("button", name="搜网盘资源")
     subscribe = card.get_by_role("button", name="未订阅 · 追更订阅")
     assert page.evaluate("matchMedia('(hover: none)').matches")
+    card.scroll_into_view_if_needed()
     action_state(True, search, subscribe)
     for action in (search, subscribe):
         assert action.bounding_box()["width"] >= 44
@@ -271,6 +306,57 @@ def phone(page):
     no_overflow(page)
     page.get_by_role("button", name="返回影视榜单").click()
     expect(page.get_by_role("button", name="8.5+")).to_have_attribute("aria-pressed", "true")
+    no_overflow(page)
+
+
+def link_checks(page):
+    page.goto(BASE)
+    page.get_by_role("button", name="侧栏搜索").click()
+    keyword = page.get_by_role("textbox", name="搜索关键词")
+    keyword.fill("验活展示")
+    keyword.press("Enter")
+    rows = page.locator(".ph-share-row")
+    expect(rows).to_have_count(3)
+    expect(page.get_by_text("https://115.com/s/gone", exact=True)).to_be_visible()
+    expect(page.get_by_text("检测中", exact=True)).to_have_count(3)
+    gone = rows.filter(has_text="验活展示 · gone")
+    expect(gone.get_by_role("button", name="一键转存")).to_be_enabled()
+    expect(gone.get_by_text("已失效", exact=True)).to_have_attribute("title", "分享已取消")
+    expect(gone).to_have_class(re.compile('ph-share-row--invalid'))
+    expect(gone.locator(".ph-result-title")).to_have_css("opacity", "0.72")
+    expect(gone.get_by_role("button", name="一键转存")).to_be_disabled()
+    expect(gone.get_by_role("button", name="预览")).to_be_disabled()
+    expect(rows.filter(has_text="验活展示 · ok").get_by_text("有效", exact=True)).to_be_visible()
+    unknown = rows.filter(has_text="验活展示 · maybe")
+    expect(unknown.get_by_text("未验证", exact=True)).to_have_attribute("title", "检测超时")
+    expect(unknown.get_by_role("button", name="一键转存")).to_be_enabled()
+    if SHOTS:
+        page.screenshot(path=str(Path(SHOTS) / "link-checks.png"), animations="disabled")
+
+    keyword.fill("验活批次")
+    keyword.press("Enter")
+    expect(rows).to_have_count(6)
+    expect(rows.filter(has_text="验活批次 · second").get_by_text("有效", exact=True)).to_be_visible()
+    expect(rows.filter(has_text="验活批次 · first1").get_by_text("检测中", exact=True)).to_be_visible()
+    expect(page.get_by_text("有效", exact=True)).to_have_count(6)
+
+    keyword.fill("验活旧词")
+    keyword.press("Enter")
+    expect(rows.filter(has_text="验活旧词 · race").get_by_text("检测中", exact=True)).to_be_visible()
+    keyword.fill("验活新词")
+    keyword.press("Enter")
+    race = rows.filter(has_text="验活新词 · race")
+    expect(race.get_by_text("有效", exact=True)).to_be_visible()
+    # Mock transport intentionally ignores AbortSignal; old invalid result must never overwrite the same URL.
+    page.wait_for_timeout(2500)
+    expect(race.get_by_text("有效", exact=True)).to_be_visible()
+    expect(page.get_by_text("已失效", exact=True)).not_to_be_visible()
+    keyword.fill("验活旧词")
+    keyword.press("Enter")
+    expect(rows.filter(has_text="验活旧词 · race").get_by_text("检测中", exact=True)).to_be_visible()
+    page.get_by_role("button", name="侧栏主入口").click()
+    expect(page.locator(".ph-discover-poster").first).to_be_visible()
+    expect(page.get_by_text("检测中", exact=True)).to_have_count(0)
     no_overflow(page)
 
 
@@ -429,7 +515,8 @@ def federation(page):
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch()
     for name, viewport, test in [("桌面", {"width": 1280, "height": 900}, desktop),
-                                 ("触屏", {"width": 320, "height": 700}, phone),
+                                 ("触屏", {"width": 390, "height": 844}, phone),
+                                 ("链接验活", {"width": 1280, "height": 900}, link_checks),
                                  ("宿主搜索", {"width": 1280, "height": 900}, host_search),
                                  ("生产联邦", {"width": 1280, "height": 900}, federation)]:
         page = browser.new_page(viewport=viewport, has_touch=name == "触屏", is_mobile=name == "触屏")

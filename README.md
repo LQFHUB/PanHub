@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.8.2`
+- 插件版本：`0.8.3`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,12 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.8.3 影片详情与网盘链接验活
+
+- 榜单海报精修 Emby 多库角标；详情新增电影感背景、评分与信息层级，并按需从 MoviePilot 补充片长、简介和演职员。详情查不到时仍显示榜单已有信息。
+- 分享链接先显示，随后分批只读检测。115 使用公开 `share/snap`，夸克、阿里、百度、天翼按各自公开分享协议做基础检测。仅在有明确证据时标注「已失效」；提取码错误、超时、限流或上游无法判定显示「未验证」，不会禁用转存。
+- `POST /api/v1/plugin/PanHub/search/check-links`（宿主鉴权）接受 `{ "links": [{ "url": "…", "password": "…", "cloud_type": "115" }] }`，每批 1–20 条，按传入顺序返回 `data.items` 的 `status` 与 `reason`。服务端只请求固定的网盘端点，不跟随重定向、不使用登录 Cookie；最多 5 路并发、单条 5 秒，明确结果缓存 7 分钟。
 
 ### v0.8.2 影视榜单海报视觉优化
 

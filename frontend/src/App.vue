@@ -97,12 +97,20 @@ const fixtureLibraries = [
   ["电影"],
   ["这是一个需要截断但仍可查看完整名称的单库媒体库样例"],
 ];
+const sampleOverview = Array.from({ length: 9 }, (_, index) =>
+  `第 ${index + 1} 幕。此合成示例用于本地验证影片详情、追更订阅以及从榜单发起网盘资源搜索。画面沿着夜色渐入海岸，街巷里的灯光逐一亮起。`,
+).join("\n\n");
 const mockApi = {
   async get(url, { params = {} } = {}) {
+    if (/^media\/\d+$/.test(url)) {
+      return { title: "合成详情", runtime: 118, overview: sampleOverview, production_countries: [{ name: "示例地区" }],
+        directors: [{ name: "示例导演" }], actors: [{ name: "示例主演" }], backdrop_path: fixturesPoster };
+    }
     if (url.endsWith("/discover")) {
       const { source = "douban", media_type = "movie", page = 1 } = params;
       const items = Array.from({ length: 30 }, (_, index) => ({
         id: `${page}-${index}`, source, media_type,
+        ...(source === "tmdb" ? { tmdb_id: page * 100 + index } : { douban_id: String(page * 100 + index) }),
         title: `${source === "tmdb" ? "TMDB" : "豆瓣"}${media_type === "tv" ? "剧集" : "电影"} · 样片 ${(page - 1) * 30 + index + 1}`,
         original_title: "Sample title", year: Number(params.year) || 2025,
         rating: index === 1 ? null : Math.max(8.4, params.min_rating || 0),
@@ -147,10 +155,29 @@ const mockApi = {
       return { code: 0, data: { subscription: { id: "example-subscription" } } };
     }
     if (url.endsWith("/search/query")) {
+      if (body.keyword.startsWith("验活")) {
+        const codes = {
+          验活旧词: ["race"],
+          验活新词: ["race", "fresh"],
+          验活批次: ["first1", "first2", "first3", "first4", "first5", "second"],
+        }[body.keyword] || ["ok", "gone", "maybe"];
+        return { code: 0, data: { total: codes.length, items: codes.map((code) => ({
+          id: code, title: `${body.keyword} · ${code}`, cloud_type: "115", share_url: `https://115.com/s/${code}`,
+          // The old/new race shares the same URL/key; only the API test harness changes its verdict.
+        })) } };
+      }
       return { code: 0, data: { total: 1, took_ms: 12, items: [{
         id: "example-result", title: `${body.keyword} · 网盘示例资源`, cloud_type: "115", source: "pansou",
         source_label: "PanSou", share_url: "https://115.com/s/example",
       }] } };
+    }
+    if (url.endsWith("/search/check-links")) {
+      const urls = body.links.map((link) => link.url);
+      const old = urls.length === 1 && urls[0].endsWith("/race");
+      await new Promise((resolve) => setTimeout(resolve, old ? 2400 : urls[0].endsWith("/first1") ? 1700 : 700));
+      return { code: 0, data: { items: urls.map((link) => old || link.endsWith("/gone")
+        ? { status: "invalid", reason: "分享已取消" }
+        : link.endsWith("/maybe") ? { status: "unknown", reason: "检测超时" } : { status: "valid" }) } };
     }
     return { code: 0, msg: "ok", data: { items: [], total: 0 } };
   },

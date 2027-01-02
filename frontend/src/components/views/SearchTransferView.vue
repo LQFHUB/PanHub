@@ -173,7 +173,8 @@
         <div
           v-for="item in sortedResults"
           :key="item.id || item.share_url || item.url"
-          class="ph-card pa-3 d-flex flex-column flex-md-row align-md-center justify-space-between ga-3"
+          class="ph-card ph-share-row pa-3 d-flex flex-column flex-md-row align-md-center justify-space-between ga-3"
+          :class="{ 'ph-share-row--invalid': isInvalid(item) }"
         >
           <div class="ph-min-w-0 flex-grow-1">
             <!-- 标题 -->
@@ -189,6 +190,7 @@
               <v-chip size="x-small" color="primary" variant="tonal">
                 {{ item.source_label || item.source || "网盘源" }}
               </v-chip>
+              <LinkCheckBadge :verdict="statusFor(item)" />
               <v-chip
                 v-if="item.size_text || item.size_bytes"
                 size="x-small"
@@ -221,6 +223,9 @@
                 {{ formatDateText(item.published_at) }}
               </span>
             </div>
+            <div v-if="item.share_url || item.url" class="ph-share-url text-caption text-medium-emphasis" :title="item.share_url || item.url">
+              {{ item.share_url || item.url }}
+            </div>
           </div>
 
           <!-- 右侧操作区 -->
@@ -231,6 +236,7 @@
               variant="text"
               title="复制分享链接"
               aria-label="复制分享链接"
+              :disabled="isInvalid(item)"
               @click="copyText(item.share_url || item.url, '分享链接')"
             />
             <template v-if="isP115Resource(item)">
@@ -238,8 +244,8 @@
                 size="small"
                 variant="outlined"
                 prepend-icon="mdi-file-eye-outline"
-                :disabled="!transferOptions.accounts.length"
-                :title="transferOptions.accounts.length ? '预览分享目录' : '请先绑定 115 网盘账号'"
+                :disabled="isInvalid(item) || !transferOptions.accounts.length"
+                :title="isInvalid(item) ? '分享链接已失效' : transferOptions.accounts.length ? '预览分享目录' : '请先绑定 115 网盘账号'"
                 @click="openPreviewDialog(item)"
               >
                 预览
@@ -249,6 +255,7 @@
                 variant="flat"
                 color="primary"
                 prepend-icon="mdi-cloud-download-outline"
+                :disabled="isInvalid(item)"
                 @click="openTransferDialog(item)"
               >
                 一键转存
@@ -260,6 +267,7 @@
                 variant="tonal"
                 color="secondary"
                 prepend-icon="mdi-content-copy"
+                :disabled="isInvalid(item)"
                 title="当前仅支持 115 网盘一键转存与预览，非 115 资源请复制链接手动转存"
                 @click="copyText(item.share_url || item.url, '分享链接')"
               >
@@ -499,6 +507,7 @@
             variant="flat"
             size="small"
             prepend-icon="mdi-cloud-download-outline"
+            :disabled="isInvalid(previewDialog.item)"
             @click="switchPreviewToTransfer"
           >
             立即转存
@@ -529,6 +538,9 @@
             尚未绑定网盘账号，请先在「插件配置 → 网盘账号」完成 115 扫码登录后再执行转存。
           </v-alert>
 
+          <v-alert v-if="isInvalid(transferDialog.form)" type="error" variant="tonal" density="compact" class="mb-3">
+            {{ statusFor(transferDialog.form).reason || '分享链接已失效' }}，无法转存。
+          </v-alert>
           <v-alert
             v-if="transferDialog.result"
             :type="transferDialog.result.type"
@@ -669,7 +681,7 @@
             size="small"
             prepend-icon="mdi-check"
             :loading="transferDialog.submitting"
-            :disabled="!transferDialog.form.url?.trim() || !transferOptions.accounts.length"
+            :disabled="isInvalid(transferDialog.form) || !transferDialog.form.url?.trim() || !transferOptions.accounts.length"
             @click="submitTransfer"
           >
             确认转存
@@ -711,7 +723,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, onScopeDispose, reactive, ref, watch } from "vue";
 import { createPanHubClient, extractErrorMessage } from "../../api/http.js";
 import {
   CLOUD_TYPE_OPTIONS,
@@ -723,6 +735,8 @@ import { useSnackbar } from "../../composables/useSnackbar.js";
 import { copyToClipboard } from "../../utils/clipboard.js";
 import DirectoryPickerDialog from "../dialogs/DirectoryPickerDialog.vue";
 import ConfirmDialog from "../dialogs/ConfirmDialog.vue";
+import LinkCheckBadge from "../LinkCheckBadge.vue";
+import { useLinkChecks } from "../../composables/useLinkChecks.js";
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -792,6 +806,14 @@ const searchForm = reactive({
 });
 
 const searchResults = ref([]);
+const { check, cancel, statusFor, isInvalid } = useLinkChecks(getClient);
+let queryController;
+let disposed = false;
+onScopeDispose(() => {
+  disposed = true;
+  queryController?.abort();
+});
+watch(() => searchForm.keyword, () => cancel(true), { flush: "sync" });
 const searchMeta = reactive({
   total: 0,
   took_ms: 0,
@@ -1016,38 +1038,48 @@ async function loadOptions() {
 }
 
 async function handleSearch(page = 1) {
-  if (searching.value || (props.initialSearch && !optionsLoaded.value)) return;
+  if (disposed || (props.initialSearch && !optionsLoaded.value)) return;
   const kw = String(searchForm.keyword || "").trim();
   if (!kw) {
     warning("请输入搜索关键词");
     return;
   }
+  queryController?.abort();
+  const controller = new AbortController();
+  queryController = controller;
+  cancel();
   searchPage.value = typeof page === "number" ? page : 1;
   searching.value = true;
   hasSearched.value = true;
   try {
     const payload = {
       keyword: kw,
-      sources: searchForm.sources,
-      cloud_types: searchForm.cloud_types,
+      sources: [...searchForm.sources],
+      cloud_types: [...searchForm.cloud_types],
       refresh: searchForm.refresh,
       page: searchPage.value,
       page_size: searchPageSize,
     };
     if (searchForm.media_type) payload.media_type = searchForm.media_type;
 
-    const data = await getClient().post("search/query", payload);
+    const data = await getClient().post("search/query", payload, { signal: controller.signal });
+    if (controller.signal.aborted) return;
     searchResults.value = Array.isArray(data.items) ? data.items : [];
     searchMeta.total = data.total ?? searchResults.value.length;
     searchMeta.took_ms = data.took_ms ?? 0;
     searchMeta.cached = Boolean(data.cached);
     searchMeta.errors = Array.isArray(data.errors) ? data.errors : [];
+    if (kw === String(searchForm.keyword || "").trim()) void check(searchResults.value);
   } catch (err) {
+    if (controller.signal.aborted) return;
     searchResults.value = [];
     searchMeta.total = 0;
     showError(extractErrorMessage(err, "搜索失败"));
   } finally {
-    searching.value = false;
+    if (queryController === controller) {
+      queryController = undefined;
+      searching.value = false;
+    }
   }
 }
 
@@ -1064,6 +1096,7 @@ async function handleClearCache() {
 }
 
 async function openPreviewDialog(item) {
+  if (isInvalid(item)) return;
   previewDialog.item = item;
   previewDialog.data = null;
   previewDialog.error = "";
@@ -1094,6 +1127,7 @@ function resolveDefaultPathByMediaType(mediaType) {
 }
 
 function openTransferDialog(item) {
+  if (isInvalid(item)) return;
   const mType =
     item.media_type === "movie" || item.media_type === "tv"
       ? item.media_type
@@ -1131,6 +1165,7 @@ function onTransferMediaTypeChange(val) {
 }
 
 async function submitTransfer() {
+  if (isInvalid(transferDialog.form)) return;
   transferDialog.submitting = true;
   transferDialog.result = null;
   try {
