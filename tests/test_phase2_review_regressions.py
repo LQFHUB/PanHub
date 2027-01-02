@@ -787,7 +787,7 @@ def test_m12_sync_summary_consistent_on_outer_exception(store: AssetStore):
 # ---------------------------------------------------------------------------
 # L1：_public_config 异常回退不泄露凭据
 # ---------------------------------------------------------------------------
-def test_l1_public_config_fallback_does_not_leak_secrets():
+def test_l1_public_config_fallback_does_not_leak_secrets(monkeypatch):
     instance = PanHub()
     real_cfg = PanHubConfig(
         accounts=[AccountConfig(id="acc1", provider="p115", name="账号",
@@ -797,7 +797,10 @@ def test_l1_public_config_fallback_does_not_leak_secrets():
                             webhook_token="real-notify-token-value"),
         search={"pansou_password": "real-pansou-password"},
     )
-    real_cfg.public_dict = lambda: (_ for _ in ()).throw(RuntimeError("boom"))  # type: ignore[method-assign]
+    def fail_public_dict(_self):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(PanHubConfig, "public_dict", fail_public_dict)
     instance._config = real_cfg
     result = instance._public_config()
     serialized = json.dumps(result, ensure_ascii=False)

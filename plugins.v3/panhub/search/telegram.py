@@ -16,6 +16,8 @@ import time
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from ..core.logging import logger
+from ..core.models import normalize_tg_channels
 from .base import SearchSource, SearchSourceError
 from .http import SearchHttpClient
 from .link_parser import (
@@ -310,10 +312,7 @@ class TelegramSearchSource(SearchSource):
     ) -> None:
         self.config = config
         self.enabled = bool(config_value(config, "search", "tg_enabled", True))
-        raw_channels = config_value(config, "search", "tg_channels", []) or []
-        if isinstance(raw_channels, str):
-            raw_channels = [raw_channels]
-        self.channels = [str(c or "").strip() for c in raw_channels if str(c or "").strip()]
+        self.channels = normalize_tg_channels(config_value(config, "search", "tg_channels", []))
         self.max_messages = int(config_value(config, "search", "tg_max_messages", 40) or 40)
         self.request_interval = float(config_value(config, "search", "tg_request_interval", 1.0) or 0.0)
         self.timeout = float(config_value(config, "search", "tg_timeout_seconds", 15) or 15)
@@ -333,7 +332,7 @@ class TelegramSearchSource(SearchSource):
     def is_configured(self) -> bool:
         if not self.enabled:
             return False
-        return any(TelegramChannelClient.normalize_channel(c) for c in self.channels)
+        return any(TelegramChannelClient.normalize_channel(c["channel"]) for c in self.channels)
 
     def options(self) -> dict[str, Any]:
         return {
@@ -362,18 +361,22 @@ class TelegramSearchSource(SearchSource):
         if not keyword:
             return []
         results: list[SearchResult] = []
-        for raw_channel in self.channels:
+        for entry in self.channels:
+            raw_channel = entry["channel"]
             channel = TelegramChannelClient.normalize_channel(raw_channel)
+            channel_title = " ".join(entry["name"].split()) or channel or raw_channel
             if not channel:
                 error = {
                     "source": self.source_id,
-                    "channel": str(raw_channel or ""),
-                    "channel_name": str(raw_channel or ""),
-                    "message": f"非法 Telegram 频道名: {raw_channel}",
+                    "channel": raw_channel,
+                    "channel_name": channel_title,
+                    "message": "非法 Telegram 频道标识",
                 }
+                logger.warning("Telegram 频道配置无效: channel=%s", " ".join(channel_title.split()))
                 self.last_errors.append(error)
                 self.last_channel_stats.append({
-                    "channel": str(raw_channel or ""),
+                    "channel": raw_channel,
+                    "channel_name": channel_title,
                     "ok": False,
                     "hit_count": 0,
                     "error": error["message"],
@@ -389,12 +392,15 @@ class TelegramSearchSource(SearchSource):
                 error = {
                     "source": self.source_id,
                     "channel": channel,
-                    "channel_name": channel,
+                    "channel_name": channel_title,
                     "message": str(exc),
                 }
+                logger.warning("Telegram 频道搜索失败: channel=%s error=%s took_ms=%d",
+                               channel_title, type(exc.__cause__ or exc).__name__, elapsed_ms)
                 self.last_errors.append(error)
                 self.last_channel_stats.append({
                     "channel": channel,
+                    "channel_name": channel_title,
                     "ok": False,
                     "hit_count": 0,
                     "took_ms": elapsed_ms,
@@ -404,7 +410,6 @@ class TelegramSearchSource(SearchSource):
             channel_hits = 0
             for message in messages:
                 text = str(message.get("text") or "")
-                channel_title = str(message.get("channel_title") or channel)
                 message_url = str(message.get("message_url") or "")
                 published_at = str(message.get("datetime") or "")
                 size_text = extract_size_text(text)
@@ -456,8 +461,11 @@ class TelegramSearchSource(SearchSource):
                     ))
                     channel_hits += 1
             elapsed_ms = int((time.perf_counter() - started) * 1000)
+            logger.info("Telegram 频道搜索完成: channel=%s messages=%d hits=%d took_ms=%d",
+                        channel_title, len(messages), channel_hits, elapsed_ms)
             self.last_channel_stats.append({
                 "channel": channel,
+                "channel_name": channel_title,
                 "ok": True,
                 "hit_count": channel_hits,
                 "messages": len(messages),

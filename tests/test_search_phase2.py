@@ -532,9 +532,13 @@ def test_telegram_parse_messages_and_115_password():
         telegram_module.BS4_AVAILABLE = original_bs4
 
 
-def test_telegram_multichannel_failure_isolation_and_pure_keyword():
+def test_telegram_multichannel_failure_isolation_and_pure_keyword(caplog):
     config = _base_config(search={
-        "tg_channels": ["chan1", "chan2", "https://t.me/s/chan3"],
+        "tg_channels": [
+            {"channel": "chan1", "name": "某某 115 资源频道"},
+            {"username": "@chan2", "label": "失败样例频道"},
+            "https://t.me/s/chan3",
+        ],
         "tg_max_messages": 10,
         "tg_request_interval": 0.0,
     })
@@ -551,7 +555,8 @@ def test_telegram_multichannel_failure_isolation_and_pure_keyword():
     fake = FakeHttp(default=route)
     source = TelegramSearchSource(config, http=fake)
     request = SearchRequest(keyword="流浪地球", year=2023, season=1)
-    results = source.search(request)
+    with caplog.at_level("INFO", logger="panhub"):
+        results = source.search(request)
 
     # 两个正常频道均返回，chan2 失败不影响
     channels = {r.channel for r in results}
@@ -565,7 +570,13 @@ def test_telegram_multichannel_failure_isolation_and_pure_keyword():
 
     chan1_first = next(r for r in results if r.share_code == "sw3one")
     assert chan1_first.password == "ab12"
-    assert chan1_first.channel_name == "科幻影视频道"
+    assert chan1_first.channel_name == chan1_first.group_title == "某某 115 资源频道"
+    fallback = next(r for r in results if r.channel == "chan3")
+    assert fallback.channel_name == fallback.group_title == "chan3"
+    assert "channel=某某 115 资源频道" in caplog.text
+    assert "channel=失败样例频道" in caplog.text
+    assert "channel=chan3" in caplog.text
+    assert "流浪地球" not in caplog.text
     assert chan1_first.published_at == "2026-01-02T03:04:05+00:00"
     assert chan1_first.media_type == "tv" or chan1_first.media_type == ""  # 标题含 4K 电影信息时不强求
 
@@ -577,6 +588,7 @@ def test_telegram_multichannel_failure_isolation_and_pure_keyword():
     # 单频道错误摘要记录
     assert len(source.last_errors) == 1
     assert source.last_errors[0]["channel"] == "chan2"
+    assert source.last_errors[0]["channel_name"] == "失败样例频道"
     assert "超时" in source.last_errors[0]["message"]
     diag = source.diagnostics()
     assert any(item["channel"] == "chan2" and item["ok"] is False for item in diag["channels"])

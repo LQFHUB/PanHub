@@ -240,7 +240,11 @@ def test_incremental_mapping_local_path_change_rebuilds_inside_new_root(tmp_path
     assert (old_root / "movie.strm").exists()
     # 云盘目录映射的本地根目录变更，旧本地文件删除后增量补全必须落到新根目录
     (old_root / "movie.strm").unlink()
-    service.config.strm_mappings[0]["local_path"] = str(new_root)
+    mapping = service.config.strm_mappings[0]
+    if isinstance(mapping, dict):
+        mapping["local_path"] = str(new_root)
+    else:
+        mapping.local_path = str(new_root)
     provider.changes_pages = [
         ChangePage(items=[], next_cursor="400", has_more=False, latest_time=400),
     ]

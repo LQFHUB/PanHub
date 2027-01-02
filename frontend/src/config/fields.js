@@ -239,6 +239,8 @@ export function createDefaultConfig() {
     accounts: [],
     strm_mappings: [],
     sync: {
+      full_enabled: true,
+      incremental_enabled: true,
       cron: "0 4 * * *",
       incremental_cron: "*/30 * * * *",
       concurrency: 4,
@@ -410,6 +412,16 @@ export function createDefaultConfig() {
       notify: true,
     },
   };
+}
+
+export function normalizeTelegramChannels(value) {
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.flatMap((entry) => {
+    const channel = typeof entry === "string" ? entry.trim()
+      : String(entry?.channel || "").trim() || String(entry?.username || "").trim();
+    const name = String(entry?.name || "").trim() || String(entry?.label || "").trim();
+    return channel ? [{ channel, name }] : [];
+  });
 }
 
 /**
@@ -616,9 +628,7 @@ export function normalizeConfig(raw) {
       pansou_filter_exclude: Array.isArray(raw.search?.pansou_filter_exclude)
         ? [...raw.search.pansou_filter_exclude]
         : [],
-      tg_channels: Array.isArray(raw.search?.tg_channels)
-        ? [...raw.search.tg_channels]
-        : [],
+      tg_channels: normalizeTelegramChannels(raw.search?.tg_channels),
     },
     transfer: {
       ...base.transfer,

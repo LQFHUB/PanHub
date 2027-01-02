@@ -489,6 +489,8 @@ class RetryConfig(_PanHubModel):
 
 
 class SyncConfig(_PanHubModel):
+    full_enabled: bool = True
+    incremental_enabled: bool = True
     cron: str = "0 4 * * *"
     incremental_cron: str = ""
     concurrency: int = Field(default=4, ge=1, le=16)
@@ -688,6 +690,26 @@ def _apply_secret_mask(data: dict[str, Any], field_name: str) -> None:
     data[field_name] = "***" if value else ""
 
 
+def normalize_tg_channels(value: Any) -> list[dict[str, str]]:
+    """统一处理单字符串、历史频道列表与带显示名的频道条目。"""
+    if isinstance(value, (str, dict)):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    channels: list[dict[str, str]] = []
+    for entry in value:
+        if isinstance(entry, str):
+            channel, name = entry.strip(), ""
+        elif isinstance(entry, dict):
+            channel = str(entry.get("channel") or "").strip() or str(entry.get("username") or "").strip()
+            name = str(entry.get("name") or "").strip() or str(entry.get("label") or "").strip()
+        else:
+            continue
+        if channel:
+            channels.append({"channel": channel, "name": name})
+    return channels
+
+
 class SearchConfig(_PanHubModel):
     pansou_enabled: bool = False
     pansou_url: str = ""
@@ -706,13 +728,20 @@ class SearchConfig(_PanHubModel):
     pansou_result_limit: int = Field(default=50, ge=1, le=200)
     pansou_timeout_seconds: int = Field(default=30, ge=5, le=120)
     tg_enabled: bool = True
-    tg_channels: list[str] = Field(default_factory=list)
+    tg_channels: list[dict[str, str]] = Field(default_factory=list)
     tg_max_messages: int = Field(default=40, ge=1, le=200)
     tg_request_interval: float = Field(default=1.0, ge=0, le=10)
     tg_timeout_seconds: int = Field(default=15, ge=5, le=60)
     cache_ttl_seconds: int = Field(default=900, ge=0)
     max_results: int = Field(default=100, ge=1, le=500)
     http_proxy: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_tg_channels(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or "tg_channels" not in data:
+            return data
+        return {**data, "tg_channels": normalize_tg_channels(data["tg_channels"])}
 
     def public_dict(self) -> dict[str, Any]:
         data = self.model_dump()

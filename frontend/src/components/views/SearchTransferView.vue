@@ -188,7 +188,7 @@
                 {{ cloudTypeLabel(item.cloud_type || item.resource_type) }}
               </v-chip>
               <v-chip size="x-small" color="primary" variant="tonal">
-                {{ item.source_label || item.source || "网盘源" }}
+                {{ item.channel_name || item.channel || item.source_label || item.source || "网盘源" }}
               </v-chip>
               <LinkCheckBadge :verdict="statusFor(item)" />
               <v-chip

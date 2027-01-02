@@ -195,7 +195,7 @@
                   {{ cloudTypeLabel(res.cloud_type || res.resource_type) }}
                 </v-chip>
                 <v-chip size="x-small" color="primary" variant="tonal">
-                  {{ res.source_label || res.source || "网盘源" }}
+                  {{ res.channel_name || res.channel || res.source_label || res.source || "网盘源" }}
                 </v-chip>
                 <LinkCheckBadge :verdict="statusFor(res)" />
                 <v-chip

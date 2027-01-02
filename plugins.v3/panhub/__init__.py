@@ -505,7 +505,7 @@ class PanHub(_PluginBase):
         "Phase 3 新增多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.8.3"
+    plugin_version = "0.8.4"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -1067,7 +1067,18 @@ class PanHub(_PluginBase):
 
     def _merge_incoming_config(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """合并前端保存配置，保留未重新填写的已有敏感凭据。"""
-        data = copy.deepcopy(payload or {})
+        old_config = self._dump_config()
+        submitted = copy.deepcopy(payload or {})
+        data = {**old_config, **submitted}
+        # 精简表单或 API 客户端可只提交可编辑字段。列表、请求头等仍按整项替换，
+        # 避免用户明确清空的配置在合并后重新出现。
+        for name in ("sync", "life_events", "media_refresh", "search", "transfer", "subscriptions", "charts", "notify"):
+            incoming = submitted.get(name)
+            previous = old_config.get(name)
+            if isinstance(incoming, dict) and isinstance(previous, dict):
+                data[name] = {**previous, **incoming}
+                if name == "sync" and isinstance(incoming.get("retry"), dict) and isinstance(previous.get("retry"), dict):
+                    data[name]["retry"] = {**previous["retry"], **incoming["retry"]}
         existing_accounts = {
             str(_field(acc, "id", "")): acc
             for acc in list(_field(self._config, "accounts", []) or [])
@@ -3941,10 +3952,16 @@ class PanHub(_PluginBase):
             sort_by=str(payload.get("sort_by") or "relevance"),
         )
         try:
-            return self._ok(service.search(request))
+            result = service.search(request)
+            _LOGGER.info("网盘搜索完成: hits=%d errors=%d cached=%s took_ms=%d",
+                         result.get("total", 0), len(result.get("errors") or []),
+                         bool(result.get("cached")), result.get("took_ms", 0))
+            return self._ok(result)
         except (SearchServiceError, SearchSourceError) as exc:
+            _LOGGER.warning("网盘搜索未完成: error=%s", type(exc).__name__)
             return self._domain_error(exc)
         except Exception as exc:
+            _LOGGER.error("网盘搜索异常: error=%s", type(exc).__name__)
             return self._domain_error(exc)
 
     def api_search_check_links(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -3952,7 +3969,12 @@ class PanHub(_PluginBase):
         links = payload.get("links") if isinstance(payload, dict) else None
         if not isinstance(links, list) or not 1 <= len(links) <= MAX_BATCH:
             return self._err(f"links 必须为包含 1–{MAX_BATCH} 项的数组", 400)
-        return self._ok({"items": link_checker.check(links)})
+        items = link_checker.check(links)
+        counts = {status: sum(item.get("status") == status for item in items)
+                  for status in ("valid", "invalid", "unknown")}
+        _LOGGER.info("网盘链接验活完成: total=%d valid=%d invalid=%d unknown=%d",
+                     len(items), counts["valid"], counts["invalid"], counts["unknown"])
+        return self._ok({"items": items})
 
     def api_search_parse_link(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """解析分享链接并提取网盘类型、分享码与提取码。"""
@@ -5476,29 +5498,30 @@ class PanHub(_PluginBase):
                 if candidate:
                     checkin_cron = candidate
                     break
-        services: List[Dict[str, Any]] = [
-            {
+        services: List[Dict[str, Any]] = []
+        if bool(_field(sync_cfg, "full_enabled", True)):
+            services.append({
                 "id": "PanHub_FullSync",
                 "name": "PanHub 全量 STRM 同步",
                 "trigger": self._make_cron_trigger(full_cron, _DEFAULT_FULL_CRON),
                 "func": self.run_full_sync_job,
                 "kwargs": {},
-            },
-            {
+            })
+        if bool(_field(sync_cfg, "incremental_enabled", True)):
+            services.append({
                 "id": "PanHub_IncrementalSync",
                 "name": "PanHub 增量 STRM 同步",
                 "trigger": self._make_cron_trigger(incremental_cron, _DEFAULT_INCREMENTAL_CRON),
                 "func": self.run_incremental_sync_job,
                 "kwargs": {},
-            },
-            {
-                "id": "PanHub_DailyCheckin",
-                "name": "PanHub 每日自动签到",
-                "trigger": self._make_cron_trigger(checkin_cron, _DEFAULT_CHECKIN_CRON),
-                "func": self.run_daily_checkin_job,
-                "kwargs": {},
-            },
-        ]
+            })
+        services.append({
+            "id": "PanHub_DailyCheckin",
+            "name": "PanHub 每日自动签到",
+            "trigger": self._make_cron_trigger(checkin_cron, _DEFAULT_CHECKIN_CRON),
+            "func": self.run_daily_checkin_job,
+            "kwargs": {},
+        })
         sub_cfg = _field(self._config, "subscriptions", None)
         if bool(_field(sub_cfg, "enabled", True)):
             sub_cron = str(_field(sub_cfg, "cron", "0 * * * *") or "0 * * * *")

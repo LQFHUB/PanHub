@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 import panhub as panhub_module
+import panhub.core.logging as bridge_module
 import panhub.providers.p115.checkin as checkin_module
 import panhub.services.chart_subscriptions as chart_module
 import panhub.services.subscriptions as subscription_module
@@ -124,6 +125,54 @@ def test_resolve_logger_falls_back_to_stdlib_with_null_handler(monkeypatch):
         assert any(isinstance(handler, logging.NullHandler) for handler in resolved.handlers)
     finally:
         target.handlers = original_handlers
+
+
+def test_sdk_log_emits_once_per_destination_with_system_mirror(monkeypatch, tmp_path):
+    class HostLogger(RecordingLogger):
+        def _write_file_log(self, level, text, path, exc_info=None):
+            path = tmp_path / path
+            path.parent.mkdir(exist_ok=True)
+            with path.open("a", encoding="utf-8") as target:
+                target.write(f"{level} {text}\n")
+                if exc_info:
+                    target.write(f"{exc_info[0].__name__}: {exc_info[1]}\n")
+
+        def _record(self, level, msg, *args, **kwargs):
+            if getattr(logging, level.upper()) < logging.INFO or kwargs.get("scope_only"):
+                return
+            super()._record(level, msg, *args, **kwargs)
+            self._write_file_log(level.upper(), str(msg) % args if args else str(msg), Path("plugins/panhub.log"))
+
+        def exception(self, msg, *args, **kwargs):
+            self.error(msg, *args, exc_info=kwargs.pop("exc_info", True), **kwargs)
+
+    host = HostLogger()
+    app = _install_fake_module(monkeypatch, "app", __path__=[])
+    app.sdk = _install_fake_module(monkeypatch, "app.sdk", __path__=[])
+    app.sdk.logging = _install_fake_module(monkeypatch, "app.sdk.logging", logger=host)
+    app.runtime = _install_fake_module(monkeypatch, "app.runtime", __path__=[])
+    app.runtime.log = _install_fake_module(
+        monkeypatch, "app.runtime.log", logger=host,
+        _effective_context_log_level=lambda: logging.INFO,
+        _normalize_exc_info=lambda value: sys.exc_info() if value is True else value,
+    )
+    monkeypatch.setattr(bridge_module, "__name__", "app.plugins.panhub.core.logging")
+    bridged = resolve_logger()
+    bridged.info("初始化完成: 账号=%d", 1)
+    bridged.debug("不应被 INFO 记录")
+    bridged.info("只记入资源日志", scope_only=True)
+    try:
+        raise RuntimeError("模拟异常")
+    except RuntimeError:
+        bridged.exception("签到失败")
+
+    main = (tmp_path / "moviepilot.log").read_text(encoding="utf-8")
+    plugin = (tmp_path / "plugins/panhub.log").read_text(encoding="utf-8")
+    for text in ("[PanHub] 初始化完成: 账号=1", "[PanHub] 签到失败"):
+        assert main.count(text) == plugin.count(text) == host.all_text().count(text) == 1
+    assert "RuntimeError: 模拟异常" in main
+    assert "不应被 INFO 记录" not in main
+    assert "只记入资源日志" not in main
 
 
 # ---------------------------------------------------------------------------

@@ -78,10 +78,22 @@ import AppPageSubscribe from "./components/AppPageSubscribe.vue";
 import Page from "./components/Page.vue";
 import Config from "./components/Config.vue";
 import Dashboard from "./components/Dashboard.vue";
-import { createDefaultConfig } from "./config/fields.js";
+import { createDefaultAccount, createDefaultConfig, createDefaultMapping } from "./config/fields.js";
 
 const view = ref("app-main");
-const devConfig = ref(createDefaultConfig());
+const configFixture = new URLSearchParams(window.location.search).has("config-fixture");
+const config = createDefaultConfig();
+if (configFixture) {
+  const account = { ...createDefaultAccount(), id: "acc-1", name: "115 网盘" };
+  config.accounts = [account];
+  config.strm_mappings = [{ ...createDefaultMapping(account.id), account_id: account.id,
+    remote_path: "/影视", local_path: "/media/strm" }];
+  config.search.tg_channels = ["legacy_channel", { username: "existing_channel", label: "已有中文名" }];
+  config.search.pansou_timeout_seconds = 47;
+  config.transfer.movie_target_path = "/影视/电影";
+  config.transfer.default_account_id = account.id;
+}
+const devConfig = ref(config);
 const previewMaxWidth = ref("1080px");
 
 function onLayout(payload) {
@@ -135,6 +147,10 @@ const mockApi = {
         },
       };
     }
+    if (configFixture && String(url).endsWith("transfer/history")) {
+      return { code: 0, data: { items: [{ id: "fixture-transfer", status: "success",
+        title: "示例独立运行日志", target_path: "/影视/电影" }], total: 1 } };
+    }
     if (String(url).endsWith("transfer/options")) {
       return {
         code: 0,
@@ -155,6 +171,15 @@ const mockApi = {
       return { code: 0, data: { subscription: { id: "example-subscription" } } };
     }
     if (url.endsWith("/search/query")) {
+      if (configFixture && body.keyword === "频道来源") {
+        const items = devConfig.value.search.tg_channels.map((entry, index) => {
+          const channel = entry.channel || entry.username || entry;
+          return { id: `tg-${index}`, title: `频道来源资源 ${index + 1}`, cloud_type: "115",
+            source: "tg_channel", source_label: "Telegram", channel, channel_name: entry.name || entry.label,
+            share_url: `https://115.com/s/tg${index}` };
+        });
+        return { code: 0, data: { total: items.length, items } };
+      }
       if (body.keyword.startsWith("验活")) {
         const codes = {
           验活旧词: ["race"],

@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict
 from typing import Any, Optional
 
+from ..core.models import normalize_tg_channels
 from .base import SearchServiceError, SearchSource
 from .http import SearchHttpClient
 from .link_parser import (
@@ -136,6 +137,7 @@ class SearchService:
         default_cloud = _normalize_cloud_types(
             list(config_value(self.config, "search", "pansou_cloud_types", ["115"]) or ["115"])
         )
+        tg_channels = normalize_tg_channels(config_value(self.config, "search", "tg_channels", []))
         return {
             "sources": source_options,
             "cloud_types": [{"value": v, "label": label} for v, label in CLOUD_TYPE_OPTIONS],
@@ -145,9 +147,8 @@ class SearchService:
                 "pansou_result_limit": int(config_value(self.config, "search", "pansou_result_limit", 50) or 50),
                 "tg_max_messages": int(config_value(self.config, "search", "tg_max_messages", 40) or 40),
             },
-            "tg_channels": [
-                str(c) for c in (config_value(self.config, "search", "tg_channels", []) or [])
-            ],
+            "tg_channels": [item["channel"] for item in tg_channels],
+            "tg_channel_options": tg_channels,
         }
 
     def parse_link(self, url: str, text: str = "") -> dict[str, Any]:
@@ -304,12 +305,14 @@ class SearchService:
                             continue
                         channel = str(item.get("channel") or "")
                         msg = str(item.get("message") or "")
-                        text = f"{channel}: {msg}" if channel else msg
+                        channel_name = str(item.get("channel_name") or channel)
+                        text = f"{channel_name}: {msg}" if channel_name else msg
                         if text:
                             channel_errors.append(text)
                             errors.append({
                                 "source": sid,
                                 "channel": channel,
+                                "channel_name": channel_name,
                                 "message": text,
                             })
                 if channel_errors:

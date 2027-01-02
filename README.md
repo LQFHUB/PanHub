@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.8.3`
+- 插件版本：`0.8.4`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,13 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.8.4 系统日志、Telegram 频道名称与简化设置
+
+- MoviePilot「系统日志」可用 `[PanHub]` 查找插件初始化、STRM 同步、签到、搜索、转存和验活等日志；PanHub 状态概览的独立运行日志不变。
+- Telegram 公开频道可设置可选中文名，搜索结果与日志优先显示该名称，未设置则显示频道标识。已有频道字符串仍可直接读取；结构化配置可用 `{ "channel": "xxx_channel", "name": "某某 115 资源频道" }`。
+- 搜索与转存保留搜索源和转存目标；STRM 与刷新保留目录映射、同步计划、生活事件及媒体库连接；榜单与通知保留定时计划和消息分类。旧配置中的超时、限额等调优参数仍会读取并保存在后台。
+- 编辑和删除按钮分别拥有独立的点击区域，适用于账号卡片、目录映射及 Telegram 频道设置。
 
 ### v0.8.3 影片详情与网盘链接验活
 
