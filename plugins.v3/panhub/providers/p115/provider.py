@@ -40,6 +40,16 @@ from .client import (
 )
 from .transfer import P115ShareService, P115TransferError, ShareSnapshot
 
+try:  # 相对导入（作为插件包加载）
+    from ...core.logging import logger
+except ImportError:  # pragma: no cover - 兼容插件目录直接加入 sys.path
+    from core.logging import logger
+
+try:
+    from ...search.matching import is_iso_filename, is_iso_resource, is_video_filename
+except ImportError:  # pragma: no cover
+    from search.matching import is_iso_filename, is_iso_resource, is_video_filename
+
 PROVIDER_ID = "p115"
 ENDPOINT_FILES = "files"
 ENDPOINT_FILE_INFO = "files/get_info"
@@ -1481,6 +1491,58 @@ class P115Provider(CloudProvider):
         share_code, password = P115ShareService.parse_link(source_url, receive_code)
         service = self._share_service()
         snapshot = service.snapshot(share_code, password)
+
+        # v0.9.1：分享快照 ISO 过滤（绝不转存 .iso；混有时只保留正常视频）
+        iso_ids: set[str] = set()
+        video_ids: list[str] = []
+        for item in snapshot.files:
+            if bool(item.get("is_dir")):
+                continue
+            fid = str(item.get("file_id") or "")
+            name = str(item.get("name") or "")
+            if not fid or not name:
+                continue
+            if is_iso_filename(name) or is_iso_resource(name):
+                iso_ids.add(fid)
+            elif is_video_filename(name):
+                if fid not in video_ids:
+                    video_ids.append(fid)
+        if iso_ids and not video_ids:
+            logger.info(
+                "[PanHub] 跳过 ISO 格式资源: share_code=%s iso_files=%d",
+                share_code, len(iso_ids),
+            )
+            return TransferResult(
+                success=False,
+                transferred=[],
+                message="跳过 ISO 格式资源：分享内仅包含 .iso 文件",
+            )
+        raw_file_ids = [
+            str(fid) for fid in (getattr(source, "file_ids", None) or [])
+            if fid not in (None, "")
+        ]
+        file_ids = list(raw_file_ids)
+        if iso_ids:
+            if file_ids:
+                filtered_ids = [fid for fid in file_ids if fid not in iso_ids]
+                if not filtered_ids:
+                    logger.info(
+                        "[PanHub] 跳过 ISO 格式资源: share_code=%s selected_only_iso=true",
+                        share_code,
+                    )
+                    return TransferResult(
+                        success=False,
+                        transferred=[],
+                        message="跳过 ISO 格式资源：所选文件均为 .iso",
+                    )
+                file_ids = filtered_ids
+            else:
+                file_ids = list(video_ids)
+            logger.info(
+                "[PanHub] 跳过 ISO 格式资源并过滤混合分享: share_code=%s "
+                "iso_files=%d retained_files=%d",
+                share_code, len(iso_ids), len(file_ids),
+            )
         target_dir_id = self._resolve_target_dir_id(session, source)
 
         create_subdir = bool(getattr(source, "create_subdir", False))
@@ -1488,13 +1550,12 @@ class P115Provider(CloudProvider):
         if create_subdir and subdir_name:
             target_dir_id = service.ensure_subdir(target_dir_id, subdir_name)
 
-        raw_file_ids = getattr(source, "file_ids", None) or []
-        file_ids = [str(fid) for fid in raw_file_ids if fid not in (None, "")]
         if not file_ids:
             file_ids = [
                 str(item.get("file_id"))
                 for item in snapshot.files
                 if item.get("file_id") not in (None, "")
+                and str(item.get("file_id")) not in iso_ids
             ]
         if not file_ids:
             return TransferResult(

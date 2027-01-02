@@ -960,7 +960,7 @@ def test_plugin_cascade_delete_status_routes_config_and_watcher_lifecycle(monkey
 
         overview = instance.api_overview()
         assert overview["code"] == 0
-        assert overview["data"]["version"] == "0.9.0"
+        assert overview["data"]["version"] == "0.9.1"
         assert "cascade_delete" in overview["data"]
 
         status_resp = instance.api_cascade_delete_status()

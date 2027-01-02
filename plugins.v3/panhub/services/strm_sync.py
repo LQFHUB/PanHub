@@ -177,7 +177,7 @@ class StrmSyncService:
         remote_raw = _pick(mapping, ("remote_dir", "cloud_dir", "remote_path", "remote_dir_path"), "/")
         extensions_raw = _pick(mapping, ("extensions",), None)
         if extensions_raw is None:
-            extensions_raw = [".mkv", ".mp4", ".ts", ".iso"]
+            extensions_raw = [".mkv", ".mp4", ".ts"]
         extensions = []
         for ext in extensions_raw:
             text = str(ext or "").strip().lower()

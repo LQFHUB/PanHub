@@ -543,22 +543,16 @@ class TransferService:
                 preview_fn, session, parsed.share_url, parsed.password,
             )
 
-    def list_share_files(
+    def _collect_share_files(
         self,
-        url: str,
-        password: str = "",
-        account_id: Optional[str] = None,
+        provider_obj: Any,
+        session: Any,
+        parsed: Any,
         *,
         recursive: bool = True,
         max_depth: int = 2,
     ) -> dict[str, Any]:
-        """通过分享快照接口列出分享内文件（必要时递归子目录）。"""
-        self._ensure_transfer_enabled()
-        parsed = self._parse_link(url, password)
-        provider_id = provider_from_resource_type(parsed.resource_type) or "p115"
-        account = self._select_account(account_id, provider_hint=provider_id)
-        provider_obj = self._get_provider(account["provider"], account["id"])
-        session = self._resolve_session(account["provider"], account["id"])
+        """通过分享快照接口列出分享内文件（必要时递归子目录，不重复选账号）。"""
         first = self._call_preview(provider_obj, session, parsed)
         root_files = self._normalize_snapshot_files(first)
         all_files: list[dict[str, Any]] = []
@@ -614,6 +608,96 @@ class TransferService:
             "title": str(_obj_field(first, "title", default="") or ""),
             "total_size": _safe_int(_obj_field(first, "total_size", default=0), 0),
             "files": all_files,
+        }
+
+    def list_share_files(
+        self,
+        url: str,
+        password: str = "",
+        account_id: Optional[str] = None,
+        *,
+        recursive: bool = True,
+        max_depth: int = 2,
+    ) -> dict[str, Any]:
+        """通过分享快照接口列出分享内文件（必要时递归子目录）。"""
+        self._ensure_transfer_enabled()
+        parsed = self._parse_link(url, password)
+        provider_id = provider_from_resource_type(parsed.resource_type) or "p115"
+        account = self._select_account(account_id, provider_hint=provider_id)
+        provider_obj = self._get_provider(account["provider"], account["id"])
+        session = self._resolve_session(account["provider"], account["id"])
+        return self._collect_share_files(
+            provider_obj, session, parsed, recursive=recursive, max_depth=max_depth,
+        )
+
+    @staticmethod
+    def _classify_share_iso(entries: list[dict[str, Any]]) -> dict[str, Any]:
+        """区分分享文件列表中的 ISO 资源与正常可播放视频文件。"""
+        from ..search.matching import is_iso_filename, is_iso_resource, is_video_filename
+
+        iso_entries: list[dict[str, Any]] = []
+        video_entries: list[dict[str, Any]] = []
+        for entry in entries or ():
+            if bool(entry.get("is_dir")):
+                continue
+            name = str(entry.get("name") or "")
+            if not name:
+                continue
+            if is_iso_filename(name) or is_iso_resource(name):
+                iso_entries.append(entry)
+            elif is_video_filename(name):
+                video_entries.append(entry)
+        has_iso = bool(iso_entries)
+        return {
+            "has_iso": has_iso,
+            "all_iso": bool(has_iso and not video_entries),
+            "mixed": bool(has_iso and video_entries),
+            "iso_entries": iso_entries,
+            "video_entries": video_entries,
+        }
+
+    def _skip_iso_result(
+        self,
+        data: dict[str, Any],
+        parsed: Any,
+        account: dict[str, Any],
+        *,
+        resource_type: str,
+        provider: str,
+        share_url: str,
+        password: str,
+        effective_path: str,
+        dedupe_key: str,
+        iso_count: int,
+        total_count: int,
+    ) -> dict[str, Any]:
+        """记录并跳过仅包含 ISO 资源的分享转存。"""
+        now = _now()
+        record = self._new_record(
+            data, parsed, account,
+            resource_type=resource_type, provider=provider, share_url=share_url,
+            password=password, effective_path=effective_path, status="skipped",
+            dedupe_key=dedupe_key, duplicate=False, started_at=now, finished_at=now,
+        )
+        record["error_message"] = "跳过 ISO 格式资源：分享内仅包含 .iso 文件"
+        record_id = self.store.insert_transfer_history(record)
+        if data.get("hit_id"):
+            self.store.update_subscription_hit(
+                str(data["hit_id"]), status="skipped", transfer_id=record_id
+            )
+        saved = self.store.get_transfer_history(record_id) or {**record, "id": record_id}
+        logger.info(
+            "[PanHub] 跳过 ISO 格式资源: title=%s share_code=%s iso_files=%d media_files=%d",
+            _safe_log_fragment(data.get("title") or "-"),
+            _safe_log_fragment(parsed.share_code if parsed is not None else "-"),
+            iso_count,
+            total_count,
+        )
+        return {
+            "record": saved,
+            "duplicate": False,
+            "skipped": True,
+            "iso_skipped": True,
         }
 
     @staticmethod
@@ -1058,6 +1142,71 @@ class TransferService:
                     _safe_log_fragment(data.get("target_dir_id") or effective_path or "-"),
                 )
                 return {"record": saved, "duplicate": True, "skipped": True}
+
+        # 1.5) v0.9.1：分享快照 ISO 过滤（仅包含 .iso 时拒绝；混有时只保留正常视频）
+        if not bool(data.get("_share_iso_checked")):
+            try:
+                provider_pre = self._get_provider(provider, account["id"])
+                session_pre = self._resolve_session(provider, account["id"])
+                if callable(getattr(provider_pre, "preview_share", None)):
+                    snapshot_info = self._collect_share_files(
+                        provider_pre, session_pre, parsed, recursive=True, max_depth=2,
+                    )
+                    entries = list(snapshot_info.get("files") or [])
+                    if entries:
+                        iso_info = self._classify_share_iso(entries)
+                        if iso_info["all_iso"]:
+                            return self._skip_iso_result(
+                                data, parsed, account,
+                                resource_type=resource_type, provider=provider,
+                                share_url=share_url, password=password,
+                                effective_path=effective_path, dedupe_key=dedupe_key,
+                                iso_count=len(iso_info["iso_entries"]),
+                                total_count=len(entries),
+                            )
+                        if iso_info["mixed"]:
+                            iso_ids = {
+                                str(entry.get("file_id") or "")
+                                for entry in iso_info["iso_entries"]
+                                if entry.get("file_id") not in (None, "")
+                            }
+                            video_ids: list[str] = []
+                            for entry in iso_info["video_entries"]:
+                                fid = str(entry.get("file_id") or "")
+                                if fid and fid not in video_ids:
+                                    video_ids.append(fid)
+                            explicit_ids = [
+                                str(fid) for fid in (data.get("file_ids") or [])
+                                if fid not in (None, "")
+                            ]
+                            if explicit_ids:
+                                kept_ids = [fid for fid in explicit_ids if fid not in iso_ids]
+                                if not kept_ids:
+                                    return self._skip_iso_result(
+                                        data, parsed, account,
+                                        resource_type=resource_type, provider=provider,
+                                        share_url=share_url, password=password,
+                                        effective_path=effective_path, dedupe_key=dedupe_key,
+                                        iso_count=len(iso_ids),
+                                        total_count=len(entries),
+                                    )
+                                data["file_ids"] = kept_ids
+                            else:
+                                data["file_ids"] = video_ids
+                            logger.info(
+                                "[PanHub] 分享文件列表过滤 ISO 格式资源: title=%s "
+                                "share_code=%s iso_files=%d retained_files=%d",
+                                _safe_log_fragment(data.get("title") or "-"),
+                                _safe_log_fragment(parsed.share_code if parsed is not None else "-"),
+                                len(iso_ids),
+                                len(data.get("file_ids") or []),
+                            )
+            except Exception as exc:
+                logger.debug(
+                    "PanHub 分享快照 ISO 预检失败（忽略继续）: share_code=%s error=%s",
+                    _safe_log_fragment(parsed.share_code if parsed is not None else "-"),
+                    _safe_log_fragment(exc),
+                )
 
         # 2) 插入 running 记录
         now = _now()

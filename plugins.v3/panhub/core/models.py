@@ -464,7 +464,7 @@ class StrmMappingConfig(_PanHubModel):
     remote_cid: str = ""
     media_type: Literal["movie", "tv", "mixed"] = "mixed"
     recursive: bool = True
-    extensions: list[str] = Field(default_factory=lambda: [".mkv", ".mp4", ".ts", ".iso"])
+    extensions: list[str] = Field(default_factory=lambda: [".mkv", ".mp4", ".ts"])
     exclude_patterns: list[str] = Field(default_factory=list)
     url_mode: Literal["gateway_302", "direct_302"] = "gateway_302"
     conflict: Literal["overwrite", "skip", "newer"] = "overwrite"

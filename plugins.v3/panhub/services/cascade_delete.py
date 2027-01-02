@@ -32,7 +32,7 @@ SYSTEM_PROTECTED_ROOTS: tuple[str, ...] = (
 
 # 常见视频扩展名（与映射扩展名合并后用于目录判空）
 COMMON_VIDEO_EXTENSIONS: tuple[str, ...] = (
-    ".mkv", ".mp4", ".ts", ".iso", ".avi", ".mov", ".wmv", ".m4v",
+    ".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".m4v",
     ".rmvb", ".flv", ".webm", ".mpg", ".mpeg", ".m2ts", ".vob", ".3gp",
 )
 

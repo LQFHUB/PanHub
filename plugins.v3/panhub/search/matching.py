@@ -310,13 +310,71 @@ def _detect_codec(text: str) -> str:
 
 
 _VIDEO_EXTENSIONS = {
-    ".mkv", ".mp4", ".ts", ".m2ts", ".iso", ".avi", ".mov", ".wmv", ".flv",
+    ".mkv", ".mp4", ".ts", ".m2ts", ".avi", ".mov", ".wmv", ".flv",
     ".rmvb", ".rm", ".webm", ".m4v", ".mpg", ".mpeg", ".vob", ".mts",
 }
 
+# v0.9.1：默认视频白名单绝不含 .iso，ISO 原盘资源由独立 ISO 特征识别并跳过。
+_ISO_SIDECAR_EXTENSIONS = {
+    ".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".nfo",
+    ".jpg", ".jpeg", ".png", ".webp", ".txt", ".md", ".url",
+}
+_ISO_TEXT_PATTERNS = (
+    re.compile(r"\.iso(?=$|[\s\]\)】»»,;，；]|\.\d{1,3}$)", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9])iso(?![A-Za-z0-9])", re.IGNORECASE),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:bd|dvd|uhd|bd25|bd50|4k|bluray|blu[-_.\s]*ray)"
+        r"[-_.\s]*iso(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?<![A-Za-z0-9])bdmv(?![A-Za-z0-9])", re.IGNORECASE),
+    re.compile(r"(?:蓝光原盘|蓝光|原盘)[-_.\s]*iso", re.IGNORECASE),
+)
+
+
+def is_iso_resource(text: str, tags: Sequence[str] = ()) -> bool:
+    """判断标题/标签/文件名是否明确指向 ISO 原盘格式资源。
+
+    仅匹配 ``.iso`` 扩展名、独立词 ``ISO``、``BDISO`` / ``DVDISO`` / ``UHD-ISO`` /
+    ``蓝光ISO`` / ``原盘ISO`` / ``BDMV`` 等明确原盘特征；使用 ASCII 字母数字边界，
+    不会误杀 ``Prison`` / ``Episode`` / ``Poison``，也不会影响
+    ``BluRay Remux`` / ``UHD BluRay MKV`` 等正常资源。
+    """
+    parts = [text]
+    if isinstance(tags, str):
+        parts.append(tags)
+    elif tags:
+        parts.extend(list(tags))
+    for raw in parts:
+        if raw is None:
+            continue
+        value = unicodedata.normalize("NFKC", str(raw))
+        if not value.strip():
+            continue
+        for pattern in _ISO_TEXT_PATTERNS:
+            if pattern.search(value):
+                return True
+    return False
+
+
+def is_iso_filename(name: str) -> bool:
+    """判断文件名是否为 ISO 格式（含明确 ISO 标记，忽略字幕/图片等旁路文件）。"""
+    text = unicodedata.normalize("NFKC", str(name or "")).strip().lower()
+    if not text:
+        return False
+    base = text.rsplit("/", 1)[-1]
+    if not base:
+        return False
+    if base.endswith(".iso") or re.search(r"\.iso\.\d{1,3}$", base):
+        return True
+    ext = ("." + base.rsplit(".", 1)[-1]) if "." in base else ""
+    if ext in _ISO_SIDECAR_EXTENSIONS:
+        return False
+    return is_iso_resource(base)
+
 
 def is_video_filename(name: str) -> bool:
-    """按扩展名判断是否为视频文件名（忽略目录与字幕/图片等旁路文件）。"""
+    """按扩展名判断是否为视频文件名（忽略目录与字幕/图片等旁路文件，绝不含 .iso）。"""
     text = str(name or "").strip().lower()
     if not text:
         return False

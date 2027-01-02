@@ -23,6 +23,8 @@ from ..search.aggregator import CLOUD_TYPE_VALUES
 from ..search.link_check import MAX_BATCH, link_checker
 from ..search.matching import (
     infer_media_type,
+    is_iso_filename,
+    is_iso_resource,
     is_video_filename,
     parse_episode_numbers,
     parse_quality_info,
@@ -1018,6 +1020,65 @@ class SubscriptionService:
                 })
         return entries
 
+    def _inspect_share_iso(
+        self,
+        sub: dict[str, Any],
+        share_url: str,
+        password: str,
+    ) -> dict[str, Any]:
+        """检查分享快照文件列表是否全部/混有 ISO 资源。"""
+        list_fn = getattr(self.transfer_service, "list_share_files", None)
+        preview_fn = getattr(self.transfer_service, "preview", None)
+        if not callable(list_fn) and not callable(preview_fn):
+            return {"available": False}
+        account_id = sub.get("account_id") or None
+        preview: Any = None
+        try:
+            if callable(list_fn):
+                preview = list_fn(share_url, password, account_id)
+            else:
+                preview = preview_fn(share_url, password, account_id)
+        except TypeError:
+            try:
+                if callable(list_fn):
+                    preview = list_fn(share_url, password)
+                else:
+                    preview = preview_fn(share_url, password)
+            except Exception:
+                return {"available": False}
+        except Exception:
+            return {"available": False}
+        entries = self._preview_file_entries(preview)
+        if not entries:
+            return {"available": False}
+        iso_entries: list[dict[str, Any]] = []
+        video_entries: list[dict[str, Any]] = []
+        for entry in entries:
+            if entry.get("is_dir"):
+                continue
+            name = str(entry.get("name") or "")
+            if not name:
+                continue
+            if is_iso_filename(name) or is_iso_resource(name):
+                iso_entries.append(entry)
+            elif is_video_filename(name):
+                video_entries.append(entry)
+        has_iso = bool(iso_entries)
+        video_ids: list[str] = []
+        for entry in video_entries:
+            fid = str(entry.get("file_id") or "")
+            if fid and fid not in video_ids:
+                video_ids.append(fid)
+        return {
+            "available": True,
+            "has_iso": has_iso,
+            "all_iso": bool(has_iso and not video_entries),
+            "mixed": bool(has_iso and video_entries),
+            "iso_count": len(iso_entries),
+            "video_file_ids": video_ids,
+            "total_count": len(entries),
+        }
+
     def _inspect_incremental_share(
         self,
         sub: dict[str, Any],
@@ -1055,6 +1116,25 @@ class SubscriptionService:
             )
             return {"available": False, "error": str(exc)}
         entries = self._preview_file_entries(preview)
+        iso_entries = []
+        non_iso_video_entries = []
+        for entry in entries:
+            if entry.get("is_dir"):
+                continue
+            file_name = str(entry.get("name") or "")
+            if not file_name:
+                continue
+            if is_iso_filename(file_name) or is_iso_resource(file_name):
+                iso_entries.append(entry)
+            elif is_video_filename(file_name):
+                non_iso_video_entries.append(entry)
+        if iso_entries and not non_iso_video_entries:
+            return {
+                "available": True,
+                "all_iso": True,
+                "iso_count": len(iso_entries),
+                "total_count": len(entries),
+            }
         season = self._effective_tv_season(sub)
         share_eps: set[int] = set()
         episode_files: list[tuple[set[int], str]] = []
@@ -1181,6 +1261,7 @@ class SubscriptionService:
                     "skipped_lower_quality": 0,
                     "skipped_invalid": 0,
                     "skipped_no_new_episodes": 0,
+                    "skipped_iso": 0,
                     "subscription": updated_sub,
                 }
 
@@ -1195,6 +1276,7 @@ class SubscriptionService:
         skipped_duplicate = 0
         skipped_lower_quality = 0
         skipped_no_new_episodes = 0
+        skipped_iso = 0
         hits: list[dict[str, Any]] = []
         candidates: list[dict[str, Any]] = []
 
@@ -1236,11 +1318,26 @@ class SubscriptionService:
         matched_core: list[dict[str, Any]] = []
 
         def evaluate_candidate(item: dict[str, Any], *, relaxed: bool) -> Optional[dict[str, Any]]:
+            nonlocal skipped_iso
             title = str(item.get("title") or "")
             if not title:
                 return None
             tags = list(item.get("tags") or [])
             description = str(item.get("description") or "")
+            filename = str(item.get("file_name") or item.get("filename") or "")
+            if (
+                is_iso_resource(title, tags)
+                or is_iso_filename(title)
+                or (filename and is_iso_resource(filename))
+            ):
+                if not item.get("_iso_filtered"):
+                    item["_iso_filtered"] = True
+                    skipped_iso += 1
+                    logger.info(
+                        "[PanHub] 跳过 ISO 格式资源: sub_id=%s title=%s",
+                        sub_id, title,
+                    )
+                return None
             item_media = str(item.get("media_type") or "").strip().lower()
             if not item_media:
                 item_media = infer_media_type(title, tags)
@@ -1398,6 +1495,20 @@ class SubscriptionService:
                         sub, share_url, share_password, sorted(existing_eps),
                     )
                     if inc.get("available"):
+                        if inc.get("all_iso"):
+                            now = _now()
+                            self.store.update_subscription_hit(
+                                existing_hit["id"], last_seen_at=now,
+                            )
+                            logger.info(
+                                "[PanHub] 跳过 ISO 格式资源: sub_id=%s title=%s "
+                                "share_code=%s iso_files=%d",
+                                sub_id, sub_title,
+                                candidate.get("share_code") or "-",
+                                int(inc.get("iso_count") or 0),
+                            )
+                            skipped_iso += 1
+                            continue
                         new_eps = list(inc.get("new_episodes") or [])
                         now = _now()
                         if not new_eps:
@@ -1427,6 +1538,7 @@ class SubscriptionService:
                                 "file_ids": list(inc.get("file_ids") or []),
                                 "incremental": True,
                                 "new_episodes": new_eps,
+                                "_share_iso_checked": True,
                             },
                         )
                         logger.info(
@@ -1524,11 +1636,41 @@ class SubscriptionService:
                 inserted["status"] = "failed"
                 errors.append("命中缺少可转存链接")
                 continue
+            share_password = str(candidate.get("password") or "")
+            iso_check = self._inspect_share_iso(sub, share_url, share_password)
+            if iso_check.get("all_iso"):
+                logger.info(
+                    "[PanHub] 跳过 ISO 格式资源: sub_id=%s title=%s share_code=%s "
+                    "iso_files=%d",
+                    sub_id, sub_title,
+                    candidate.get("share_code") or "-",
+                    int(iso_check.get("iso_count") or 0),
+                )
+                self.store.update_subscription_hit(inserted["id"], status="skipped")
+                inserted["status"] = "skipped"
+                skipped_iso += 1
+                continue
+            extra_payload: dict[str, Any] = {}
+            if iso_check.get("available"):
+                extra_payload["_share_iso_checked"] = True
+                if iso_check.get("mixed"):
+                    video_ids = list(iso_check.get("video_file_ids") or [])
+                    if video_ids:
+                        extra_payload["file_ids"] = video_ids
+                    logger.info(
+                        "[PanHub] 分享文件列表过滤 ISO 格式资源: sub_id=%s title=%s "
+                        "share_code=%s iso_files=%d retained_files=%d",
+                        sub_id, sub_title,
+                        candidate.get("share_code") or "-",
+                        int(iso_check.get("iso_count") or 0),
+                        len(video_ids),
+                    )
             transfer_payload = self._make_transfer_payload(
                 sub, candidate,
                 sub_id=sub_id, sub_title=sub_title, sub_media=sub_media,
                 sub_year=sub_year, sub_season=sub_season,
                 sub_provider=sub_provider, hit_id=str(inserted["id"]),
+                extra=extra_payload or None,
             )
             try:
                 outcome = self.transfer_service.execute(transfer_payload)
@@ -1614,6 +1756,7 @@ class SubscriptionService:
             "skipped_lower_quality": skipped_lower_quality,
             "skipped_invalid": skipped_invalid,
             "skipped_no_new_episodes": skipped_no_new_episodes,
+            "skipped_iso": skipped_iso,
             "subscription": updated_sub,
         }
 

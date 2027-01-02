@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.9.0`
+- 插件版本：`0.9.1`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,11 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.9.1 禁止转存 ISO 格式资源
+
+- 选片与订阅追更：自动跳过标题/标签/文件名含 `.iso` 扩展名、独立词 `ISO`、`BDISO`、`DVDISO`、`UHD-ISO`、`蓝光ISO`、`原盘ISO`、`BDMV` 等明确 ISO 原盘特征的候选，不误杀 `BluRay Remux`、`UHD BluRay MKV` 及 `Prison`/`Episode`/`Poison` 等无关词；防滤空兜底同样严格排除 ISO 资源。
+- 分享文件列表与转存兜底：115 分享快照中媒体文件全部为 `.iso` 时拒绝自动转存并记录 `[PanHub]` 跳过日志；混有 `.iso` 与正常视频文件时自动过滤 `.iso`，只转存正常视频文件；默认视频后缀白名单移除 `.iso`。
 
 ### v0.9.0 剧集追更闭环与订阅界面精简
 

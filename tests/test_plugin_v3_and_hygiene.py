@@ -107,7 +107,7 @@ def test_plugin_instantiation_metadata_and_no_legacy_v2_attrs(monkeypatch, tmp_p
     monkeypatch.setenv("PANHUB_DATA_DIR", str(tmp_path / "data"))
     instance = PanHub()
     assert instance.plugin_name == "PanHub 网盘影视中枢"
-    assert instance.plugin_version == "0.9.0"
+    assert instance.plugin_version == "0.9.1"
     assert instance.plugin_author == "LQFHUB"
     assert instance.plugin_icon == "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
     assert instance.get_state() is False
@@ -220,8 +220,8 @@ def test_package_v3_json_and_dist_remote_entry(repo_root: Path):
     data = json.loads(package_path.read_text(encoding="utf-8"))
     assert set(data.keys()) == {"PanHub"}
     info = data["PanHub"]
-    assert PanHub.plugin_version == "0.9.0"
-    assert info["version"] == "0.9.0"
+    assert PanHub.plugin_version == "0.9.1"
+    assert info["version"] == "0.9.1"
     assert info["system_version"] == ">=3.1.0"
     assert info["release"] is False
     assert info["name"]
@@ -343,7 +343,7 @@ def test_api_accounts_masking_config_and_overview(plugin):
     overview = instance.api_overview()
     assert overview["code"] == 0
     data = overview["data"]
-    assert data["version"] == "0.9.0"
+    assert data["version"] == "0.9.1"
     assert data["accounts_total"] == 1
     assert data["accounts_valid"] == 1
     assert "assets" in data and "gateway" in data and "mediawarp" in data
