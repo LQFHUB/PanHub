@@ -650,6 +650,7 @@ class PanHub(_PluginBase):
             self._mediawarp = MediaWarpManager(
                 _field(self._config, "mediawarp", None),
                 prefixes=collect_mediawarp_prefixes(self._config),
+                data_dir=data_dir,
                 logger=_LOGGER,
             )
             self._cascade_delete = CascadeDeleteService(
@@ -739,7 +740,12 @@ class PanHub(_PluginBase):
                     _LOGGER.warning("PanHub 生活事件监听启动失败: %s", exc)
             if self._enabled and bool(_field(_field(self._config, "mediawarp", None), "enabled", False)):
                 try:
-                    self._mediawarp.start()
+                    started = bool(self._mediawarp.start())
+                    if not started:
+                        _LOGGER.warning(
+                            "PanHub MediaWarp 托管启动失败: %s",
+                            self._mediawarp.last_error or "unknown",
+                        )
                 except Exception as exc:
                     _LOGGER.warning("PanHub MediaWarp 托管启动失败: %s", exc)
             cascade_cfg = _field(self._config, "cascade_delete", None)
@@ -765,6 +771,108 @@ class PanHub(_PluginBase):
                     self._register_host_subscribe_event()
                 except Exception as exc:
                     _LOGGER.warning("PanHub 宿主订阅联动事件注册失败: %s", exc)
+
+    def update_config(self, config: Dict[str, Any]) -> bool:
+        """配置更新保存入口：持久化配置后按最新配置同步 MediaWarp 运行态。"""
+        saved = True
+        parent = getattr(super(), "update_config", None)
+        if callable(parent):
+            try:
+                result = parent(config)
+                if result is False:
+                    saved = False
+            except TypeError:
+                try:
+                    result = parent(config=config)
+                    if result is False:
+                        saved = False
+                except Exception as exc:
+                    _LOGGER.warning("PanHub 保存配置失败: %s", exc)
+                    saved = False
+            except Exception as exc:
+                _LOGGER.warning("PanHub 保存配置失败: %s", exc)
+                saved = False
+        if saved and getattr(self, "_initialized", False):
+            try:
+                self._sync_mediawarp_runtime_config(config)
+            except Exception as exc:
+                _LOGGER.warning("PanHub MediaWarp 配置更新同步失败: %s", exc)
+        return saved
+
+    def _sync_mediawarp_runtime_config(self, config_data: Any) -> None:
+        """按最新配置同步 MediaWarp 托管器字段，必要时重写 config.yaml 并重启。"""
+        manager = getattr(self, "_mediawarp", None)
+        if manager is None:
+            return
+        raw_mw: Any = None
+        if isinstance(config_data, dict):
+            raw_mw = config_data.get("mediawarp")
+            if raw_mw is None and any(
+                key in config_data
+                for key in ("enabled", "managed", "binary_path", "config_dir", "listen_port", "overrides")
+            ):
+                raw_mw = config_data
+        if raw_mw is None:
+            return
+        try:
+            parsed = (
+                MediaWarpConfig.model_validate(raw_mw)
+                if hasattr(MediaWarpConfig, "model_validate")
+                else MediaWarpConfig(**raw_mw)
+            )
+        except Exception as exc:
+            _LOGGER.warning("PanHub MediaWarp 配置校验失败: %s", exc)
+            return
+        if hasattr(self._config, "mediawarp"):
+            try:
+                _set_field(self._config, "mediawarp", parsed)
+            except Exception:
+                pass
+        manager.config = parsed
+        manager.enabled = bool(_field(parsed, "enabled", False))
+        manager.managed = bool(_field(parsed, "managed", True))
+        manager.legacy_base_url = str(_field(parsed, "base_url", "") or "").strip().rstrip("/")
+        configured_dir = str(_field(parsed, "config_dir", "") or "").strip()
+        if configured_dir:
+            manager.config_dir = configured_dir
+            manager._config_dir_auto = False
+        elif getattr(manager, "_config_dir_auto", False) or not manager.config_dir:
+            manager.config_dir = str(manager.default_config_dir())
+            manager._config_dir_auto = True
+        configured_binary = str(_field(parsed, "binary_path", "") or "").strip()
+        if configured_binary:
+            manager.binary_path = configured_binary
+            manager._binary_configured = True
+            manager._binary_auto = False
+        elif getattr(manager, "_binary_configured", False):
+            manager.binary_path = ""
+            manager._binary_configured = False
+            manager._binary_auto = True
+        if not manager.binary_path:
+            manager.ensure_binary_path()
+        manager.overrides = dict(_field(parsed, "overrides", {}) or {})
+        prefixes = collect_mediawarp_prefixes(self._config)
+        manager.prefixes = prefixes
+        renderer = getattr(manager, "renderer", None)
+        if renderer is not None:
+            renderer.config = parsed
+            if hasattr(renderer, "prefixes"):
+                renderer.prefixes = prefixes
+        if not manager.enabled:
+            manager.stop()
+            return
+        result = manager.apply_config(write_file=True)
+        if result.get("error"):
+            _LOGGER.warning("PanHub MediaWarp 配置写入失败: %s", result.get("error"))
+            return
+        if result.get("restarted"):
+            return
+        if not manager._process_alive(manager._process):
+            if not manager.start():
+                _LOGGER.warning(
+                    "PanHub MediaWarp 托管启动失败: %s",
+                    manager.last_error or "unknown",
+                )
 
     def get_state(self) -> bool:
         """返回插件当前启用状态。"""
@@ -3890,7 +3998,13 @@ class PanHub(_PluginBase):
             self._persist_config()
         status = self._mediawarp_status_data()
         if not ok:
-            return self._err("MediaWarp 启动失败（请检查二进制路径与托管配置）", 5008, {"started": False, "status": status})
+            error_text = str(status.get("last_error") or "请检查二进制路径与托管配置")
+            _LOGGER.warning("PanHub MediaWarp 手动启动失败: %s", error_text)
+            return self._err(
+                f"MediaWarp 启动失败: {error_text}",
+                5008,
+                {"started": False, "status": status},
+            )
         message = "MediaWarp 已启动"
         return self._ok({"started": True, "message": message, "status": status}, msg=message)
 
@@ -3928,7 +4042,13 @@ class PanHub(_PluginBase):
         self._persist_config()
         status = self._mediawarp_status_data()
         if not ok:
-            return self._err("MediaWarp 重启失败", 5009, {"restarted": False, "status": status})
+            error_text = str(status.get("last_error") or "未知错误")
+            _LOGGER.warning("PanHub MediaWarp 重启失败: %s", error_text)
+            return self._err(
+                f"MediaWarp 重启失败: {error_text}",
+                5009,
+                {"restarted": False, "status": status},
+            )
         message = "MediaWarp 已重启"
         return self._ok({"restarted": True, "message": message, "status": status}, msg=message)
 
@@ -4031,8 +4151,8 @@ class PanHub(_PluginBase):
             result = manager.apply_config(overrides, write_file=write_file)
         except Exception as exc:
             return self._err(f"应用 MediaWarp 配置失败: {type(exc).__name__}: {exc}", 5010)
-        restarted = False
-        if restart:
+        restarted = bool((result or {}).get("restarted"))
+        if restart and not restarted and not (result or {}).get("error"):
             try:
                 restarted = bool(manager.restart())
             except Exception:
@@ -4040,6 +4160,7 @@ class PanHub(_PluginBase):
         data = dict(result or {})
         data["restarted"] = restarted
         if data.get("error"):
+            _LOGGER.warning("PanHub MediaWarp 配置应用失败: %s", data.get("error"))
             return self._err(f"应用 MediaWarp 配置失败: {data.get('error')}", 5010, data)
         mediawarp_cfg = _field(self._config, "mediawarp", None)
         if mediawarp_cfg is not None:
