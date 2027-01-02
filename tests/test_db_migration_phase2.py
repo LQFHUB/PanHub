@@ -71,9 +71,9 @@ def _seed_phase1_asset(path: Path) -> None:
 def test_new_db_initializes_to_v4(tmp_path: Path):
     store = AssetStore(tmp_path / "new.db")
     store.initialize()
-    assert SCHEMA_VERSION == 5
+    assert SCHEMA_VERSION == 6
     versions = {row["version"] for row in store.conn.execute("SELECT version FROM schema_migrations")}
-    assert versions == {1, 2, 3, 4, 5}
+    assert versions == {1, 2, 3, 4, 5, 6}
     tables = {row["name"] for row in store.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert PHASE2_TABLES.issubset(tables)
     # v2.1 subscriptions 修订字段
@@ -88,7 +88,7 @@ def test_new_db_initializes_to_v4(tmp_path: Path):
     }.issubset(sub_cols)
     # 幂等再次初始化
     store.initialize()
-    assert sorted(int(r["version"]) for r in store.conn.execute("SELECT version FROM schema_migrations")) == [1, 2, 3, 4, 5]
+    assert sorted(int(r["version"]) for r in store.conn.execute("SELECT version FROM schema_migrations")) == [1, 2, 3, 4, 5, 6]
     store.close()
 
 
@@ -98,7 +98,7 @@ def test_v1_db_upgrades_smoothly_to_v4(tmp_path: Path):
     store = AssetStore(db)
     store.initialize()
     versions = {row["version"] for row in store.conn.execute("SELECT version FROM schema_migrations")}
-    assert versions == {1, 2, 3, 4, 5}
+    assert versions == {1, 2, 3, 4, 5, 6}
     tables = {row["name"] for row in store.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert PHASE2_TABLES.issubset(tables)
     # 既有 v1 表仍可用
@@ -115,7 +115,7 @@ def test_v3_db_upgrades_to_v4_preserving_phase1_data(tmp_path: Path):
     store = AssetStore(db)
     store.initialize()
     versions = {row["version"] for row in store.conn.execute("SELECT version FROM schema_migrations")}
-    assert versions == {1, 2, 3, 4, 5}
+    assert versions == {1, 2, 3, 4, 5, 6}
 
     asset = store.get_asset("p115", "acc1", "f-old")
     assert asset is not None
@@ -386,7 +386,7 @@ def test_chart_subscriptions_and_sync_logs_crud(tmp_path: Path):
 
 
 def test_phase2_config_models_masking_and_compat():
-    assert SCHEMA_VERSION == 5
+    assert SCHEMA_VERSION == 6
 
     search = SearchConfig(
         pansou_password="secret-pass",

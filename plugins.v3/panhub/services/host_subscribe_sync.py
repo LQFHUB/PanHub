@@ -391,16 +391,23 @@ class HostSubscribeSyncService:
         # 不写入 account_id / target_path：TransferService 执行时会按当前
         # transfer.default_account_id 与 movie_target_path / tv_target_path /
         # default_target_path 动态解析，天然沿用 PanHub 当前默认转存配置。
+        media_type = str(target.get("media_type") or "")
+        is_movie = media_type == "movie"
         return {
             "title": str(target.get("title") or ""),
             "original_title": str(target.get("original_title") or ""),
-            "media_type": str(target.get("media_type") or ""),
+            "media_type": media_type,
             "year": target.get("year"),
             "season": target.get("season"),
             "tmdb_id": target.get("tmdb_id"),
             "douban_id": target.get("douban_id"),
             "poster": str(target.get("poster") or ""),
             "provider": "p115",
+            "quality_rules": {
+                "prefer_4k": is_movie,
+                "prefer_remux": is_movie,
+                "upgrade_enabled": False,
+            },
         }
 
     # ------------------------------------------------------------------

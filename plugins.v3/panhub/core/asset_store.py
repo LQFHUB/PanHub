@@ -23,7 +23,7 @@ from typing import Any, Iterable, Iterator, Optional, Union
 
 from .models import AssetRecord
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 ASSET_COLUMNS = (
     "id",
@@ -390,12 +390,18 @@ CREATE INDEX IF NOT EXISTS idx_cascade_delete_logs_status  ON cascade_delete_log
 CREATE INDEX IF NOT EXISTS idx_cascade_delete_logs_source  ON cascade_delete_logs(trigger_source, created_at DESC);
 """
 
+
+_MIGRATION_6 = """
+-- v0.9.0: 剧集总集数 / 实际收集进度字段（由 initialize 中幂等 ALTER 保障旧库兼容）
+"""
+
 _MIGRATIONS: list[tuple[int, str]] = [
     (1, _MIGRATION_1),
     (2, _MIGRATION_2),
     (3, _MIGRATION_3),
     (4, _MIGRATION_4),
     (5, _MIGRATION_5),
+    (6, _MIGRATION_6),
 ]
 
 
@@ -480,16 +486,47 @@ class AssetStore:
                 if version in applied:
                     continue
                 try:
-                    conn.executescript(script)
-                    conn.execute(
-                        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
-                        (version, _now()),
-                    )
+                    if version == 6:
+                        self._ensure_subscription_episode_columns(conn)
+                        conn.execute(
+                            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                            (version, _now()),
+                        )
+                    else:
+                        conn.executescript(script)
+                        conn.execute(
+                            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                            (version, _now()),
+                        )
                 except sqlite3.Error:
                     # executescript 会隐式提交，忽略重复执行的竞态错误后继续校验
                     if version not in {row["version"] for row in conn.execute("SELECT version FROM schema_migrations")}:
                         raise
+            # 兜底：极老/被外部改动过的库若 schema_migrations 已到 6 但缺列，同样幂等补齐
+            self._ensure_subscription_episode_columns(conn)
             self._initialized = True
+
+    @staticmethod
+    def _ensure_subscription_episode_columns(conn: sqlite3.Connection) -> None:
+        """幂等为旧版 subscriptions 表补齐 v0.9.0 剧集进度字段（不丢旧数据）。"""
+        table_row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='subscriptions'"
+        ).fetchone()
+        if table_row is None:
+            return
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(subscriptions)")}
+        columns = (
+            ("total_episodes", "INTEGER NOT NULL DEFAULT 0"),
+            ("start_episode", "INTEGER NOT NULL DEFAULT 1"),
+            ("collected_episodes", "INTEGER NOT NULL DEFAULT 0"),
+            ("downloaded_episodes_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("missing_episodes_json", "TEXT NOT NULL DEFAULT '[]'"),
+        )
+        for name, ddl in columns:
+            if name in existing:
+                continue
+            conn.execute(f"ALTER TABLE subscriptions ADD COLUMN {name} {ddl}")
+        conn.commit()
 
     def ensure_initialized(self) -> None:
         if not self._initialized:
@@ -1548,6 +1585,8 @@ class AssetStore:
         "best_quality_score", "best_episode_count", "account_id", "target_path",
         "auto_transfer", "cron", "min_size_mb", "max_size_mb", "enabled", "run_count",
         "hit_count", "transferred_count", "last_run_at", "last_run_status", "last_error",
+        "total_episodes", "start_episode", "collected_episodes",
+        "downloaded_episodes_json", "missing_episodes_json",
         "created_at", "updated_at",
     )
     _SUBSCRIPTION_JSON_ALIASES = {
@@ -1556,6 +1595,8 @@ class AssetStore:
         "sources": ("sources_json", ["pansou", "tg_channel"]),
         "cloud_types": ("cloud_types_json", ["115"]),
         "quality_rules": ("quality_rules_json", {}),
+        "downloaded_episodes": ("downloaded_episodes_json", []),
+        "missing_episodes": ("missing_episodes_json", []),
     }
 
     @classmethod
@@ -1599,6 +1640,12 @@ class AssetStore:
         data["sources"] = _loads_json(data.pop("sources_json", None), ["pansou", "tg_channel"])
         data["cloud_types"] = _loads_json(data.pop("cloud_types_json", None), ["115"])
         data["quality_rules"] = _loads_json(data.pop("quality_rules_json", None), {})
+        data["downloaded_episodes"] = _loads_json(
+            data.pop("downloaded_episodes_json", None), []
+        )
+        data["missing_episodes"] = _loads_json(
+            data.pop("missing_episodes_json", None), []
+        )
         data["auto_transfer"] = bool(data.get("auto_transfer"))
         data["enabled"] = bool(data.get("enabled"))
         data.setdefault("original_title", "")
@@ -1606,6 +1653,9 @@ class AssetStore:
         data.setdefault("status", "active")
         data.setdefault("best_quality_score", 0)
         data.setdefault("best_episode_count", 0)
+        data.setdefault("total_episodes", 0)
+        data.setdefault("start_episode", 1)
+        data.setdefault("collected_episodes", 0)
         return data
 
     def _get_subscription_row(self, conn: sqlite3.Connection, sub_id: str) -> Optional[sqlite3.Row]:
@@ -1654,6 +1704,11 @@ class AssetStore:
                     "quality_rules_json": "{}",
                     "best_quality_score": 0,
                     "best_episode_count": 0,
+                    "total_episodes": 0,
+                    "start_episode": 1,
+                    "collected_episodes": 0,
+                    "downloaded_episodes_json": "[]",
+                    "missing_episodes_json": "[]",
                     "account_id": "",
                     "target_path": "",
                     "auto_transfer": 1,
@@ -1756,6 +1811,19 @@ class AssetStore:
     @staticmethod
     def _row_to_hit(row: Optional[sqlite3.Row]) -> Optional[dict[str, Any]]:
         return dict(row) if row is not None else None
+
+    def find_subscription_hit(
+        self, subscription_id: str, dedupe_key: str
+    ) -> Optional[dict[str, Any]]:
+        """按订阅 + 去重键查询已有命中记录（不改变状态）。"""
+        with self._lock:
+            conn = self._connect()
+            self.ensure_initialized()
+            row = conn.execute(
+                "SELECT * FROM subscription_hits WHERE subscription_id=? AND dedupe_key=?",
+                (str(subscription_id), str(dedupe_key)),
+            ).fetchone()
+            return self._row_to_hit(row)
 
     def insert_subscription_hit(self, record: dict[str, Any]) -> Optional[dict[str, Any]]:
         data = dict(record or {})

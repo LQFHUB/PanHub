@@ -5602,6 +5602,20 @@ class PanHub(_PluginBase):
             },
             {
                 "path": "/subscriptions/{sub_id}",
+                "endpoint": self.api_update_subscription,
+                "methods": ["PUT"],
+                "auth": "bear",
+                "summary": "更新独立订阅（PUT 别名）",
+            },
+            {
+                "path": "/subscriptions/{sub_id}",
+                "endpoint": self.api_update_subscription,
+                "methods": ["PATCH"],
+                "auth": "bear",
+                "summary": "局部更新独立订阅（PATCH 别名）",
+            },
+            {
+                "path": "/subscriptions/{sub_id}",
                 "endpoint": self.api_delete_subscription,
                 "methods": ["DELETE"],
                 "auth": "bear",
@@ -5649,7 +5663,7 @@ class PanHub(_PluginBase):
                 "endpoint": self.api_discover,
                 "methods": ["GET"],
                 "auth": "bear",
-                "summary": "实时多维筛选豆瓣/TMDB 影视榜单",
+                "summary": "实时多维筛选豆瓣/TMDB 网盘榜单",
             },
             {
                 "path": "/poster-proxy",
@@ -5893,29 +5907,21 @@ class PanHub(_PluginBase):
             return {"error": str(exc)}
 
     def get_sidebar_nav(self) -> List[Dict[str, Any]]:
-        """返回 MoviePilot v3 侧边栏整页导航定义（Phase 2 三个启用入口）。"""
+        """返回 MoviePilot v3 侧边栏整页导航定义（网盘榜单 / 网盘订阅两个启用入口）。"""
         if not self._enabled:
             return []
         return [
             {
                 "nav_key": "main",
-                "title": "影视榜单",
+                "title": "网盘榜单",
                 "icon": "mdi-movie-filter-outline",
                 "section": "discovery",
                 "permission": "discovery",
                 "order": 30,
             },
             {
-                "nav_key": "search",
-                "title": "网盘搜索",
-                "icon": "mdi-cloud-search-outline",
-                "section": "discovery",
-                "permission": "discovery",
-                "order": 31,
-            },
-            {
                 "nav_key": "subscribe",
-                "title": "订阅管理",
+                "title": "网盘订阅",
                 "icon": "mdi-bookmark-check-outline",
                 "section": "subscribe",
                 "permission": "subscribe",

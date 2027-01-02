@@ -309,6 +309,96 @@ def _detect_codec(text: str) -> str:
     return best[0]
 
 
+_VIDEO_EXTENSIONS = {
+    ".mkv", ".mp4", ".ts", ".m2ts", ".iso", ".avi", ".mov", ".wmv", ".flv",
+    ".rmvb", ".rm", ".webm", ".m4v", ".mpg", ".mpeg", ".vob", ".mts",
+}
+
+
+def is_video_filename(name: str) -> bool:
+    """按扩展名判断是否为视频文件名（忽略目录与字幕/图片等旁路文件）。"""
+    text = str(name or "").strip().lower()
+    if not text:
+        return False
+    base = text.rsplit("/", 1)[-1]
+    if "." not in base:
+        return False
+    return ("." + base.rsplit(".", 1)[-1]) in _VIDEO_EXTENSIONS
+
+
+def _extract_explicit_season(text: str) -> int | None:
+    for pattern in (
+        r"[Ss](\d{1,2})[\s._-]*[Ee]\d{1,3}",
+        r"[Ss]eason[\s._-]*(\d{1,2})",
+        r"第\s*(\d{1,2})\s*季",
+    ):
+        m = re.search(pattern, text)
+        if m:
+            try:
+                return int(m.group(1))
+            except ValueError:
+                continue
+    return None
+
+
+def parse_episode_numbers(filename: str, *, season: int | None = None) -> list[int]:
+    """从单个视频文件名解析集号列表。
+
+    支持 ``S01E05``、``E05``、``EP05``、``第05集`` 及区间 ``S01E01-E08`` /
+    ``第1-8集``。若文件名显式标注了季号且与目标 ``season`` 不一致，返回空列表；
+    单季文件名未标注季号时默认放行。
+    """
+    raw = unicodedata.normalize("NFKC", str(filename or "")).upper()
+    if not raw:
+        return []
+    if not is_video_filename(raw):
+        return []
+    explicit_season = _extract_explicit_season(raw)
+    if season is not None and explicit_season is not None and explicit_season != int(season):
+        return []
+    episodes: set[int] = set()
+
+    # 1) S01E01-E08 / S01E01-08 / S01E01~E08 / S01E01E02
+    for m in re.finditer(
+        r"S\d{1,2}[\s._-]*E(\d{1,3})\s*(?:-|~|至|到|_)\s*(?:E)?(\d{1,3})",
+        raw,
+    ):
+        start, end = int(m.group(1)), int(m.group(2))
+        if 0 < start <= end <= 999:
+            episodes.update(range(start, end + 1))
+
+    # 2) 单集/多集 S01E05、S01E05E06
+    for m in re.finditer(r"S\d{1,2}[\s._-]*E(\d{1,3})", raw):
+        ep = int(m.group(1))
+        if 0 < ep <= 999:
+            episodes.add(ep)
+    for m in re.finditer(r"[\s._-]E(\d{1,3})(?![0-9])", raw):
+        ep = int(m.group(1))
+        if 0 < ep <= 999:
+            episodes.add(ep)
+
+    # 3) 第1-8集 / 第05集 / 第5话 / 第3期
+    for m in re.finditer(r"第\s*(\d{1,3})\s*(?:-|~|至|到)\s*(\d{1,3})\s*[集话期]", raw):
+        start, end = int(m.group(1)), int(m.group(2))
+        if 0 < start <= end <= 999:
+            episodes.update(range(start, end + 1))
+    for m in re.finditer(r"第\s*(\d{1,3})\s*[集话期]", raw):
+        ep = int(m.group(1))
+        if 0 < ep <= 999:
+            episodes.add(ep)
+
+    # 4) EP05 / E05 独立标记（避免误伤 x265/HEVC 等编码文本）
+    for m in re.finditer(r"(?<![A-Z0-9])EP[\s._-]?(\d{1,3})(?![0-9])", raw):
+        ep = int(m.group(1))
+        if 0 < ep <= 999:
+            episodes.add(ep)
+    for m in re.finditer(r"(?<![A-Z0-9])E[\s._-]?(\d{1,3})(?![0-9])", raw):
+        ep = int(m.group(1))
+        if 0 < ep <= 999:
+            episodes.add(ep)
+    return sorted(episodes)
+
+
 def parse_episode_count(text: str) -> int:
     """解析集数：S01E01-E24 / 全24集 / EP01-12 / 更新至16集 / 第1-24集。"""
     if not text:
@@ -392,6 +482,16 @@ def parse_quality_info(title: str, tags: Sequence[str] = ()) -> dict[str, Any]:
         if codec == name:
             score += points
             break
+    # 影视/剧集候选优先级：4K Remux 稳居最高，其次 4K / Remux，
+    # 明显高于普通 1080p WEB-DL / WEBRip，避免同分或倒挂。
+    if resolution == "2160p" and medium == "remux":
+        score += 140
+    elif resolution == "2160p":
+        score += 70
+    elif medium == "remux":
+        score += 50
+    elif medium in {"web-dl", "webrip"} and resolution == "1080p":
+        score += 0
     return {
         "resolution": resolution,
         "medium": medium,

@@ -945,6 +945,7 @@ class ChartSubscriptionService:
                 })
                 continue
 
+            is_movie = item_media == "movie"
             payload = {
                 "title": title,
                 "original_title": item.original_title or "",
@@ -957,6 +958,11 @@ class ChartSubscriptionService:
                 "account_id": chart_account,
                 "target_path": chart_target_path,
                 "auto_transfer": chart_auto_transfer,
+                "quality_rules": {
+                    "prefer_4k": is_movie,
+                    "prefer_remux": is_movie,
+                    "upgrade_enabled": False,
+                },
             }
             try:
                 sub = self.subscription_service.create(payload)

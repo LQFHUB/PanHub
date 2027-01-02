@@ -546,7 +546,11 @@ def test_m4_failed_hit_can_be_retried_on_next_run(store: AssetStore):
     hits2, _ = store.list_subscription_hits(sub["id"])
     assert hits2[0]["status"] == "transferred"
 
-    third = sub_service.run(sub["id"])
+    # v0.9.0：默认不洗版，电影成功转存后已自动 completed，普通追更跳过
+    assert sub_service.get(sub["id"])["status"] == "completed"
+    skipped_run = sub_service.run(sub["id"])
+    assert skipped_run["status"] == "skipped"
+    third = sub_service.run(sub["id"], force=True)
     assert third["transferred"] == 0
     assert third["skipped_duplicate"] == 1
 

@@ -209,11 +209,9 @@ def test_sidebar_nav_three_entries_match_vite_exposes(monkeypatch, tmp_path, rep
     try:
         sidebar = instance.get_sidebar_nav()
         assert sidebar == [
-            {"nav_key": "main", "title": "影视榜单", "icon": "mdi-movie-filter-outline",
+            {"nav_key": "main", "title": "网盘榜单", "icon": "mdi-movie-filter-outline",
              "section": "discovery", "permission": "discovery", "order": 30},
-            {"nav_key": "search", "title": "网盘搜索", "icon": "mdi-cloud-search-outline",
-             "section": "discovery", "permission": "discovery", "order": 31},
-            {"nav_key": "subscribe", "title": "订阅管理", "icon": "mdi-bookmark-check-outline",
+            {"nav_key": "subscribe", "title": "网盘订阅", "icon": "mdi-bookmark-check-outline",
              "section": "subscribe", "permission": "subscribe", "order": 32},
         ]
         vite_text = (repo_root / "frontend" / "vite.config.js").read_text(encoding="utf-8")
@@ -420,6 +418,9 @@ def test_phase2_search_transfer_subscriptions_charts_overview_e2e(monkeypatch, t
             "sources": ["pansou"], "cloud_types": ["115"],
             "account_id": "acc1", "target_path": "/电影",
             "auto_transfer": True, "enabled": True,
+            "quality_rules": {
+                "prefer_4k": True, "prefer_remux": True, "upgrade_enabled": True,
+            },
         })
         assert created["code"] == 0, created
         sub_id = created["data"]["subscription"]["id"]

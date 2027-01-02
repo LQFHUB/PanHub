@@ -659,7 +659,9 @@ def test_subscription_crud_and_status_enabled_linkage(store: AssetStore):
     assert created["keywords"] == [] and created["exclude_keywords"] == []
     assert created["sources"] == ["pansou", "tg_channel"]
     assert created["cloud_types"] == ["115"]
-    assert created["quality_rules"]["upgrade_enabled"] is True
+    assert created["quality_rules"]["upgrade_enabled"] is False
+    assert created["quality_rules"]["prefer_4k"] is True
+    assert created["quality_rules"]["prefer_remux"] is True
     assert created["best_quality_score"] == 0
     assert created["provider"] == "p115"
 
@@ -697,7 +699,7 @@ def test_subscription_crud_and_status_enabled_linkage(store: AssetStore):
 
     merged_rules = service.update(sub_id, {"quality_rules": {"prefer_4k": True}})
     assert merged_rules["quality_rules"]["prefer_4k"] is True
-    assert merged_rules["quality_rules"]["upgrade_enabled"] is True
+    assert merged_rules["quality_rules"]["upgrade_enabled"] is False
 
     with pytest.raises(SubscriptionError) as exc_info:
         service.list_hits("missing-id")
@@ -823,8 +825,11 @@ def test_subscription_upgrade_disabled_skips_higher_quality(store: AssetStore):
     service.run(sub["id"])
     assert service.get(sub["id"])["transferred_count"] == 1
 
+    # 默认不洗版：电影成功转存后自动 completed；强制追更也不会升级更高画质
+    completed = service.get(sub["id"])
+    assert completed["status"] == "completed" and completed["enabled"] is False
     search.items = [make_item("禁用升级 2023 2160p Remux", share_code="no4k")]
-    result = service.run(sub["id"])
+    result = service.run(sub["id"], force=True)
     assert result["transferred"] == 0
     assert result["skipped_lower_quality"] == 1
     assert len(provider.transfer_calls) == 1

@@ -149,14 +149,13 @@ def test_plugin_init_services_extensions_and_stop(plugin):
     assert default_config["enabled"] is True
 
     sidebar = instance.get_sidebar_nav()
-    assert isinstance(sidebar, list) and len(sidebar) == 3
-    assert [item["nav_key"] for item in sidebar] == ["main", "search", "subscribe"]
+    assert isinstance(sidebar, list) and len(sidebar) == 2
+    assert [item["nav_key"] for item in sidebar] == ["main", "subscribe"]
     assert [(item["section"], item["permission"]) for item in sidebar] == [
-        ("discovery", "discovery"),
         ("discovery", "discovery"),
         ("subscribe", "subscribe"),
     ]
-    assert [item["title"] for item in sidebar] == ["影视榜单", "网盘搜索", "订阅管理"]
+    assert [item["title"] for item in sidebar] == ["网盘榜单", "网盘订阅"]
     assert not any(item.get("reserved") or item.get("disabled") for item in sidebar)
 
     meta = instance.get_dashboard_meta()
