@@ -521,7 +521,7 @@ class PanHub(_PluginBase):
         "Phase 3 新增多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.8.5"
+    plugin_version = "0.8.6"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -1331,17 +1331,54 @@ class PanHub(_PluginBase):
             _LOGGER.warning("PanHub 通知发送失败", exc_info=True)
 
     def _on_transfer_success(self, account_id: str, provider: str = "p115", target_path: str = "") -> None:
-        """转存成功后按配置触发对应账号增量 STRM 同步（仅生成 .strm）。"""
+        """转存成功后异步定向扫描目标目录生成 STRM（不阻塞转存接口响应）。"""
         try:
             transfer_cfg = _field(self._config, "transfer", None)
-            if not bool(_field(transfer_cfg, "auto_strm_sync", False)):
+            if not bool(_field(transfer_cfg, "auto_strm_sync", True)):
                 return
             service = getattr(self, "_strm_sync", None)
-            if service is None or not str(account_id or "").strip():
+            account_text = str(account_id or "").strip()
+            if service is None or not account_text:
                 return
-            service.sync_incremental(account_ids=[str(account_id)], force=False)
+            provider_id = str(provider or "p115").strip() or "p115"
+            target_path_text = str(target_path or "").strip()
+
+            def _scan_target_directory() -> None:
+                try:
+                    sync_directory = getattr(service, "sync_directory", None)
+                    if callable(sync_directory):
+                        summary = sync_directory(
+                            provider_id,
+                            account_text,
+                            target_path_text,
+                            notify=True,
+                        )
+                        _LOGGER.info(
+                            "PanHub 转存后定向 STRM 同步完成: account=%s provider=%s target=%s status=%s total=%s created=%s updated=%s skipped=%s failed=%s",
+                            account_text,
+                            provider_id,
+                            target_path_text or "/",
+                            summary.get("status") if isinstance(summary, dict) else "-",
+                            summary.get("total", 0) if isinstance(summary, dict) else 0,
+                            summary.get("created", 0) if isinstance(summary, dict) else 0,
+                            summary.get("updated", 0) if isinstance(summary, dict) else 0,
+                            summary.get("skipped", 0) if isinstance(summary, dict) else 0,
+                            summary.get("failed", 0) if isinstance(summary, dict) else 0,
+                        )
+                    else:
+                        service.sync_incremental(account_ids=[account_text], force=False)
+                except Exception:
+                    _LOGGER.warning("PanHub 转存后定向 STRM 同步失败", exc_info=True)
+
+            worker = threading.Thread(
+                target=_scan_target_directory,
+                name="panhub-transfer-strm",
+                daemon=True,
+            )
+            self._transfer_strm_worker = worker
+            worker.start()
         except Exception:
-            _LOGGER.warning("PanHub 转存后增量 STRM 同步失败", exc_info=True)
+            _LOGGER.warning("PanHub 转存后触发 STRM 同步失败", exc_info=True)
 
     # ------------------------------------------------------------------
     # 账号、驱动与会话运行时

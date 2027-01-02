@@ -50,7 +50,7 @@ _TRANSFER_CFG_DEFAULT = {
     "create_subdir": False,
     "conflict_policy": "skip",
     "skip_existing": True,
-    "auto_strm_sync": False,
+    "auto_strm_sync": True,
     "max_concurrent": 2,
     "timeout_seconds": 120,
     "notify": True,
@@ -436,7 +436,7 @@ class TransferService:
             "tv_target_cid": str(cfg.get("tv_target_cid") or ""),
             "create_subdir": bool(cfg.get("create_subdir", False)),
             "conflict_policy": str(cfg.get("conflict_policy") or "skip"),
-            "auto_strm_sync": bool(cfg.get("auto_strm_sync", False)),
+            "auto_strm_sync": bool(cfg.get("auto_strm_sync", True)),
         }
 
     @staticmethod
@@ -847,7 +847,7 @@ class TransferService:
         )
 
         # 5) 增量 STRM 同步回调（仅触发 STRM 同步，不做硬链接/重命名/刮削）
-        if bool(self.transfer_config.get("auto_strm_sync", False)) and callable(self.on_transfer_success):
+        if bool(self.transfer_config.get("auto_strm_sync", True)) and callable(self.on_transfer_success):
             try:
                 self.on_transfer_success(account["id"], provider, effective_path)
             except Exception:

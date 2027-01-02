@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.8.5`
+- 插件版本：`0.8.6`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,11 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.8.6 目录事件递归扫描与转存即时 STRM
+- 修复 115 `behavior/detail` 中目录事件 `file_type=0` 被误判为文件的问题。
+- 新增/转存/移入/复制目录事件自动递归扫描映射范围内的视频并生成长效 v2 STRM、更新资产索引与媒体库刷新。
+- 一键转存默认开启 `auto_strm_sync`，成功后异步定向扫描目标目录，不阻塞转存接口响应。
 
 ### v0.8.5 自动折叠失效链接与设置表单对齐
 

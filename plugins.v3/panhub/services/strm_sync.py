@@ -658,6 +658,77 @@ class StrmSyncService:
             return False
         return not self._is_excluded(info, name, remote_path)
 
+    def _scan_tree(
+        self,
+        info: dict[str, Any],
+        provider_obj: Any,
+        session: AuthSession,
+        start_dir_id: str,
+        start_remote_path: str,
+        rel_prefix: Iterable[str],
+        errors: list[str],
+        include_hidden: bool = False,
+    ) -> list[tuple[CloudFile, list[str], str]]:
+        """从指定云盘目录递归扫描媒体文件，返回文件、映射内相对路径与云端路径。"""
+        results: list[tuple[CloudFile, list[str], str]] = []
+        stack: list[tuple[str, str, tuple[str, ...]]] = [
+            (str(start_dir_id or "0"), start_remote_path, tuple(rel_prefix))
+        ]
+        visited_dirs: set[str] = set()
+        while stack:
+            current_id, current_remote, current_rel = stack.pop()
+            if not current_id:
+                errors.append(f"目录扫描缺少 file_id: {current_remote}")
+                continue
+            if current_id in visited_dirs:
+                continue
+            visited_dirs.add(current_id)
+            cursor: Optional[str] = None
+            while True:
+                try:
+                    page = provider_obj.list_dir(session, current_id, cursor=cursor, limit=200)
+                except Exception as exc:
+                    errors.append(f"list_dir({current_id}) 失败: {type(exc).__name__}: {exc}")
+                    break
+                items = list(_get(page, "items", page if isinstance(page, list) else []) or [])
+                for item in items:
+                    name = str(_get(item, "name", "") or "")
+                    if not name:
+                        continue
+                    if (
+                        not include_hidden
+                        and name.startswith(".")
+                        and name not in (".", "..")
+                        and "/" not in name
+                        and "\\" not in name
+                    ):
+                        continue
+                    child_remote = (
+                        f"{current_remote.rstrip('/')}/{name}" if current_remote not in ("/", "") else f"/{name}"
+                    )
+                    is_dir = bool(_get(item, "is_dir", False))
+                    if is_dir:
+                        if info["recursive"]:
+                            stack.append((
+                                str(_get(item, "file_id", "")),
+                                child_remote,
+                                current_rel + (name,),
+                            ))
+                        continue
+                    if not self._matches_media(info, name, child_remote):
+                        continue
+                    try:
+                        if hasattr(item, "path_segments"):
+                            item.path_segments = list(current_rel) + [name]
+                    except Exception:
+                        pass
+                    results.append((item, list(current_rel) + [name], child_remote))
+                next_cursor = _get(page, "next_cursor", None) if not isinstance(page, list) else None
+                if not next_cursor or next_cursor == cursor:
+                    break
+                cursor = str(next_cursor)
+        return results
+
     def _scan_mapping(
         self,
         info: dict[str, Any],
@@ -697,55 +768,9 @@ class StrmSyncService:
                         f"映射 {info['id']} 远端路径解析失败: {remote_root}（find_by_path 未找到且未提供有效 remote_cid）"
                     )
                 return []
-        results: list[tuple[CloudFile, list[str], str]] = []
-        stack: list[tuple[str, str, tuple[str, ...]]] = [(dir_id, remote_root, ())]
-        visited_dirs: set[str] = set()
-        while stack:
-            current_id, current_remote, rel_prefix = stack.pop()
-            if current_id in visited_dirs:
-                continue
-            visited_dirs.add(current_id)
-            cursor: Optional[str] = None
-            while True:
-                try:
-                    page = provider_obj.list_dir(session, current_id, cursor=cursor, limit=200)
-                except Exception as exc:
-                    errors.append(f"list_dir({current_id}) 失败: {type(exc).__name__}: {exc}")
-                    break
-                items = list(_get(page, "items", page if isinstance(page, list) else []) or [])
-                for item in items:
-                    name = str(_get(item, "name", "") or "")
-                    if not name:
-                        continue
-                    if (
-                        not include_hidden
-                        and name.startswith(".")
-                        and name not in (".", "..")
-                        and "/" not in name
-                        and "\\" not in name
-                    ):
-                        continue
-                    child_remote = (
-                        f"{current_remote.rstrip('/')}/{name}" if current_remote not in ("/", "") else f"/{name}"
-                    )
-                    is_dir = bool(_get(item, "is_dir", False))
-                    if is_dir:
-                        if info["recursive"]:
-                            stack.append((str(_get(item, "file_id", "")), child_remote, rel_prefix + (name,)))
-                        continue
-                    if not self._matches_media(info, name, child_remote):
-                        continue
-                    try:
-                        if hasattr(item, "path_segments"):
-                            item.path_segments = list(rel_prefix) + [name]
-                    except Exception:
-                        pass
-                    results.append((item, list(rel_prefix) + [name], child_remote))
-                next_cursor = _get(page, "next_cursor", None) if not isinstance(page, list) else None
-                if not next_cursor or next_cursor == cursor:
-                    break
-                cursor = str(next_cursor)
-        return results
+        return self._scan_tree(
+            info, provider_obj, session, dir_id, remote_root, (), errors, include_hidden
+        )
 
     # ------------------------------------------------------------------
     # 单个文件写入与资产 upsert
@@ -1096,6 +1121,188 @@ class StrmSyncService:
         except Exception as exc:  # pragma: no cover - 最终安全兜底
             return self._finalize_summary(summary, started, error=f"同步异常: {type(exc).__name__}: {exc}")
 
+    def sync_directory(
+        self,
+        provider: Any,
+        account_id: Optional[str],
+        remote_path: Optional[str],
+        *,
+        directory_id: Optional[str] = None,
+        mappings: Optional[Iterable[Any]] = None,
+        dry_run: bool = False,
+        summary: Optional[dict[str, Any]] = None,
+        notify: bool = True,
+        session: Optional[AuthSession] = None,
+        provider_obj: Any = None,
+        include_hidden: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """定向递归扫描单个云盘目录并生成映射范围内的 STRM 与资产记录。
+
+        用于目录事件递归落盘与转存成功后的异步定向同步；严格拒绝映射目录外的路径，
+        递归使用 ``visited_dirs`` 防止目录循环，单个文件/映射失败不会中断其他任务。
+        """
+        started = time.monotonic()
+        provider_id = str(provider or "").strip()
+        account_text = str(account_id or "").strip()
+        own_summary = summary is None
+        result = summary if summary is not None else self._new_summary("directory")
+        errors: list[str] = result.setdefault("errors", [])
+        changed_paths: list[str] = result.setdefault("changed_paths", [])
+        if not provider_id or not account_text:
+            if own_summary:
+                result["status"] = "ignored"
+                result["reason"] = "missing provider or account_id"
+            return result
+        remote_text = str(remote_path or "").strip()
+        if not remote_text:
+            if own_summary:
+                result["status"] = "ignored"
+                result["reason"] = "missing remote directory path"
+            return result
+        normalized_remote = _normalize_remote_path(remote_text)
+        directory_matches = self._matching_directory_mappings(
+            provider_id, account_text, normalized_remote, mappings
+        )
+        if not directory_matches:
+            if own_summary:
+                result["status"] = "ignored"
+                result["reason"] = "directory path outside configured mappings"
+            return result
+        if provider_obj is None or session is None:
+            try:
+                resolved_provider, resolved_session = self._get_provider_and_session(
+                    provider_id, account_text
+                )
+                provider_obj = provider_obj or resolved_provider
+                session = session or resolved_session
+            except Exception as exc:
+                errors.append(f"驱动不可用 {provider_id}/{account_text}: {exc}")
+        if provider_obj is None or session is None or not callable(getattr(provider_obj, "list_dir", None)):
+            if not errors:
+                errors.append(f"驱动不可用或未实现 list_dir: {provider_id}/{account_text}")
+            if own_summary:
+                result["status"] = "partial"
+                result["failure_reason"] = errors[0]
+                self._last_result = dict(result)
+            return result
+        if include_hidden is None:
+            include_hidden = bool(_get(_get(self.config, "sync", None), "include_hidden", False))
+        version = self._next_sync_version() if not dry_run else int(
+            self.store.get_kv("panhub", "strm_sync_version") or 1
+        )
+        account_cfg = self._config_account(account_text)
+        user_agent = str(
+            _get(_get(account_cfg, "auth", None), "user_agent", "") or ""
+        ) or None
+        resolved_dir_id = str(directory_id or "").strip()
+        if not resolved_dir_id:
+            find_by_path = getattr(provider_obj, "find_by_path", None)
+            if not callable(find_by_path):
+                errors.append(f"驱动不支持 find_by_path，无法解析目录: {normalized_remote}")
+            else:
+                try:
+                    dir_file = find_by_path(session, normalized_remote)
+                except Exception as exc:
+                    dir_file = None
+                    errors.append(
+                        f"目录解析失败 {normalized_remote}: {type(exc).__name__}: {exc}"
+                    )
+                if dir_file is not None:
+                    if not bool(_get(dir_file, "is_dir", False)):
+                        errors.append(f"事件路径不是目录: {normalized_remote}")
+                    else:
+                        resolved_dir_id = str(_get(dir_file, "file_id", "") or "")
+                elif not errors:
+                    errors.append(f"目录不存在或无法解析: {normalized_remote}")
+        if resolved_dir_id:
+            for info, rel_base in directory_matches:
+                try:
+                    root = self._safe_root(info["local_path"])
+                    if not dry_run:
+                        root.mkdir(parents=True, exist_ok=True)
+                except Exception as exc:
+                    errors.append(f"映射 {info['id']} 本地路径非法: {exc}")
+                    continue
+                scanned = self._scan_tree(
+                    info,
+                    provider_obj,
+                    session,
+                    resolved_dir_id,
+                    normalized_remote,
+                    rel_base,
+                    errors,
+                    include_hidden=bool(include_hidden),
+                )
+                used_targets: dict[str, str] = {}
+                for cloud_file, rel_parts, cloud_path in scanned:
+                    result["total"] = int(result.get("total", 0) or 0) + 1
+                    file_id = str(_get(cloud_file, "file_id", "") or "")
+                    if not file_id:
+                        errors.append(f"映射 {info['id']} 文件缺少 file_id: {cloud_path}")
+                        result["failed"] = int(result.get("failed", 0) or 0) + 1
+                        continue
+                    try:
+                        target, _strm_rel = self._allocate_unique_strm_target(
+                            root, rel_parts, file_id, used_targets
+                        )
+                        url = self._build_url(
+                            info, provider_id, account_text, cloud_file, user_agent=user_agent
+                        )
+                        action = self._write_strm(
+                            root,
+                            target,
+                            url,
+                            conflict=info["conflict"],
+                            cloud_mtime=_get(cloud_file, "mtime", None),
+                            dry_run=dry_run,
+                        )
+                        if action == "created":
+                            result["created"] = int(result.get("created", 0) or 0) + 1
+                            changed_paths.append(str(target))
+                        elif action == "updated":
+                            result["updated"] = int(result.get("updated", 0) or 0) + 1
+                            changed_paths.append(str(target))
+                        else:
+                            result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+                        self._upsert_asset(
+                            provider_id,
+                            account_text,
+                            info,
+                            cloud_file,
+                            str(target),
+                            cloud_path,
+                            version,
+                            dry_run=dry_run,
+                        )
+                    except Exception as exc:
+                        result["failed"] = int(result.get("failed", 0) or 0) + 1
+                        errors.append(
+                            f"映射 {info['id']} 写入 {cloud_path} 失败: {type(exc).__name__}: {exc}"
+                        )
+        if notify and not dry_run and changed_paths:
+            self._notify_refresh(changed_paths)
+        if own_summary:
+            if errors:
+                result["status"] = "partial"
+                result["finished_at"] = int(time.time())
+                result["duration"] = round(max(0.0, time.monotonic() - started), 4)
+                result["duration_ms"] = int(result["duration"] * 1000)
+                result["failed"] = max(int(result.get("failed", 0) or 0), len(errors))
+                self._last_result = dict(result)
+                try:
+                    self.logger.warning(
+                        "PanHub 定向 STRM 同步部分失败: provider=%s account=%s target=%s errors=%d",
+                        provider_id,
+                        account_text,
+                        normalized_remote,
+                        len(errors),
+                    )
+                except Exception:
+                    pass
+            else:
+                self._finalize_summary(result, started)
+        return result
+
     def _cleanup_orphans(
         self,
         info: dict[str, Any],
@@ -1261,6 +1468,37 @@ class StrmSyncService:
                 result.append((info, None))
                 continue
             rel = self._relative_parts(info["remote_path"], remote_path)
+            if rel is not None:
+                result.append((info, rel))
+        return result
+
+    def _matching_directory_mappings(
+        self,
+        provider_id: str,
+        account_id: str,
+        remote_path: Optional[str],
+        explicit: Optional[Iterable[Any]] = None,
+    ) -> list[tuple[dict[str, Any], list[str]]]:
+        """查找覆盖指定云盘目录的映射（包含等于映射根目录的场景）。"""
+        if remote_path is None or not str(remote_path).strip():
+            return []
+        candidates = (
+            [self._mapping_info(m) if "_raw" not in m else m for m in explicit]
+            if explicit is not None
+            else self._select_mappings(account_ids=[account_id])
+        )
+        remote = _normalize_remote_path(str(remote_path))
+        result: list[tuple[dict[str, Any], list[str]]] = []
+        for info in candidates:
+            if info["provider"] != str(provider_id):
+                continue
+            if str(info.get("account_id") or "") and str(info.get("account_id")) != str(account_id):
+                continue
+            root = _normalize_remote_path(info["remote_path"])
+            if remote == root:
+                result.append((info, []))
+                continue
+            rel = self._relative_parts(root, remote)
             if rel is not None:
                 result.append((info, rel))
         return result
@@ -1518,10 +1756,46 @@ class StrmSyncService:
         meta = self._resolve_event_file(
             event, provider_id, account_id, remote_path, provider_obj, session, existing
         )
+        remote_path = meta["remote_path"] or remote_path
         if meta["is_dir"]:
-            result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+            # 新增/转存/移入/复制目录事件：递归扫描目录内视频并生成长效 v2 STRM。
+            if not remote_path:
+                result["skipped"] = int(result.get("skipped", 0) or 0) + 1
+                return result
+            directory_matches = self._matching_directory_mappings(
+                provider_id, account_id, remote_path, mappings
+            )
+            if not directory_matches:
+                if own_summary:
+                    result["status"] = "ignored"
+                    result["reason"] = "directory event path outside configured mappings"
+                    self._last_result = dict(result)
+                return result
+            try:
+                self.sync_directory(
+                    provider_id,
+                    account_id,
+                    remote_path,
+                    directory_id=meta["file_id"] or None,
+                    mappings=mappings,
+                    dry_run=dry_run,
+                    summary=result,
+                    notify=False,
+                    session=session,
+                    provider_obj=provider_obj,
+                )
+            except Exception as exc:
+                result["failed"] = int(result.get("failed", 0) or 0) + 1
+                errors.append(
+                    f"目录事件递归扫描失败 {remote_path}: {type(exc).__name__}: {exc}"
+                )
+            if own_summary:
+                result["status"] = "succeeded" if not errors else "partial"
+                result["failed"] = max(int(result.get("failed", 0) or 0), len(errors))
+                self._last_result = dict(result)
+            if notify and changed_paths and not dry_run:
+                self._notify_refresh(changed_paths)
             return result
-        remote_path = meta["remote_path"]
         if not remote_path:
             result["skipped"] = int(result.get("skipped", 0) or 0) + 1
             return result

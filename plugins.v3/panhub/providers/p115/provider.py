@@ -1344,11 +1344,30 @@ class P115Provider(CloudProvider):
             if is_dir_raw is None:
                 file_type = raw.get("file_type")
                 if file_type is not None:
-                    is_dir = str(file_type).strip().lower() in {"1", "folder", "dir", "directory"}
+                    # 115 behavior/detail 中 file_type=0 表示目录、1 表示文件；
+                    # 同时兼容上游直接返回 folder/dir/file 字符串的场景。
+                    if isinstance(file_type, bool):
+                        is_dir = file_type
+                    elif isinstance(file_type, (int, float)):
+                        is_dir = int(file_type) == 0
+                    else:
+                        type_text = str(file_type).strip().lower()
+                        if type_text in {"0", "folder", "dir", "directory"}:
+                            is_dir = True
+                        elif type_text in {"1", "file"}:
+                            is_dir = False
+                        else:
+                            is_dir = False
                 else:
                     is_dir = None
             else:
                 is_dir = _to_bool(is_dir_raw)
+            raw_remote_path = raw.get("remote_path") or raw.get("path") or raw.get("file_path")
+            if not raw_remote_path:
+                parent_path = raw.get("parent_path") or raw.get("dir_path") or raw.get("folder_path")
+                raw_name = raw.get("file_name") or raw.get("name")
+                if parent_path and raw_name:
+                    raw_remote_path = f"{str(parent_path).rstrip('/')}/{raw_name}"
             event_id = raw.get("id")
             if event_id in (None, ""):
                 event_id = raw.get("event_id")
@@ -1360,7 +1379,7 @@ class P115Provider(CloudProvider):
                     file_id=str(file_id) if file_id not in (None, "") else None,
                     parent_id=str(raw["parent_id"]) if raw.get("parent_id") not in (None, "") else None,
                     name=raw.get("file_name") or raw.get("name"),
-                    remote_path=raw.get("remote_path") or raw.get("path"),
+                    remote_path=raw_remote_path,
                     is_dir=is_dir,
                     size=_to_int(raw.get("file_size", raw.get("size", raw.get("s")))),
                     occurred_at=occurred,

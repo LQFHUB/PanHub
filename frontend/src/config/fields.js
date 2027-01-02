@@ -349,7 +349,7 @@ export function createDefaultConfig() {
       create_subdir: false,
       conflict_policy: "skip",
       skip_existing: true,
-      auto_strm_sync: false,
+      auto_strm_sync: true,
       max_concurrent: 2,
       timeout_seconds: 120,
       notify: true,

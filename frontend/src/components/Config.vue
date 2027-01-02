@@ -1270,6 +1270,20 @@
                 </div>
               </v-col>
             </v-row>
+
+            <div class="d-flex flex-wrap align-center ga-4 mt-2">
+              <v-switch
+                v-model="form.transfer.auto_strm_sync"
+                label="转存成功后自动生成 STRM"
+                color="primary"
+                density="compact"
+                inset
+                hide-details
+              />
+              <span class="ph-section-hint">
+                默认开启：成功后异步定向扫描目标目录（含新增子目录），不阻塞转存接口响应
+              </span>
+            </div>
           </div>
 
         </v-window-item>

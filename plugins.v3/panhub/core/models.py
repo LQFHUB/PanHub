@@ -772,7 +772,7 @@ class TransferConfig(_PanHubModel):
     create_subdir: bool = False
     conflict_policy: Literal["skip", "overwrite", "allow"] = "skip"
     skip_existing: bool = True
-    auto_strm_sync: bool = False
+    auto_strm_sync: bool = True
     max_concurrent: int = Field(default=2, ge=1, le=4)
     timeout_seconds: int = Field(default=120, ge=1)
     notify: bool = True
