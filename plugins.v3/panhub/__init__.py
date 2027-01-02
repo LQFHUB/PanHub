@@ -521,7 +521,7 @@ class PanHub(_PluginBase):
         "Phase 3 新增多网盘安全级联同步删除（默认关闭、Dry-Run 预览、受保护根目录、同步抑制、冷却防循环、滑动窗口熔断与完整审计日志）。"
     )
     plugin_icon = "https://raw.githubusercontent.com/LQFHUB/PanHub/main/icons/panhub.png"
-    plugin_version = "0.8.7"
+    plugin_version = "0.8.8"
     plugin_author = "LQFHUB"
     plugin_order = 30
 
@@ -4363,11 +4363,21 @@ class PanHub(_PluginBase):
             return self._err("订阅服务未初始化", 5001)
         try:
             sub = service.create(dict(payload))
-            return self._ok({"subscription": sub})
         except SubscriptionError as exc:
             return self._domain_error(exc)
         except Exception as exc:
             return self._domain_error(exc)
+        # 落库后立即在后台异步搜索一次，绝不阻塞创建接口返回；
+        # 仅活跃订阅（enabled=True 且 status=active）会触发。
+        try:
+            trigger = getattr(service, "trigger_immediate_search", None)
+            if callable(trigger) and isinstance(sub, dict) and sub.get("id"):
+                trigger(str(sub.get("id")), reason="api_create")
+        except Exception as exc:
+            _LOGGER.warning(
+                "PanHub 新增订阅触发后台立即搜索异常（不影响创建返回）: %s", exc,
+            )
+        return self._ok({"subscription": sub})
 
     def api_get_subscription(self, sub_id: str) -> Dict[str, Any]:
         """获取单个订阅及其最近命中记录。"""

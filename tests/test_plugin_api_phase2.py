@@ -425,6 +425,16 @@ def test_phase2_search_transfer_subscriptions_charts_overview_e2e(monkeypatch, t
         sub_id = created["data"]["subscription"]["id"]
         assert created["data"]["subscription"]["title"] == "流浪地球2"
 
+        # v0.8.8：新增活跃订阅落库后立即在后台异步搜索并自动转存一次
+        assert instance._subscription_service.wait_immediate_searches(5.0)
+        immediate_sub = instance._subscription_service.get(sub_id)
+        assert immediate_sub["run_count"] == 1
+        assert immediate_sub["transferred_count"] == 1
+        assert any(
+            call.keyword == "流浪地球2" and "2023" not in call.keyword
+            for call in fake_source.calls
+        )
+
         listed = instance.api_list_subscriptions(page=1, page_size=10)
         assert listed["code"] == 0 and listed["data"]["total"] == 1
         fetched = instance.api_get_subscription(sub_id)
@@ -434,6 +444,8 @@ def test_phase2_search_transfer_subscriptions_charts_overview_e2e(monkeypatch, t
         assert updated["data"]["subscription"]["status"] == "paused"
         assert updated["data"]["subscription"]["enabled"] is False
 
+        # 手动强制追更使用新分享码，验证强制追更与命中入库链路
+        fake_source.results = [_search_result("流浪地球2 2160p 4K Remux HDR", "sw3sub2", 2023)]
         run_resp = instance.api_run_subscription(sub_id, {"force": True, "auto_transfer": True})
         assert run_resp["code"] == 0, run_resp
         run_data = run_resp["data"]["run"]
@@ -517,7 +529,7 @@ def test_phase2_search_transfer_subscriptions_charts_overview_e2e(monkeypatch, t
         overview = instance.api_overview()
         assert overview["code"] == 0
         data = overview["data"]
-        assert data["version"] == "0.8.7"
+        assert data["version"] == "0.8.8"
         assert {"assets", "gateway", "mediawarp", "media_refresh"}.issubset(data)
         phase2 = data["phase2"]
         assert phase2["transfer_history_total"] >= 2

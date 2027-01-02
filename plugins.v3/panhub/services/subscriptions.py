@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -200,6 +201,21 @@ def _resolution_rank(resolution: str) -> int:
     return _QUALITY_RANK.get(key, 0)
 
 
+def _is_active_subscription_record(sub: Any) -> bool:
+    """新建订阅仅在 enabled=True 且 status=active 时视为活跃可追更。"""
+    if not isinstance(sub, dict):
+        return False
+    status = str(sub.get("status") or "active").strip().lower()
+    if status != "active":
+        return False
+    enabled = sub.get("enabled")
+    if enabled is None:
+        return False
+    if isinstance(enabled, str):
+        return enabled.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(enabled)
+
+
 class SubscriptionService:
     """独立订阅 CRUD、执行与洗版升级服务。"""
 
@@ -221,6 +237,12 @@ class SubscriptionService:
             self.store.ensure_initialized()
         except Exception:
             pass
+        # 按 subscription_id 维护轻量在途执行集合：后台立即搜索、定时 run_all
+        # 与手动「立即追更」共享同一把防重锁，避免并发撞车重复转存。
+        self._run_guard_lock = threading.Lock()
+        self._run_owners: dict[str, Any] = {}
+        self._immediate_threads_lock = threading.Lock()
+        self._immediate_threads: set[threading.Thread] = set()
 
     # ------------------------------------------------------------------
     # 配置 / 通知
@@ -843,6 +865,233 @@ class SubscriptionService:
             + (f"，错误 {len(aggregate.get('errors') or [])} 条" if aggregate.get("errors") else ""),
         )
 
+    # ------------------------------------------------------------------
+    # 在途防重与新增订阅后台立即搜索
+    # ------------------------------------------------------------------
+    def is_run_in_flight(self, sub_id: str) -> bool:
+        """判断指定订阅当前是否有执行中的任务（含后台立即搜索）。"""
+        sid = str(sub_id or "").strip()
+        if not sid:
+            return False
+        with self._run_guard_lock:
+            return sid in self._run_owners
+
+    def _acquire_run_guard(self, sub_id: str) -> bool:
+        """按 subscription_id 获取可重入的非阻塞执行锁。"""
+        sid = str(sub_id or "").strip()
+        if not sid:
+            return False
+        ident = threading.get_ident()
+        with self._run_guard_lock:
+            entry = self._run_owners.get(sid)
+            if entry is None:
+                self._run_owners[sid] = {"owner": ident, "count": 1}
+                return True
+            if int(entry.get("owner") or 0) == ident:
+                entry["count"] = int(entry.get("count") or 1) + 1
+                return True
+            return False
+
+    def _release_run_guard(self, sub_id: str) -> None:
+        sid = str(sub_id or "").strip()
+        if not sid:
+            return
+        with self._run_guard_lock:
+            entry = self._run_owners.get(sid)
+            if entry is None:
+                return
+            count = int(entry.get("count") or 1) - 1
+            if count <= 0:
+                self._run_owners.pop(sid, None)
+            else:
+                entry["count"] = count
+
+    def wait_immediate_searches(self, timeout: float = 5.0) -> bool:
+        """等待已调度的后台立即搜索线程结束（主要用于测试/优雅收尾）。"""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            with self._immediate_threads_lock:
+                threads = list(self._immediate_threads)
+            pending = [t for t in threads if t.is_alive()]
+            if not pending:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            pending[0].join(remaining)
+
+    def trigger_immediate_search(self, sub_id: str, *, reason: str = "create") -> bool:
+        """新增活跃订阅后，在后台守护线程中异步执行一次搜索与自动转存。
+
+        该方法只做轻量检查并启动线程，搜索/转存耗时不会阻塞创建接口返回；
+        任何异常均在内部捕获记录，绝不影响调用方返回值。
+        """
+        sid = str(sub_id or "").strip()
+        if not sid:
+            return False
+        title = ""
+        try:
+            sub = self.store.get_subscription(sid)
+            if sub is None:
+                logger.info(
+                    "PanHub 新增订阅触发后台立即搜索跳过: sub_id=%s reason=not_found", sid,
+                )
+                return False
+            title = str(sub.get("title") or "")
+            if not _is_active_subscription_record(sub):
+                logger.info(
+                    "PanHub 新增订阅触发后台立即搜索跳过: sub_id=%s title=%s reason=inactive status=%s enabled=%s",
+                    sid, title, sub.get("status"), sub.get("enabled"),
+                )
+                return False
+            if self.is_run_in_flight(sid):
+                logger.info(
+                    "PanHub 新增订阅触发后台立即搜索跳过: sub_id=%s title=%s reason=already_running",
+                    sid, title,
+                )
+                return False
+            thread = threading.Thread(
+                target=self._immediate_search_worker,
+                args=(sid, title, str(reason or "create")),
+                name=f"panhub-immediate-search-{sid[:8]}",
+                daemon=True,
+            )
+            with self._immediate_threads_lock:
+                self._immediate_threads.add(thread)
+            try:
+                thread.start()
+            except Exception:
+                with self._immediate_threads_lock:
+                    self._immediate_threads.discard(thread)
+                raise
+            return True
+        except Exception as exc:
+            logger.warning(
+                "PanHub 新增订阅触发后台立即搜索调度失败: sub_id=%s title=%s error=%s",
+                sid, title, exc, exc_info=True,
+            )
+            return False
+
+    def _immediate_search_worker(self, sub_id: str, title: str, reason: str) -> None:
+        sid = str(sub_id)
+        current = threading.current_thread()
+        started = False
+        try:
+            if not self._acquire_run_guard(sid):
+                logger.info(
+                    "PanHub 新增订阅触发后台立即搜索跳过: sub_id=%s title=%s reason=already_running",
+                    sid, title,
+                )
+                return
+            try:
+                sub = self.store.get_subscription(sid)
+                if sub is None:
+                    logger.info(
+                        "PanHub 新增订阅触发后台立即搜索跳过: sub_id=%s title=%s reason=not_found",
+                        sid, title,
+                    )
+                    return
+                if not _is_active_subscription_record(sub):
+                    logger.info(
+                        "PanHub 新增订阅触发后台立即搜索跳过: sub_id=%s title=%s reason=inactive status=%s enabled=%s",
+                        sid, title, sub.get("status"), sub.get("enabled"),
+                    )
+                    return
+                started = True
+                logger.info(
+                    "PanHub 新增订阅触发后台立即搜索开始: sub_id=%s title=%s reason=%s",
+                    sid, title, reason,
+                )
+                # worker 已持有可重入执行锁，run_one 会沿用同一所有权；
+                # 这样既保持公共单条执行逻辑一致，也便于测试替换 run_one。
+                result = self.run_one(sid)
+                status = str((result or {}).get("status") or "")
+                errors = list((result or {}).get("errors") or [])
+                if status == "skipped":
+                    logger.info(
+                        "PanHub 新增订阅触发后台立即搜索跳过: sub_id=%s title=%s reason=skipped",
+                        sid, title,
+                    )
+                else:
+                    logger.info(
+                        "PanHub 新增订阅触发后台立即搜索完成: sub_id=%s title=%s "
+                        "status=%s searched=%d matched=%d transferred=%d hits=%d errors=%d",
+                        sid,
+                        title,
+                        status,
+                        int((result or {}).get("searched") or 0),
+                        int((result or {}).get("matched") or 0),
+                        int((result or {}).get("transferred") or 0),
+                        len((result or {}).get("hits") or []),
+                        len(errors),
+                    )
+            finally:
+                self._release_run_guard(sid)
+        except Exception as exc:
+            logger.warning(
+                "PanHub 新增订阅触发后台立即搜索异常: sub_id=%s title=%s started=%s error=%s",
+                sid, title, started, exc, exc_info=True,
+            )
+        finally:
+            with self._immediate_threads_lock:
+                self._immediate_threads.discard(current)
+
+    def run_one(
+        self,
+        sub_id: str,
+        *,
+        force: bool = False,
+        auto_transfer: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """单条订阅执行入口（手动追更 / 后台立即搜索共用）。"""
+        sid = str(sub_id)
+        sub = self.store.get_subscription(sid)
+        if sub is None:
+            raise SubscriptionError("订阅不存在", 4404)
+        if not force and not sub.get("enabled"):
+            return {
+                "sub_id": sid,
+                "searched": 0,
+                "matched": 0,
+                "transferred": 0,
+                "hits": [],
+                "errors": ["订阅未启用（paused/completed），如需强制执行请传 force=true"],
+                "status": "skipped",
+                "skipped_duplicate": 0,
+                "skipped_lower_quality": 0,
+                "subscription": sub,
+            }
+        if not self._acquire_run_guard(sid):
+            logger.info(
+                "PanHub 订阅执行跳过: sub_id=%s title=%s reason=already_running",
+                sid, sub.get("title") or "",
+            )
+            return {
+                "sub_id": sid,
+                "searched": 0,
+                "matched": 0,
+                "transferred": 0,
+                "hits": [],
+                "errors": ["该订阅已有执行中的任务，跳过本次执行"],
+                "status": "skipped",
+                "skipped_duplicate": 0,
+                "skipped_lower_quality": 0,
+                "subscription": sub,
+            }
+        try:
+            result = self._run_one(sub, force=force, auto_transfer=auto_transfer)
+        finally:
+            self._release_run_guard(sid)
+        self._notify_run_summary(result)
+        logger.info(
+            "PanHub 订阅执行完成: rules=1 success=%d failed=%d matched=%d transferred=%d",
+            0 if result.get("status") == "failed" else 1,
+            1 if result.get("status") == "failed" else 0,
+            int(result.get("matched") or 0),
+            int(result.get("transferred") or 0),
+        )
+        return result
+
     def run(
         self,
         sub_id: Optional[str] = None,
@@ -852,33 +1101,9 @@ class SubscriptionService:
         auto_transfer: Optional[bool] = None,
     ) -> dict[str, Any]:
         if sub_id:
-            sub = self.store.get_subscription(str(sub_id))
-            if sub is None:
-                raise SubscriptionError("订阅不存在", 4404)
-            if not force and not sub.get("enabled"):
-                result = {
-                    "sub_id": str(sub_id),
-                    "searched": 0,
-                    "matched": 0,
-                    "transferred": 0,
-                    "hits": [],
-                    "errors": ["订阅未启用（paused/completed），如需强制执行请传 force=true"],
-                    "status": "skipped",
-                    "skipped_duplicate": 0,
-                    "skipped_lower_quality": 0,
-                    "subscription": sub,
-                }
-                return result
-            result = self._run_one(sub, force=force, auto_transfer=auto_transfer)
-            self._notify_run_summary(result)
-            logger.info(
-                "PanHub 订阅执行完成: rules=1 success=%d failed=%d matched=%d transferred=%d",
-                0 if result.get("status") == "failed" else 1,
-                1 if result.get("status") == "failed" else 0,
-                int(result.get("matched") or 0),
-                int(result.get("transferred") or 0),
+            return self.run_one(
+                str(sub_id), force=force, auto_transfer=auto_transfer,
             )
-            return result
 
         # 指定 ids 或全部启用订阅
         target_id_list: list[str] = []
@@ -913,6 +1138,23 @@ class SubscriptionService:
                     "status": "skipped",
                 })
                 continue
+            if not self._acquire_run_guard(sid):
+                logger.info(
+                    "PanHub 订阅批量执行跳过: sub_id=%s title=%s reason=already_running",
+                    sid, sub.get("title") or "",
+                )
+                runs.append({
+                    "sub_id": sid,
+                    "searched": 0,
+                    "matched": 0,
+                    "transferred": 0,
+                    "hits": [],
+                    "errors": ["该订阅已有执行中的任务，跳过本次执行"],
+                    "status": "skipped",
+                    "skipped_duplicate": 0,
+                    "skipped_lower_quality": 0,
+                })
+                continue
             try:
                 run_result = self._run_one(sub, force=force, auto_transfer=auto_transfer)
             except Exception as exc:
@@ -929,6 +1171,8 @@ class SubscriptionService:
                     "hits": [], "errors": [str(exc)], "status": "failed",
                 })
                 continue
+            finally:
+                self._release_run_guard(sid)
             runs.append(run_result)
 
         all_errors = [*pre_errors]

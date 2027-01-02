@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.8.7`
+- 插件版本：`0.8.8`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,11 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.8.8 新增订阅后台立即搜索
+
+- 通过 API / 前端或 MoviePilot 电影/电视剧订阅联动新增活跃网盘订阅后，立即在后台守护线程执行一次搜索与自动转存，不阻塞创建接口返回与宿主事件回调；命中转存成功后沿用 v0.8.6 的异步定向 STRM 生成。
+- 按 `subscription_id` 增加轻量并发防重锁，后台立即搜索与整点定时追更、手动「立即追更」不会撞车重复转存；禁用/暂停订阅跳过触发，日志记录开始/结果/跳过并在内部消化所有异常。
 
 ### v0.8.7 精简 302 配置与订阅媒体类型区分
 

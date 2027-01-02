@@ -515,4 +515,42 @@ class HostSubscribeSyncService:
             target.get("tmdb_id"),
             target.get("douban_id"),
         )
+        self._trigger_immediate_search(created)
         return {"status": "created", "subscription": created}
+
+    def _trigger_immediate_search(self, created: Any) -> None:
+        """新建活跃网盘订阅后触发一次后台立即搜索；异常完全隔离。"""
+        try:
+            if not isinstance(created, Mapping):
+                return
+            sub_id = str(created.get("id") or "").strip()
+            if not sub_id:
+                return
+            if not _is_active_subscription(created):
+                self._log(
+                    "info",
+                    "PanHub 自动联动跳过后台立即搜索：新建订阅非活跃状态: panhub_subscription_id=%s status=%s enabled=%s",
+                    sub_id,
+                    created.get("status"),
+                    created.get("enabled"),
+                )
+                return
+            trigger = getattr(self.subscription_service, "trigger_immediate_search", None)
+            if not callable(trigger):
+                return
+            try:
+                triggered = bool(trigger(sub_id, reason="host_subscribe_sync"))
+            except TypeError:
+                triggered = bool(trigger(sub_id))
+            if not triggered:
+                self._log(
+                    "info",
+                    "PanHub 自动联动后台立即搜索未调度: panhub_subscription_id=%s",
+                    sub_id,
+                )
+        except Exception as exc:
+            self._log(
+                "warning",
+                "PanHub 自动联动触发后台立即搜索异常（不影响宿主事件）: %s",
+                exc,
+            )
