@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.8.10`
+- 插件版本：`0.9.0`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,11 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.9.0 剧集追更闭环与订阅界面精简
+
+- 后端：SQLite 迁移至 v6，TMDB 季总集数自动获取，115 实际集数核对并在齐集时自动标记 completed；同分享链接新增剧集精准增量转存，支持自定义 start_episode；不限制帧率，电影优先 Remux/HDR/4K 与大体积，防滤空兜底，默认不洗版且不洗版电影转存后自动 completed；侧边栏更名为「网盘榜单」「网盘订阅」并移除「网盘搜索」菜单（保留全部 `/search/*` API）。
+- 前端：修复订阅管理右上角切换图标拥挤，展示剧集总集数/进度/完成态并支持开始集数编辑，精简订阅新建/编辑弹窗，统一更名为「网盘榜单」「网盘订阅」并去除对独立「网盘搜索」菜单的依赖。
 
 ### v0.8.10 MediaWarp 自动发现与自启重载
 
