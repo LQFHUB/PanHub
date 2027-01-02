@@ -2,12 +2,12 @@
   <div class="ph-page panhub-ui">
     <!-- 统一简洁页头 + 双子标签切换 -->
     <div class="ph-page-header">
-      <h1 class="ph-page-title">订阅管理</h1>
-      <v-btn-toggle v-model="activeTab" mandatory color="primary" variant="tonal" density="compact"
-        rounded="lg" aria-label="订阅视图">
-        <v-btn v-for="tab in tabs" :key="tab.value" :value="tab.value" :icon="tab.icon" size="small"
-          :title="tab.label" :aria-label="tab.label" :aria-pressed="activeTab === tab.value" />
-      </v-btn-toggle>
+      <h1 class="ph-page-title">网盘订阅</h1>
+      <div class="ph-sub-view-toggle" role="group" aria-label="订阅视图">
+        <v-btn v-for="tab in tabs" :key="tab.value" :icon="tab.icon" variant="text"
+          class="ph-icon-action" :title="tab.label" :aria-label="tab.label"
+          :aria-pressed="activeTab === tab.value" @click="activeTab = tab.value" />
+      </div>
     </div>
 
     <KeepAlive>
@@ -38,6 +38,24 @@ defineProps({
 const activeTab = ref("subscriptions");
 const tabs = [
   { value: "subscriptions", label: "追更订阅", icon: "mdi-bookmark-check-outline" },
-  { value: "charts", label: "自动榜单", icon: "mdi-trophy-outline" },
+  { value: "charts", label: "榜单订阅", icon: "mdi-trophy-outline" },
 ];
 </script>
+
+<style scoped>
+.ph-sub-view-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  border-radius: 13px;
+  background-color: rgba(var(--v-theme-on-surface), .06);
+}
+
+.ph-sub-view-toggle .v-btn[aria-pressed="true"] {
+  color: rgb(var(--v-theme-primary));
+  background-color: rgba(var(--v-theme-primary), .16);
+}
+</style>

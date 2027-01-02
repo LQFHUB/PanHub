@@ -270,7 +270,7 @@ def check_config(page, mobile):
     select_tab('榜单与通知')
     expect(auto_sync).not_to_be_checked()
 
-    page.get_by_role("button", name="侧栏搜索", exact=True).click()
+    page.get_by_role("button", name="独立搜索组件预览", exact=True).click()
     page.get_by_role('group', name='搜索来源').get_by_role('button', name='Telegram 频道').click()
     page.get_by_role("textbox", name="搜索关键词").fill("频道来源")
     page.get_by_role("button", name="提交网盘资源搜索").click()

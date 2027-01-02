@@ -126,14 +126,14 @@ export function createPanHubClient(api, pluginId = "PanHub") {
     },
 
     /**
-     * 获取影视榜单发现筛选元数据
+     * 获取网盘榜单发现筛选元数据
      */
     async getDiscoverMeta() {
       return client.get("discover/meta");
     },
 
     /**
-     * 实时多维筛选查询豆瓣 / TMDB 影视榜单
+     * 实时多维筛选查询豆瓣 / TMDB 网盘榜单
      */
     async queryDiscover(params = {}) {
       return client.get("discover", params);

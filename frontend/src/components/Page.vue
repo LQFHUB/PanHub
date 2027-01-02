@@ -297,9 +297,9 @@
             variant="tonal"
             color="primary"
             prepend-icon="mdi-compass-outline"
-            title="请在 MoviePilot 左侧导航栏「发现 → 影视榜单」打开榜单大厅"
+            title="请在 MoviePilot 左侧导航栏「发现 → 网盘榜单」打开榜单大厅"
           >
-            侧边栏「发现 → 影视榜单」
+            侧边栏「发现 → 网盘榜单」
           </v-chip>
         </div>
       </div>

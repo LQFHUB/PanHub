@@ -1,5 +1,5 @@
 <template>
-  <section class="ph-page panhub-ui ph-discover" aria-label="影视榜单">
+  <section class="ph-page panhub-ui ph-discover" aria-label="网盘榜单">
     <div ref="tabs" class="ph-discover-tabs">
       <v-tabs v-model="filters.source" color="primary" density="compact" aria-label="榜单来源"
         @update:model-value="changeCategory">
@@ -248,7 +248,7 @@ async function fetchDiscover(targetPage = 1) {
     autoLoadBlocked.value = append && !added;
   } catch (err) {
     if (seq !== requestSeq) return;
-    const message = extractErrorMessage(err, "加载影视榜单失败");
+    const message = extractErrorMessage(err, "加载网盘榜单失败");
     if (append) loadMoreError.value = message;
     else errorMsg.value = message;
   } finally {
@@ -335,7 +335,7 @@ defineExpose({ focusCharts });
 function openSubscription(item, event) {
   if (subscribingKey.value) return;
   if (!item.subscribed) return subscribe(item);
-  if (!item.subscription_id) return warning("请在侧边栏「订阅管理」中管理该影片的订阅");
+  if (!item.subscription_id) return warning("请在侧边栏「网盘订阅」中管理该影片的订阅");
   subscriptionTrigger = event?.currentTarget;
   Object.assign(cancelSubscription, { open: true, item });
 }
@@ -405,7 +405,7 @@ async function confirmSaveChart() {
       auto_subscribe: saveChart.auto_subscribe, auto_transfer: saveChart.auto_transfer, filters: chartFilters,
     });
     saveChart.open = false;
-    success(`已保存为自动榜单「${name}」，可在订阅管理中查看`);
+    success(`已保存为自动榜单「${name}」，可在网盘订阅中查看`);
   } catch (err) {
     showError(extractErrorMessage(err, "保存自动榜单失败"));
   } finally {

@@ -81,7 +81,7 @@
       </v-avatar>
       <div class="text-subtitle-1 font-weight-bold mb-1">暂无{{ mediaTypeLabel(selectedType) }}订阅</div>
       <div class="text-caption text-medium-emphasis mb-4">
-        可直接在「影视榜单」点击订阅，或在此手动创建追更规则。
+        可直接在「网盘榜单」点击订阅，或在此手动创建追更规则。
       </div>
       <v-btn color="primary" variant="flat" size="small" prepend-icon="mdi-plus" @click="openEditor(null)">
         新建订阅
@@ -148,6 +148,13 @@
                   </v-chip>
                 </div>
 
+                <div v-if="sub.media_type === 'tv'" class="ph-episode-summary mb-2">
+                  <v-icon icon="mdi-playlist-check" size="16" aria-hidden="true" />
+                  <strong>{{ episodeProgressLabel(sub) }}</strong>
+                  <span v-if="!episodeTotal(sub)">总集数待获取</span>
+                  <span v-if="episodeStart(sub) > 1">{{ episodeRangeLabel(sub) }}</span>
+                </div>
+
                 <!-- 统计摘要 -->
                 <div class="d-flex flex-wrap ga-3 text-caption text-medium-emphasis">
                   <span class="ph-sub-path" :title="sub.target_path || undefined">目录：{{ sub.target_path || "默认目录" }}</span>
@@ -189,25 +196,13 @@
             >
               命中记录
             </v-btn>
-            <v-spacer />
-            <v-btn
-              size="x-small"
-              icon="mdi-pencil-outline"
-              variant="text"
-              title="编辑订阅"
-              aria-label="编辑订阅"
-              @click="openEditor(sub)"
-            />
-            <v-btn
-              size="x-small"
-              icon="mdi-delete-outline"
-              variant="text"
-              color="error"
-              title="删除订阅"
-              aria-label="删除订阅"
-              :loading="deletingId === sub.id"
-              @click="requestDelete(sub)"
-            />
+            <div class="d-flex ga-1 ml-auto">
+              <v-btn class="ph-icon-action" icon="mdi-pencil-outline" variant="text"
+                title="编辑订阅" aria-label="编辑订阅" @click="openEditor(sub)" />
+              <v-btn class="ph-icon-action" icon="mdi-delete-outline" variant="text" color="error"
+                title="删除订阅" aria-label="删除订阅" :loading="deletingId === sub.id"
+                @click="requestDelete(sub)" />
+            </div>
           </div>
         </article>
       </v-col>
@@ -223,60 +218,32 @@
     </div>
 
     <!-- ==================== 弹窗：新建 / 编辑订阅 ==================== -->
-    <v-dialog v-model="editorDialog.open" max-width="740" scrollable>
-      <v-card rounded="lg" class="panhub-ui">
+    <v-dialog v-model="editorDialog.open" max-width="640" scrollable :aria-labelledby="editorId('heading')">
+      <v-card rounded="lg" class="panhub-ui ph-sub-editor">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
-          <span>{{ editorDialog.isEdit ? "编辑追更订阅" : "新建追更订阅" }}</span>
-          <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="editorDialog.open = false" />
+          <span :id="editorId('heading')">{{ editorDialog.original ? "编辑追更订阅" : "新建追更订阅" }}</span>
+          <v-btn class="ph-icon-action" icon="mdi-close" variant="text" title="关闭编辑器"
+            aria-label="关闭编辑器" @click="editorDialog.open = false" />
         </v-card-title>
         <v-divider />
         <v-card-text class="pa-4">
-          <v-row dense>
+          <v-row dense class="ph-sub-editor-grid">
             <v-col cols="12" sm="6">
+              <label :for="editorId('title')" class="ph-sub-field-label">订阅标题</label>
               <v-text-field
+                :id="editorId('title')"
                 v-model="editorDialog.form.title"
-                label="订阅标题（纯片名）"
                 placeholder="例如：流浪地球2"
                 density="compact"
                 variant="outlined"
                 hide-details="auto"
               />
             </v-col>
-            <v-col cols="12" sm="6">
+            <v-col cols="6" sm="3">
+              <label :for="editorId('year')" class="ph-sub-field-label">年份</label>
               <v-text-field
-                v-model="editorDialog.form.original_title"
-                label="原始标题（可选）"
-                placeholder="例如：The Wandering Earth II"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
-            </v-col>
-
-            <v-col cols="6" sm="3">
-              <v-select
-                v-model="editorDialog.form.media_type"
-                :items="editorTypes"
-                label="媒体类型"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
-            </v-col>
-            <v-col cols="6" sm="3">
-              <v-select
-                v-model="editorDialog.form.status"
-                :items="SUBSCRIPTION_STATUS_OPTIONS"
-                label="订阅状态"
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
-            </v-col>
-            <v-col cols="6" sm="3">
-              <v-text-field
+                :id="editorId('year')"
                 v-model.number="editorDialog.form.year"
-                label="年份"
                 type="number"
                 density="compact"
                 variant="outlined"
@@ -284,87 +251,56 @@
                 hide-details="auto"
               />
             </v-col>
-            <v-col v-if="editorDialog.form.media_type !== 'movie'" cols="6" sm="3">
-              <v-text-field
-                v-model.number="editorDialog.form.season"
-                label="季数"
-                type="number"
-                min="1"
-                density="compact"
-                variant="outlined"
-                clearable
-                hide-details="auto"
-              />
+            <v-col cols="6" sm="3">
+              <label :for="editorId('media-type')" class="ph-sub-field-label">媒体类型</label>
+              <v-text-field v-if="editorDialog.original" :id="editorId('media-type')"
+                :model-value="mediaTypeLabel(editorDialog.form.media_type)" readonly
+                density="compact" variant="outlined" hide-details="auto" />
+              <v-select v-else :id="editorId('media-type')" v-model="editorDialog.form.media_type"
+                :items="editorTypes" density="compact" variant="outlined" hide-details="auto" />
             </v-col>
 
-            <v-col cols="12" sm="6">
-              <v-combobox
-                v-model="editorDialog.form.keywords"
-                label="自定义搜索词（回车添加）"
-                multiple
-                chips
-                closable-chips
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
-            </v-col>
-            <v-col cols="12" sm="6">
-              <v-combobox
-                v-model="editorDialog.form.exclude_keywords"
-                label="排除关键词（如 枪版、TC）"
-                multiple
-                chips
-                closable-chips
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
-            </v-col>
-
-            <v-col cols="12" sm="6">
-              <v-select
-                v-model="editorDialog.form.sources"
-                :items="SEARCH_SOURCE_OPTIONS"
-                label="搜索源"
-                multiple
-                chips
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
-            </v-col>
-            <v-col cols="12" sm="6">
-              <v-select
-                v-model="editorDialog.form.cloud_types"
-                :items="CLOUD_TYPE_OPTIONS"
-                label="网盘类型"
-                multiple
-                chips
-                density="compact"
-                variant="outlined"
-                hide-details="auto"
-              />
+            <v-col v-if="editorDialog.form.media_type === 'tv'" cols="12">
+              <div class="ph-section-card">
+                <v-row dense>
+                  <v-col cols="4" sm="3">
+                    <label :for="editorId('season')" class="ph-sub-field-label">季数</label>
+                    <v-text-field :id="editorId('season')" v-model.number="editorDialog.form.season"
+                      type="number" min="1" density="compact" variant="outlined" clearable hide-details="auto" />
+                  </v-col>
+                  <v-col cols="8" sm="4">
+                    <div class="ph-sub-field-label">TMDB 总集数</div>
+                    <div class="ph-sub-total" :class="{ 'text-medium-emphasis': !editorEpisodeTotal }">
+                      {{ editorEpisodeTotal ? `共 ${editorEpisodeTotal} 集` : '保存后自动获取' }}
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="5">
+                    <label :for="editorId('start-episode')" class="ph-sub-field-label">订阅开始集数</label>
+                    <v-text-field
+                      :id="editorId('start-episode')"
+                      v-model.number="editorDialog.form.start_episode"
+                      type="number"
+                      min="1"
+                      :max="editorEpisodeTotal || undefined"
+                      step="1"
+                      density="compact"
+                      variant="outlined"
+                      persistent-hint
+                      :hint="editorEpisodeTotal ? `范围：1 ~ ${editorEpisodeTotal}；默认 1 表示全剧订阅` : '默认 1 表示全剧订阅'"
+                      :error-messages="startEpisodeError"
+                    />
+                  </v-col>
+                </v-row>
+              </div>
             </v-col>
 
-            <v-col cols="12" sm="5">
-              <v-select
-                v-model="editorDialog.form.account_id"
-                :items="accountItems"
-                label="目标账号（留空用默认）"
-                density="compact"
-                variant="outlined"
-                clearable
-                hide-details="auto"
-                @update:model-value="editorTargetCid = '0'"
-              />
-            </v-col>
-            <v-col cols="12" sm="7">
-              <div class="d-flex align-center ga-2">
+            <v-col cols="12">
+              <label :for="editorId('path')" class="ph-sub-field-label">保存目录（可选）</label>
+              <div class="ph-sub-directory">
                 <v-text-field
+                  :id="editorId('path')"
                   v-model="editorDialog.form.target_path"
-                  label="目标网盘目录"
-                  placeholder="/影视/电影"
+                  placeholder="留空使用全局转存目录"
                   prepend-inner-icon="mdi-folder-outline"
                   density="compact"
                   variant="outlined"
@@ -376,98 +312,45 @@
                   variant="tonal"
                   color="primary"
                   prepend-icon="mdi-folder-open-outline"
-                  class="flex-shrink-0"
+                  class="ph-sub-browse"
+                  aria-label="浏览网盘目录"
+                  :disabled="!selectedEditorAccount"
                   @click="dirPickerOpen = true"
                 >
-                  浏览网盘目录
+                  浏览
                 </v-btn>
               </div>
             </v-col>
             <v-col cols="12">
               <div class="ph-switch-row">
                 <div class="ph-switch-row__text">
-                  <div class="ph-switch-row__title">命中后自动转存</div>
-                  <div class="ph-switch-row__desc">搜到匹配网盘资源时自动转存到上方目标目录</div>
-                </div>
-                <div class="ph-switch-row__control">
-                  <v-switch
-                    v-model="editorDialog.form.auto_transfer"
-                    color="primary"
-                    density="compact"
-                    hide-details
-                    inset
-                  />
-                </div>
-              </div>
-            </v-col>
-
-            <!-- 画质与洗版规则 -->
-            <v-col cols="12" class="mt-1">
-              <div class="ph-section-card">
-                <div class="ph-section-title">
-                  <div class="d-flex align-center ga-1">
-                    <v-icon icon="mdi-quality-high" size="16" color="primary" />
-                    <span>画质偏好与洗版</span>
+                  <div :id="editorId('enabled')" class="ph-switch-row__title">启用订阅</div>
+                  <div class="ph-switch-row__desc">
+                    {{ editorDialog.original && resolveStatus(editorDialog.original) === 'completed'
+                      ? '此订阅已完成，可以重新启用。' : '关闭后暂停自动追更，已转存文件不受影响。' }}
                   </div>
                 </div>
-                <v-row dense align="center">
-                  <v-col cols="12" sm="4">
-                    <v-select
-                      v-model="editorDialog.form.quality_rules.min_quality"
-                      :items="QUALITY_LEVEL_OPTIONS"
-                      label="最低画质"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="6" sm="4">
-                    <v-text-field
-                      v-model.number="editorDialog.form.min_size_mb"
-                      label="最小体积 (MB)"
-                      type="number"
-                      min="0"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="6" sm="4">
-                    <v-text-field
-                      v-model.number="editorDialog.form.max_size_mb"
-                      label="最大体积 (MB)"
-                      type="number"
-                      min="0"
-                      density="compact"
-                      variant="outlined"
-                      hide-details="auto"
-                    />
-                  </v-col>
-                  <v-col cols="12" class="d-flex flex-wrap ga-4 pt-2">
-                    <v-checkbox
-                      v-model="editorDialog.form.quality_rules.prefer_4k"
-                      label="优先 4K"
-                      density="compact"
-                      hide-details
-                      color="primary"
-                    />
-                    <v-checkbox
-                      v-model="editorDialog.form.quality_rules.prefer_remux"
-                      label="优先 Remux"
-                      density="compact"
-                      hide-details
-                      color="primary"
-                    />
-                    <v-checkbox
-                      v-model="editorDialog.form.quality_rules.upgrade_enabled"
-                      label="自动洗版升级"
-                      density="compact"
-                      hide-details
-                      color="primary"
-                    />
-                  </v-col>
-                </v-row>
+                <div class="ph-switch-row__control">
+                  <v-switch v-model="editorDialog.form.enabled" :aria-labelledby="editorId('enabled')"
+                    color="primary" density="compact" hide-details inset />
+                </div>
               </div>
+              <div class="ph-switch-row">
+                <div class="ph-switch-row__text">
+                  <div :id="editorId('upgrade')" class="ph-switch-row__title">自动洗版升级</div>
+                  <div :id="editorId('upgrade-hint')" class="ph-switch-row__desc">
+                    <template v-if="editorDialog.form.media_type === 'movie'">默认不洗版，转存成功后自动结束订阅；</template>
+                    开启洗版后，发现更高画质会额外转存。
+                  </div>
+                </div>
+                <div class="ph-switch-row__control">
+                  <v-switch v-model="editorDialog.form.upgrade_enabled" :aria-labelledby="editorId('upgrade')"
+                    :aria-describedby="editorId('upgrade-hint')" color="primary" density="compact" hide-details inset />
+                </div>
+              </div>
+              <p class="text-caption text-medium-emphasis mt-2 px-1">
+                自动选片优先 Remux、HDR 和 4K；同一画质档位优先较大的文件。
+              </p>
             </v-col>
           </v-row>
         </v-card-text>
@@ -493,7 +376,7 @@
       :api="api"
       :plugin-id="pluginId"
       mode="cloud"
-      :account-id="editorDialog.form.account_id || defaultAccountId || ''"
+      :account-id="selectedEditorAccount?.id || ''"
       :account-name="selectedEditorAccount?.name || ''"
       :provider="selectedEditorAccount?.provider || 'p115'"
       :initial-path="editorDialog.form.target_path || '/'"
@@ -519,7 +402,8 @@
               style="width: 150px;"
               @update:model-value="fetchHits(1)"
             />
-            <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="hitsDialog.open = false" />
+            <v-btn class="ph-icon-action" icon="mdi-close" variant="text" title="关闭命中记录"
+              aria-label="关闭命中记录" @click="hitsDialog.open = false" />
           </div>
         </v-card-title>
         <v-divider />
@@ -578,7 +462,7 @@
 </template>
 
 <script setup>
-import { computed, onDeactivated, onMounted, onScopeDispose, reactive, ref, watch } from "vue";
+import { computed, getCurrentInstance, onDeactivated, onMounted, onScopeDispose, reactive, ref, watch } from "vue";
 import LinkCheckBadge from "../LinkCheckBadge.vue";
 import { useLinkChecks } from "../../composables/useLinkChecks.js";
 import {
@@ -586,14 +470,7 @@ import {
   createPanHubClient,
   extractErrorMessage,
 } from "../../api/http.js";
-import {
-  CLOUD_TYPE_OPTIONS,
-  QUALITY_LEVEL_OPTIONS,
-  SEARCH_SOURCE_OPTIONS,
-  SUBSCRIPTION_STATUS_OPTIONS,
-  formatBytes,
-  formatTimestamp,
-} from "../../config/fields.js";
+import { formatBytes, formatTimestamp } from "../../config/fields.js";
 import { useSnackbar } from "../../composables/useSnackbar.js";
 import DirectoryPickerDialog from "../dialogs/DirectoryPickerDialog.vue";
 import ConfirmDialog from "../dialogs/ConfirmDialog.vue";
@@ -654,44 +531,38 @@ const hitStatusOptions = [
   { title: "转存失败", value: "failed" },
 ];
 
+const editorPrefix = `ph-sub-editor-${getCurrentInstance().uid}`;
+const editorId = (field) => `${editorPrefix}-${field}`;
+
 function createEmptySubForm(mediaType = "movie") {
   return {
-    id: "",
-    title: "",
-    original_title: "",
-    media_type: mediaType,
-    status: "active",
-    year: null,
-    season: null,
-    tmdb_id: null,
-    douban_id: "",
-    keywords: [],
-    exclude_keywords: [],
-    sources: ["pansou", "tg_channel"],
-    cloud_types: ["115"],
-    account_id: "",
-    target_path: "",
-    auto_transfer: true,
-    cron: "",
-    min_size_mb: 0,
-    max_size_mb: 0,
-    quality_rules: {
-      prefer_4k: true,
-      prefer_remux: false,
-      min_quality: "",
-      upgrade_enabled: true,
-    },
+    title: "", year: null, media_type: mediaType, season: null, start_episode: 1,
+    target_path: "", enabled: true, upgrade_enabled: false,
   };
 }
 
 const editorDialog = reactive({
   open: false,
-  isEdit: false,
+  original: null,
   saving: false,
   form: createEmptySubForm(),
 });
 
-const editorTypes = computed(() => subscriptionTypes.filter((type) => editorDialog.isEdit || type.value !== "mixed"));
+const editorEpisodeTotal = computed(() => {
+  // The stored TMDB total is for the original season, not an edited season number.
+  const original = editorDialog.original;
+  return original && Number(editorDialog.form.season || 1) === Number(original.season || 1)
+    ? episodeTotal(original) : 0;
+});
+const startEpisodeError = computed(() => {
+  if (editorDialog.form.media_type !== "tv") return "";
+  const start = Number(editorDialog.form.start_episode);
+  if (!Number.isInteger(start) || start < 1) return "请输入不小于 1 的整数";
+  if (editorEpisodeTotal.value && start > editorEpisodeTotal.value) return `开始集数不得超过 ${editorEpisodeTotal.value}`;
+  return "";
+});
+
+const editorTypes = subscriptionTypes.filter(({ value }) => value !== "mixed");
 
 const hitsDialog = reactive({
   open: false,
@@ -702,16 +573,9 @@ const hitsDialog = reactive({
   total: 0,
 });
 
-const accountItems = computed(() =>
-  accounts.value.map((a) => ({
-    title: `${a.name || a.id} (${a.provider || "p115"})`,
-    value: a.id,
-  })),
-);
-
 const selectedEditorAccount = computed(() => {
-  const id = editorDialog.form.account_id || defaultAccountId.value;
-  return accounts.value.find((a) => a.id === id) || accounts.value[0] || null;
+  const id = editorDialog.original?.account_id || defaultAccountId.value;
+  return (id ? accounts.value.find((a) => a.id === id) : accounts.value[0]) || null;
 });
 
 function onEditorDirSelected(sel) {
@@ -761,6 +625,28 @@ function resolveStatus(sub) {
 function statusColor(status) {
   const map = { active: "success", paused: "warning", completed: "info" };
   return map[status] || "default";
+}
+
+function episodeTotal(sub) {
+  return sub.total_episodes > 0 ? sub.total_episodes : 0;
+}
+
+function episodeStart(sub) {
+  return sub.start_episode > 1 ? sub.start_episode : 1;
+}
+
+function episodeProgressLabel(sub) {
+  const total = episodeTotal(sub);
+  const targetCount = Math.max(0, total - episodeStart(sub) + 1);
+  return `已收 ${sub.collected_episodes ?? 0}${total ? ` / ${targetCount}` : ""} 集`;
+}
+
+function episodeRangeLabel(sub) {
+  const start = episodeStart(sub);
+  const total = episodeTotal(sub);
+  if (!total) return `从第 ${start} 集起`;
+  const range = start < total ? `第 ${start}–${total} 集` : `从第 ${start} 集起`;
+  return `${range} · 共 ${total} 集`;
 }
 
 function statusLabel(status) {
@@ -833,28 +719,17 @@ async function fetchSubscriptions(targetPage = page.value) {
 }
 
 function openEditor(sub) {
-  if (!sub) {
-    editorDialog.isEdit = false;
-    editorDialog.form = createEmptySubForm(selectedType.value === "tv" ? "tv" : "movie");
-  } else {
-    editorDialog.isEdit = true;
-    editorDialog.form = {
-      ...createEmptySubForm(),
-      ...sub,
-      status: resolveStatus(sub),
-      keywords: Array.isArray(sub.keywords) ? [...sub.keywords] : [],
-      exclude_keywords: Array.isArray(sub.exclude_keywords) ? [...sub.exclude_keywords] : [],
-      sources: Array.isArray(sub.sources) && sub.sources.length ? [...sub.sources] : ["pansou", "tg_channel"],
-      cloud_types: Array.isArray(sub.cloud_types) && sub.cloud_types.length ? [...sub.cloud_types] : ["115"],
-      quality_rules: {
-        prefer_4k: false,
-        prefer_remux: false,
-        min_quality: "",
-        upgrade_enabled: true,
-        ...(sub.quality_rules || {}),
-      },
-    };
-  }
+  editorDialog.original = sub || null;
+  editorDialog.form = sub ? {
+    title: sub.title,
+    year: sub.year ?? null,
+    media_type: sub.media_type || "movie",
+    season: sub.season ?? null,
+    start_episode: episodeStart(sub),
+    target_path: sub.target_path || "",
+    enabled: resolveStatus(sub) === "active",
+    upgrade_enabled: Boolean(sub.quality_rules?.upgrade_enabled),
+  } : createEmptySubForm(selectedType.value === "tv" ? "tv" : "movie");
   editorTargetCid.value = "0";
   editorDialog.open = true;
 }
@@ -865,44 +740,41 @@ async function saveEditor() {
     warning("请输入订阅标题");
     return;
   }
-  const minMb = Number(editorDialog.form.min_size_mb || 0);
-  const maxMb = Number(editorDialog.form.max_size_mb || 0);
-  if (maxMb > 0 && minMb > maxMb) {
-    warning("最小体积不能大于最大体积");
+  if (startEpisodeError.value) {
+    warning(startEpisodeError.value);
     return;
   }
   editorDialog.saving = true;
   try {
     const f = editorDialog.form;
-    const payload = {
-      title,
-      original_title: String(f.original_title || "").trim(),
-      media_type: f.media_type || "movie",
-      status: f.status || "active",
-      enabled: f.status === "active",
-      year: f.year ? Number(f.year) : null,
-      season: f.media_type !== "movie" && f.season ? Number(f.season) : null,
-      tmdb_id: f.tmdb_id ? Number(f.tmdb_id) : null,
-      douban_id: f.douban_id ? String(f.douban_id).trim() : null,
-      keywords: f.keywords || [],
-      exclude_keywords: f.exclude_keywords || [],
-      sources: f.sources?.length ? f.sources : ["pansou", "tg_channel"],
-      cloud_types: f.cloud_types?.length ? f.cloud_types : ["115"],
-      account_id: f.account_id || "",
-      target_path: f.target_path?.trim() || "",
-      auto_transfer: Boolean(f.auto_transfer),
-      cron: String(f.cron || "").trim(),
-      min_size_mb: Number(f.min_size_mb || 0),
-      max_size_mb: Number(f.max_size_mb || 0),
-      quality_rules: { ...f.quality_rules },
-    };
+    const original = editorDialog.original;
+    const payload = { title, year: f.year ? Number(f.year) : null, target_path: f.target_path?.trim() || "" };
+    if (f.media_type === "tv") {
+      payload.season = f.season ? Number(f.season) : null;
+      payload.start_episode = Number(f.start_episode);
+    }
 
-    if (editorDialog.isEdit && f.id) {
-      await getClient().post(`subscriptions/${f.id}`, payload);
+    if (original) {
+      // The update endpoint merges both the subscription patch and nested quality rules.
+      // Do not overwrite hidden fields or change a completed status when the switch was untouched.
+      if (f.enabled !== (resolveStatus(original) === "active")) {
+        payload.enabled = f.enabled;
+        payload.status = f.enabled ? "active" : "paused";
+      }
+      if (f.upgrade_enabled !== Boolean(original.quality_rules?.upgrade_enabled)) {
+        payload.quality_rules = { upgrade_enabled: f.upgrade_enabled };
+      }
+      await getClient().post(`subscriptions/${original.id}`, payload);
       success("订阅已更新");
     } else {
-      await getClient().post("subscriptions", payload);
-      selectType(payload.media_type);
+      await getClient().post("subscriptions", {
+        ...payload,
+        media_type: f.media_type,
+        enabled: f.enabled,
+        status: f.enabled ? "active" : "paused",
+        quality_rules: { prefer_4k: true, prefer_remux: f.media_type === "movie", upgrade_enabled: f.upgrade_enabled },
+      });
+      selectType(f.media_type);
       success("订阅已创建");
     }
     editorDialog.open = false;
@@ -1034,6 +906,53 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.ph-episode-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+  font-size: .8125rem;
+  color: rgba(var(--v-theme-on-surface), .74);
+}
+
+.ph-episode-summary strong {
+  color: rgb(var(--v-theme-on-surface));
+  font-variant-numeric: tabular-nums;
+}
+
+.ph-sub-editor { --ph-sub-field-height: 44px; }
+.ph-sub-editor-grid { row-gap: 8px; }
+.ph-sub-field-label {
+  display: block;
+  margin-bottom: 6px;
+  color: rgba(var(--v-theme-on-surface), .76);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ph-sub-editor :deep(.v-field__input),
+.ph-sub-total {
+  min-height: var(--ph-sub-field-height);
+}
+
+.ph-sub-total {
+  display: flex;
+  align-items: center;
+  padding: 6px 12px;
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  border-radius: var(--ph-radius-sm);
+  background-color: rgba(var(--v-theme-on-surface), .035);
+  font-size: .875rem;
+}
+
+.ph-sub-directory {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.ph-sub-browse.v-btn { height: var(--ph-sub-field-height); }
+
 .ph-sub-types {
   display: flex;
   flex-wrap: wrap;

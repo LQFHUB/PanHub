@@ -214,7 +214,7 @@ def desktop(page):
     expect(page.get_by_role("button", name="一键转存")).to_be_visible()
     assert_icon(page.get_by_role("button", name="清空搜索缓存"))
     assert_icon(page.get_by_role("button", name="转存历史"))
-    page.get_by_role("button", name="返回影视榜单").click()
+    page.get_by_role("button", name="返回网盘榜单").click()
     expect(search).to_be_focused()
     expect(page.get_by_role("tab", name="TMDB")).to_have_attribute("aria-selected", "true")
     expect(region).to_have_attribute("aria-pressed", "true")
@@ -230,11 +230,11 @@ def desktop(page):
     page.get_by_role("dialog").get_by_role("button", name="搜索网盘资源").click()
     expect(page.get_by_text("TMDB剧集 · 样片 31 · 网盘示例资源")).to_be_visible()
     expect(page.get_by_role("button", name="剧集")).to_have_attribute("aria-pressed", "true")
-    page.get_by_role("button", name="返回影视榜单").click()
+    page.get_by_role("button", name="返回网盘榜单").click()
     assert abs(page.evaluate("window.scrollY") - scroll_before) < 4
     no_overflow(page)
 
-    page.get_by_role("button", name="侧栏搜索").click()
+    page.get_by_role("button", name="独立搜索组件预览").click()
     expect(page.get_by_role("heading", name="网盘搜索")).to_be_visible()
     assert_icon(page.get_by_role("button", name="全部类型"))
     keyword = page.get_by_role("textbox", name="搜索关键词")
@@ -242,9 +242,10 @@ def desktop(page):
     keyword.press("Enter")
     expect(page.get_by_role("heading", name="资源搜索结果")).to_be_visible()
     expect(page.get_by_text("星海 · 网盘示例资源")).to_be_visible()
-    page.get_by_role("button", name="侧栏订阅").click()
+    page.get_by_role("button", name="网盘订阅").click()
+    expect(page.get_by_role("heading", name="网盘订阅")).to_be_visible()
     follow = page.get_by_role("button", name="追更订阅", exact=True)
-    chart = page.get_by_role("button", name="自动榜单", exact=True)
+    chart = page.get_by_role("button", name="榜单订阅", exact=True)
     assert_icon(follow)
     assert_icon(chart)
     expect(follow).to_have_attribute("aria-pressed", "true")
@@ -293,14 +294,14 @@ def phone(page):
     expect(page.get_by_role("heading", name="资源搜索结果")).to_be_visible()
     expect(page.get_by_role("button", name="一键转存")).to_be_visible()
     no_overflow(page)
-    page.get_by_role("button", name="返回影视榜单").click()
+    page.get_by_role("button", name="返回网盘榜单").click()
     expect(page.get_by_role("button", name="8.5+")).to_have_attribute("aria-pressed", "true")
     no_overflow(page)
 
 
 def link_checks(page):
     page.goto(BASE)
-    page.get_by_role("button", name="侧栏搜索").click()
+    page.get_by_role("button", name="独立搜索组件预览").click()
     keyword = page.get_by_role("textbox", name="搜索关键词")
     keyword.fill("验活展示")
     keyword.press("Enter")
@@ -404,7 +405,7 @@ def link_checks(page):
     keyword.fill("验活旧词")
     keyword.press("Enter")
     expect(rows.filter(has_text="验活旧词 · race").get_by_text("检测中", exact=True)).to_be_visible()
-    page.get_by_role("button", name="侧栏主入口").click()
+    page.get_by_role("button", name="网盘榜单").click()
     expect(page.locator(".ph-discover-poster").first).to_be_visible()
     expect(page.get_by_text("检测中", exact=True)).to_have_count(0)
     no_overflow(page)
@@ -412,7 +413,7 @@ def link_checks(page):
 
 def search_controls(page):
     page.goto(BASE)
-    page.get_by_role('button', name='侧栏搜索').click()
+    page.get_by_role('button', name='独立搜索组件预览').click()
     form = page.get_by_role('search')
     media = form.get_by_role('group', name='媒体类型')
     sizes = [media.get_by_role('button', name=name, exact=True).bounding_box() for name in ('全部类型', '电影', '剧集')]
@@ -542,7 +543,7 @@ def host_search(page):
     host = page.locator("#desktop-host input")
     events = lambda: page.evaluate("window.hubTestHostEvents")
     heading = page.get_by_role("heading", name="资源搜索结果")
-    back = page.get_by_role("button", name="返回影视榜单")
+    back = page.get_by_role("button", name="返回网盘榜单")
 
     # Inputs outside the actual host search markup are not intercepted.
     unrelated = page.locator("#unrelated-search")
@@ -592,8 +593,8 @@ def host_search(page):
     expect(page.get_by_text("表单提交 · 网盘示例资源")).to_be_visible()
     assert events() == ["其他输入", "结果页宿主搜索"]
     back.click()
-    page.get_by_role("button", name="侧栏搜索").click()
-    expect(page.get_by_role("heading", name="网盘搜索")).to_be_visible()
+    page.get_by_role("button", name="网盘订阅").click()
+    expect(page.get_by_role("heading", name="网盘订阅")).to_be_visible()
     host.fill("卸载后宿主搜索")
     host.press("Enter")
     mobile.evaluate("node => node.hidden = false")
@@ -602,15 +603,17 @@ def host_search(page):
 
 
 def subscription_types(page):
+    page.add_init_script("""window.subscriptionWrites = [];
+        window.addEventListener('panhub:subscription-fixture', event => window.subscriptionWrites.push(event.detail));""")
     page.goto(urljoin(BASE, '?subscription-fixture'))
-    page.get_by_role('button', name='侧栏订阅', exact=True).click()
+    page.get_by_role('button', name='网盘订阅', exact=True).click()
     view = page.locator('.panhub-subscriptions')
     types = page.get_by_role('group', name='订阅类型')
     movie = types.get_by_role('button', name='电影')
     tv = types.get_by_role('button', name='电视剧')
     mixed = types.get_by_role('button', name='混合')
     expect(movie).to_have_text('电影 21')
-    expect(tv).to_have_text('电视剧 1')
+    expect(tv).to_have_text('电视剧 2')
     expect(mixed).to_have_text('混合 1')
     expect(movie).to_have_attribute('aria-pressed', 'true')
     expect(view.get_by_role('article')).to_have_count(20)
@@ -625,38 +628,148 @@ def subscription_types(page):
         view.get_by_role('button', name='新建订阅', exact=True).first.click()
         dialog = page.get_by_role('dialog').filter(has_text='新建追更订阅')
         expect(dialog.locator('.v-select__selection').first).to_have_text(type_title)
-        assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        assert_editor_layout(dialog)
         return dialog
+
+    def assert_editor_layout(dialog):
+        assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        assert dialog.locator('.v-card-text').evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        expect(dialog.locator('.v-field-label')).to_have_count(0)
+        for label in ('原始标题', '关键词', '搜索源', '网盘类型', '最低画质', '最小体积', '最大体积'):
+            expect(dialog.get_by_text(label, exact=False)).to_have_count(0)
+        expect(dialog.get_by_label('优先 Remux')).to_have_count(0)
+        expect(dialog.get_by_label('优先 4K')).to_have_count(0)
+        expect(dialog.get_by_text('自动选片优先 Remux、HDR 和 4K', exact=False)).to_be_visible()
+        expect(dialog.get_by_label('启用订阅')).to_be_visible()
+        expect(dialog.get_by_label('自动洗版升级')).to_be_visible()
 
     dialog = open_editor('电影')
     expect(dialog.get_by_label('季数')).to_have_count(0)
-    dialog.get_by_role('button', name='取消', exact=True).click()
+    expect(dialog.get_by_label('订阅开始集数')).to_have_count(0)
+    expect(dialog.get_by_label('自动洗版升级')).not_to_be_checked()
+    expect(dialog.get_by_label('启用订阅')).to_be_checked()
+    expect(dialog.get_by_text('默认不洗版，转存成功后自动结束订阅；', exact=False)).to_be_visible()
+    dialog.get_by_label('订阅标题', exact=True).fill('测试新建电影')
+    dialog.get_by_role('button', name='保存订阅').click()
+    expect(dialog).not_to_be_visible()
+    create_movie = page.evaluate('window.subscriptionWrites.at(-1).patch')
+    assert create_movie['quality_rules'] == {'upgrade_enabled': False, 'prefer_remux': True, 'prefer_4k': True}
+    assert not {'keywords', 'exclude_keywords', 'min_size_mb', 'sources', 'auto_transfer'} & create_movie.keys()
     tv.click()
     expect(tv).to_have_attribute('aria-pressed', 'true')
-    expect(view.get_by_role('article')).to_have_count(1)
+    expect(view.get_by_role('article')).to_have_count(2)
     card = view.get_by_role('article', name='电视剧订阅：群星')
     expect(card.get_by_text('第 2 季', exact=True)).to_be_visible()
-    assert_icon(card.get_by_role('button', name='编辑订阅'))
+    expect(card.get_by_text('已收 8 / 24 集', exact=True)).to_be_visible()
+    completed = view.get_by_role('article', name='电视剧订阅：海岸')
+    expect(completed.get_by_text('已收 20 / 20 集', exact=True)).to_be_visible()
+    expect(completed.get_by_text('第 5–24 集 · 共 24 集', exact=True)).to_be_visible()
+    expect(completed.get_by_text('已完成', exact=True)).to_be_visible()
+    edit = card.get_by_role('button', name='编辑订阅')
+    assert_icon(edit)
     assert_icon(card.get_by_role('button', name='删除订阅'))
     no_overflow(page)
     if SHOTS:
         page.screenshot(path=Path(SHOTS) / f'subscription-{page.viewport_size["width"]}.png')
+
+    edit.click()
+    dialog = page.get_by_role('dialog', name='编辑追更订阅')
+    assert_editor_layout(dialog)
+    expect(dialog.get_by_label('媒体类型')).to_have_value('电视剧')
+    expect(dialog.get_by_label('媒体类型')).to_have_attribute('readonly', '')
+    start = dialog.get_by_role('spinbutton', name='订阅开始集数')
+    total = dialog.get_by_text('共 24 集', exact=True)
+    expect(total).to_be_visible()
+    expect(start).to_have_value('1')
+    expect(start).to_have_attribute('min', '1')
+    expect(start).to_have_attribute('max', '24')
+    expect(dialog.get_by_text('范围：1 ~ 24；默认 1 表示全剧订阅')).to_be_visible()
+    field = dialog.locator('.v-text-field').filter(
+        has=page.get_by_role('spinbutton', name='订阅开始集数')).locator('.v-field')
+    expect(field).to_have_css('height', '44px')
+    expect(total).to_have_css('height', '44px')
+    assert start.evaluate('node => node.labels[0].getBoundingClientRect().bottom < node.getBoundingClientRect().top')
+    season = dialog.get_by_role('spinbutton', name='季数', exact=True)
+    season.fill('3')
+    expect(dialog.get_by_text('保存后自动获取')).to_be_visible()
+    expect(start).not_to_have_attribute('max', '24')
+    season.fill('2')
+    start.fill('25')
+    expect(dialog.get_by_text('开始集数不得超过 24', exact=True)).to_be_visible()
+    dialog.get_by_role('button', name='保存订阅').click()
+    expect(dialog).to_be_visible()
+    start.fill('5')
+    dialog.get_by_label('自动洗版升级').click()
+    dialog.get_by_label('启用订阅').click()
+    dialog.get_by_role('button', name='保存订阅').click()
+    expect(dialog).not_to_be_visible()
+    write = page.evaluate('window.subscriptionWrites.at(-1)')
+    assert write['patch']['start_episode'] == 5
+    assert write['patch']['quality_rules'] == {'upgrade_enabled': True}
+    assert write['patch']['status'] == 'paused'
+    assert not {'media_type', 'original_title', 'tmdb_id', 'sources', 'cloud_types', 'min_size_mb', 'max_size_mb',
+                'keywords', 'exclude_keywords', 'cron', 'account_id', 'auto_transfer'} & write['patch'].keys()
+    assert write['subscription']['quality_rules'] == {
+        'upgrade_enabled': True, 'min_quality': '1080p', 'prefer_remux': False, 'prefer_4k': True,
+    }
+    expect(card.get_by_text('第 5–24 集 · 共 24 集', exact=True)).to_be_visible()
+    expect(card.get_by_text('已暂停', exact=True)).to_be_visible()
+    edit.click()
+    expect(start).to_have_value('5')
+    dialog.get_by_role('button', name='取消', exact=True).click()
+
+    completed.get_by_role('button', name='编辑订阅').click()
+    dialog.get_by_role('spinbutton', name='年份').fill('2025')
+    dialog.get_by_role('button', name='保存订阅').click()
+    expect(dialog).not_to_be_visible()
+    expect(completed.get_by_text('已完成', exact=True)).to_be_visible()
+    assert 'status' not in page.evaluate('window.subscriptionWrites.at(-1).patch')
+
     dialog = open_editor('电视剧')
-    dialog.get_by_label('订阅标题（纯片名）').fill('测试新建电视剧')
+    expect(dialog.get_by_text('保存后自动获取')).to_be_visible()
+    start = dialog.get_by_role('spinbutton', name='订阅开始集数')
+    expect(start).to_have_value('1')
+    start.fill('3')
+    dialog.get_by_label('订阅标题', exact=True).fill('测试新建电视剧')
     dialog.get_by_role('spinbutton', name='季数', exact=True).fill('3')
     dialog.get_by_role('button', name='保存订阅').click()
-    expect(tv).to_have_text('电视剧 2')
-    expect(view.get_by_role('article', name='测试新建电视剧').get_by_text('第 3 季')).to_be_visible()
-    expect(movie).to_have_text('电影 21')
+    expect(tv).to_have_text('电视剧 3')
+    created = view.get_by_role('article', name='测试新建电视剧')
+    expect(created.get_by_text('第 3 季')).to_be_visible()
+    expect(created.get_by_text('总集数待获取')).to_be_visible()
+    expect(created.get_by_text('从第 3 集起')).to_be_visible()
+    expect(movie).to_have_text('电影 22')
     mixed.click()
     expect(view.get_by_role('article', name='历史混合规则')).to_be_visible()
 
-    auto_chart = page.get_by_role('button', name='自动榜单', exact=True)
-    assert_icon(auto_chart)
+    switcher = page.get_by_role('group', name='订阅视图')
+    auto_chart = switcher.get_by_role('button', name='榜单订阅', exact=True)
+    follow = switcher.get_by_role('button', name='追更订阅', exact=True)
+    for button in (follow, auto_chart):
+        assert_icon(button)
+    follow.scroll_into_view_if_needed()
+    boxes = switcher.evaluate('''group => {
+        const rect = node => node.getBoundingClientRect().toJSON();
+        return [rect(group), ...[...group.children].flatMap(button => [rect(button), rect(button.querySelector('.v-icon'))])];
+    }''')
+    group, left, left_icon, right, right_icon = boxes
+    for outer, inner in [(group, left), (group, right), (left, left_icon), (right, right_icon)]:
+        assert outer['left'] < inner['left'] < inner['right'] < outer['right'], boxes
+        assert outer['top'] < inner['top'] < inner['bottom'] < outer['bottom'], boxes
+    assert all(rect['width'] >= 36 and rect['height'] >= 36 for rect in (left, right)), boxes
+    gap = right['left'] - left['right']
+    assert 4 <= gap <= 6, boxes
+    print(f"{page.viewport_size}：订阅切换按钮 {left['width']}×{left['height']}px、"
+          f"{right['width']}×{right['height']}px，间距 {gap}px")
+    for button, icon in ((left, left_icon), (right, right_icon)):
+        for a, b in (('left', 'right'), ('top', 'bottom')):
+            assert abs((button[a] + button[b]) - (icon[a] + icon[b])) <= 1, boxes
+    expect(follow).to_have_attribute('aria-pressed', 'true')
+    assert follow.evaluate('node => getComputedStyle(node).backgroundColor') != auto_chart.evaluate(
+        'node => getComputedStyle(node).backgroundColor')
     auto_chart.click()
+    expect(auto_chart).to_have_attribute('aria-pressed', 'true')
     expect(page.get_by_text('暂无自动榜单订阅', exact=True)).to_be_visible()
-    follow = page.get_by_role('button', name='追更订阅', exact=True)
-    assert_icon(follow)
     follow.click()
     expect(mixed).to_have_attribute('aria-pressed', 'true')
     movie.click()
