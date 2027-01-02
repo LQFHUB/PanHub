@@ -195,7 +195,7 @@
 
           <v-divider />
 
-          <div class="px-3 py-2 d-flex align-center ga-1">
+          <div class="px-3 py-2 d-flex flex-wrap align-center ga-1">
             <v-btn
               size="x-small"
               variant="tonal"
@@ -214,23 +214,13 @@
             >
               预览
             </v-btn>
-            <v-spacer />
-            <v-btn
-              size="x-small"
-              icon="mdi-pencil-outline"
-              variant="text"
-              title="编辑规则"
-              @click="openEditor(chart)"
-            />
-            <v-btn
-              size="x-small"
-              icon="mdi-delete-outline"
-              variant="text"
-              color="error"
-              title="删除规则"
-              :loading="deletingId === chart.id"
-              @click="requestDelete(chart)"
-            />
+            <div class="d-flex ga-1 ml-auto">
+              <v-btn class="ph-icon-action" icon="mdi-pencil-outline" variant="text"
+                title="编辑规则" aria-label="编辑规则" @click="openEditor(chart)" />
+              <v-btn class="ph-icon-action" icon="mdi-delete-outline" variant="text" color="error"
+                title="删除规则" aria-label="删除规则" :loading="deletingId === chart.id"
+                @click="requestDelete(chart)" />
+            </div>
           </div>
         </div>
       </v-col>
@@ -242,8 +232,10 @@
         <v-card-title class="d-flex align-center justify-space-between px-4 py-2">
           <span class="text-subtitle-1 font-weight-bold">自动榜单同步日志</span>
           <div class="d-flex align-center ga-1">
-            <v-btn size="small" icon="mdi-refresh" variant="text" :loading="logsLoading" @click="fetchLogs(logsPage)" />
-            <v-btn size="small" icon="mdi-close" variant="text" @click="logsDialogOpen = false" />
+            <v-btn class="ph-icon-action" icon="mdi-refresh" variant="text" title="刷新同步日志"
+              aria-label="刷新同步日志" :loading="logsLoading" @click="fetchLogs(logsPage)" />
+            <v-btn class="ph-icon-action" icon="mdi-close" variant="text" title="关闭同步日志"
+              aria-label="关闭同步日志" @click="logsDialogOpen = false" />
           </div>
         </v-card-title>
         <v-divider />
@@ -302,7 +294,8 @@
       <v-card rounded="lg" class="panhub-ui">
         <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
           <span>{{ editorDialog.isEdit ? "编辑自动榜单" : "新建自动榜单" }}</span>
-          <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="editorDialog.open = false" />
+          <v-btn class="ph-icon-action" icon="mdi-close" variant="text" title="关闭规则编辑器"
+            aria-label="关闭规则编辑器" @click="editorDialog.open = false" />
         </v-card-title>
         <v-divider />
         <v-card-text class="pa-4">

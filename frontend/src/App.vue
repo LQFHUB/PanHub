@@ -147,7 +147,12 @@ const fixtureSubscriptions = subscriptionFixture ? [
     id: `movie-${index + 1}`, title: `电影订阅 ${index + 1}`, media_type: "movie", status: "active", season: 9,
   })),
   { id: "tv-1", title: "电视剧订阅：群星", media_type: "tv", status: "active", season: 2,
-    target_path: `/影视/${"LongFolderName".repeat(12)}` },
+    target_path: `/影视/${"LongFolderName".repeat(12)}`, total_episodes: 24, start_episode: 1,
+    collected_episodes: 8, downloaded_episodes: [1, 2, 3, 4, 5, 6, 7, 8],
+    missing_episodes: Array.from({ length: 16 }, (_, i) => i + 9) },
+  { id: "tv-2", title: "电视剧订阅：海岸", media_type: "tv", status: "completed", season: 1,
+    total_episodes: 24, start_episode: 5, collected_episodes: 20,
+    downloaded_episodes: Array.from({ length: 20 }, (_, i) => i + 5), missing_episodes: [] },
   { id: "mixed-1", title: "历史混合规则", media_type: "mixed", status: "paused" },
 ] : [];
 const mockApi = {
@@ -214,6 +219,11 @@ const mockApi = {
     if (url === "plugin/PanHub/subscriptions") {
       const subscription = { id: `example-subscription-${fixtureSubscriptions.length}`, ...body };
       if (subscriptionFixture) fixtureSubscriptions.unshift(subscription);
+      return { code: 0, data: { subscription } };
+    }
+    if (subscriptionFixture && /^plugin\/PanHub\/subscriptions\/[^/]+$/.test(url)) {
+      const subscription = fixtureSubscriptions.find(({ id }) => id === url.split("/").pop());
+      if (subscription) Object.assign(subscription, body);
       return { code: 0, data: { subscription } };
     }
     if (url.endsWith("/search/query")) {
