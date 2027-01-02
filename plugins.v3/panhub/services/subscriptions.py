@@ -16,9 +16,11 @@ import inspect
 import json
 import threading
 import time
+from collections import Counter
 from typing import Any, Callable, Optional
 
 from ..search.aggregator import CLOUD_TYPE_VALUES
+from ..search.link_check import MAX_BATCH, link_checker
 from ..search.matching import infer_media_type, parse_quality_info, parse_size_bytes, title_matches
 from ..search.types import SearchRequest
 
@@ -701,6 +703,10 @@ class SubscriptionService:
             reverse=True,
         )
 
+        # 转存前按当次验活结果实时过滤明确失效链接（不持久化黑名单）：
+        # 仅跳过 invalid，valid 与 unknown 均保留，验活异常时降级保留全部候选。
+        scored, skipped_invalid = self._prefilter_invalid_candidates(sub_id, scored)
+
         best_quality = _safe_int(sub.get("best_quality_score"), 0)
         best_episodes = _safe_int(sub.get("best_episode_count"), 0)
         transferred_total = _safe_int(sub.get("transferred_count"), 0)
@@ -836,8 +842,76 @@ class SubscriptionService:
             "status": last_status,
             "skipped_duplicate": skipped_duplicate,
             "skipped_lower_quality": skipped_lower_quality,
+            "skipped_invalid": skipped_invalid,
             "subscription": updated_sub,
         }
+
+    def _prefilter_invalid_candidates(
+        self, sub_id: str, candidates: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], int]:
+        """按本次实时验活结果过滤明确失效的候选链接。
+
+        复用 ``search.link_check.link_checker`` 的只读批量验活接口，分批调用以适配
+        单批上限；仅当状态明确为 ``invalid`` 时跳过，``valid`` 与 ``unknown`` 均保留。
+        验活过程中出现任何异常都降级保留全部候选，不阻断订阅追更与转存。
+        """
+        if not candidates:
+            return candidates, 0
+        links = [
+            {
+                "url": str(candidate.get("share_url") or candidate.get("url") or "").strip(),
+                "password": str(candidate.get("password") or ""),
+            }
+            for candidate in candidates
+        ]
+        verdicts: list[dict[str, Any]] = []
+        try:
+            for start in range(0, len(links), MAX_BATCH):
+                chunk = links[start:start + MAX_BATCH]
+                chunk_verdicts = link_checker.check(chunk)
+                if (
+                    not isinstance(chunk_verdicts, (list, tuple))
+                    or len(chunk_verdicts) != len(chunk)
+                ):
+                    raise ValueError("验活返回数量与请求不一致")
+                verdicts.extend(chunk_verdicts)
+        except Exception as exc:
+            logger.warning(
+                "PanHub 订阅候选链接验活异常，降级保留全部候选继续转存: "
+                "sub_id=%s candidates=%d error=%s",
+                sub_id, len(candidates), exc,
+            )
+            return candidates, 0
+
+        kept: list[dict[str, Any]] = []
+        invalid_reasons: Counter[str] = Counter()
+        valid_count = 0
+        unknown_count = 0
+        for candidate, verdict in zip(candidates, verdicts):
+            status = str(
+                (verdict.get("status") if isinstance(verdict, dict) else "unknown") or "unknown"
+            ).strip().lower()
+            if status == "invalid":
+                reason = str(verdict.get("reason") or "链接已失效").strip() or "链接已失效"
+                invalid_reasons[reason] += 1
+                continue
+            if status == "valid":
+                valid_count += 1
+            else:
+                unknown_count += 1
+            kept.append(candidate)
+        invalid_count = sum(invalid_reasons.values())
+        reason_text = ""
+        if invalid_reasons:
+            reason_text = " reasons=" + ",".join(
+                f"{reason}x{count}" for reason, count in invalid_reasons.most_common()
+            )
+        logger.info(
+            "PanHub 订阅候选链接验活过滤: sub_id=%s candidates=%d filtered_invalid=%d "
+            "valid=%d unknown=%d%s",
+            sub_id, len(candidates), invalid_count, valid_count, unknown_count, reason_text,
+        )
+        return kept, invalid_count
 
     def _notify_run_summary(self, run: dict[str, Any]) -> None:
         if not (run.get("matched") or run.get("transferred") or run.get("errors")):
@@ -1015,7 +1089,8 @@ class SubscriptionService:
                 else:
                     logger.info(
                         "PanHub 新增订阅触发后台立即搜索完成: sub_id=%s title=%s "
-                        "status=%s searched=%d matched=%d transferred=%d hits=%d errors=%d",
+                        "status=%s searched=%d matched=%d transferred=%d hits=%d "
+                        "filtered_invalid=%d errors=%d",
                         sid,
                         title,
                         status,
@@ -1023,6 +1098,7 @@ class SubscriptionService:
                         int((result or {}).get("matched") or 0),
                         int((result or {}).get("transferred") or 0),
                         len((result or {}).get("hits") or []),
+                        int((result or {}).get("skipped_invalid") or 0),
                         len(errors),
                     )
             finally:

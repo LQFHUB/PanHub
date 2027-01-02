@@ -31,3 +31,22 @@ def strm_root(tmp_path: Path) -> Path:
     path = tmp_path / "strm"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+@pytest.fixture(autouse=True)
+def _stub_global_link_checker(monkeypatch):
+    """离线测试环境默认将全局验活器桩为 unknown，避免订阅用例访问外网。
+
+    需要验证真实过滤行为的用例可自行 monkeypatch ``link_checker`` 为内存实现。
+    """
+    try:
+        from panhub.search.link_check import link_checker
+    except Exception:
+        yield
+        return
+    monkeypatch.setattr(
+        link_checker,
+        "check",
+        lambda links: [{"status": "unknown", "reason": "离线测试"} for _ in links],
+    )
+    yield

@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.8.8`
+- 插件版本：`0.8.9`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,11 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.8.9 订阅追更转存前实时验活过滤
+
+- 订阅追更每次拿到候选资源并完成本地规则过滤与排序后，在尝试转存前复用 `link_checker` 批量实时验活：明确 `invalid` 的链接直接跳过不转存，并在 `[PanHub]` 日志记录过滤数量与原因；`valid` 与 `unknown` 均保留参与转存，避免网络抖动误杀。
+- 实时过滤不新增任何持久化失效黑名单，同一失效链接下次运行仍按当次验活结果处理；`link_checker` 异常时安全降级保留全部候选，沿用转存失败自动顺延下一条候选的逻辑。
 
 ### v0.8.8 新增订阅后台立即搜索
 

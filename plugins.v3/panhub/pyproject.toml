@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "panhub"
-version = "0.8.8"
+version = "0.8.9"
 description = "PanHub 多网盘聚合与 STRM/302 网关插件（MoviePilot v3）"
 license = { text = "GPL-3.0-or-later" }
 authors = [
