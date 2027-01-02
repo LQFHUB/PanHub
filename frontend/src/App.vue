@@ -81,7 +81,8 @@ import Dashboard from "./components/Dashboard.vue";
 import { createDefaultAccount, createDefaultConfig, createDefaultMapping } from "./config/fields.js";
 
 const view = ref("app-main");
-const configFixture = new URLSearchParams(window.location.search).has("config-fixture");
+const fixtureParams = new URLSearchParams(window.location.search);
+const configFixture = fixtureParams.has("config-fixture");
 const config = createDefaultConfig();
 if (configFixture) {
   const account = { ...createDefaultAccount(), id: "acc-1", name: "115 网盘" };
@@ -90,8 +91,18 @@ if (configFixture) {
     remote_path: "/影视", local_path: "/media/strm" }];
   config.search.tg_channels = ["legacy_channel", { username: "existing_channel", label: "已有中文名" }];
   config.search.pansou_timeout_seconds = 47;
+  config.transfer.default_target_path = "/影视";
+  config.transfer.default_target_cid = "1234567890123456789";
   config.transfer.movie_target_path = "/影视/电影";
   config.transfer.default_account_id = account.id;
+  const hostSyncScope = fixtureParams.get("host-sync-scope");
+  if (hostSyncScope === "subscription" || hostSyncScope === "discover") {
+    config[hostSyncScope] = {};
+    config.auto_sync_host_subscribe = false;
+    if (hostSyncScope === "subscription") config.discover = { auto_sync_host_subscribe: false };
+  } else {
+    delete config.auto_sync_host_subscribe; // Old configurations did not include a switch.
+  }
 }
 const devConfig = ref(config);
 const previewMaxWidth = ref("1080px");
@@ -171,7 +182,13 @@ const mockApi = {
       return { code: 0, data: { subscription: { id: "example-subscription" } } };
     }
     if (url.endsWith("/search/query")) {
-      if (configFixture && body.keyword === "频道来源") {
+      const [source] = body.sources || ["pansou"];
+      const sourceLabel = source === "tg_channel" ? "Telegram 频道" : "PanSou";
+      if (body.keyword === "验活慢查询" && source === "pansou") {
+        // Ignore the signal here so UI tests cover a transport that completes after a source change.
+        await new Promise((resolve) => setTimeout(resolve, 2200));
+      }
+      if (configFixture && body.keyword === "频道来源" && source === "tg_channel") {
         const items = devConfig.value.search.tg_channels.map((entry, index) => {
           const channel = entry.channel || entry.username || entry;
           return { id: `tg-${index}`, title: `频道来源资源 ${index + 1}`, cloud_type: "115",
@@ -185,22 +202,28 @@ const mockApi = {
           验活旧词: ["race"],
           验活新词: ["race", "fresh"],
           验活批次: ["first1", "first2", "first3", "first4", "first5", "second"],
+          验活全失效: ["gone", "also-gone"],
+          验活无结果: [],
+          验活换筛选: body.media_type === "movie" ? ["race", "fresh"] : ["race"],
+          验活换来源: source === "tg_channel" ? ["race", "fresh"] : ["race"],
+          验活慢查询: source === "tg_channel" ? ["fast-query"] : ["slow-query"],
         }[body.keyword] || ["ok", "gone", "maybe"];
         return { code: 0, data: { total: codes.length, items: codes.map((code) => ({
           id: code, title: `${body.keyword} · ${code}`, cloud_type: "115", share_url: `https://115.com/s/${code}`,
+          source, source_label: sourceLabel,
           // The old/new race shares the same URL/key; only the API test harness changes its verdict.
         })) } };
       }
       return { code: 0, data: { total: 1, took_ms: 12, items: [{
-        id: "example-result", title: `${body.keyword} · 网盘示例资源`, cloud_type: "115", source: "pansou",
-        source_label: "PanSou", share_url: "https://115.com/s/example",
+        id: "example-result", title: `${body.keyword} · 网盘示例资源`, cloud_type: "115", source,
+        source_label: sourceLabel, share_url: "https://115.com/s/example",
       }] } };
     }
     if (url.endsWith("/search/check-links")) {
       const urls = body.links.map((link) => link.url);
       const old = urls.length === 1 && urls[0].endsWith("/race");
       await new Promise((resolve) => setTimeout(resolve, old ? 2400 : urls[0].endsWith("/first1") ? 1700 : 700));
-      return { code: 0, data: { items: urls.map((link) => old || link.endsWith("/gone")
+      return { code: 0, data: { items: urls.map((link) => old || link.endsWith("gone")
         ? { status: "invalid", reason: "分享已取消" }
         : link.endsWith("/maybe") ? { status: "unknown", reason: "检测超时" } : { status: "valid" }) } };
     }

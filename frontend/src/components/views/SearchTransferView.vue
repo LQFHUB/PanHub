@@ -32,28 +32,33 @@
         <v-text-field v-model="searchForm.keyword" aria-label="搜索关键词" placeholder="搜索片名或关键词"
           prepend-inner-icon="mdi-cloud-search-outline" variant="solo-filled" density="compact"
           rounded="pill" flat clearable hide-details class="ph-search-form__input" />
-        <v-btn-toggle v-model="searchForm.media_type" mandatory color="primary" variant="tonal"
-          density="compact" rounded="lg" aria-label="媒体类型">
-          <v-btn v-for="kind in mediaKinds" :key="kind.value" :value="kind.value" type="button" size="small"
-            :icon="kind.icon" :title="kind.label" :aria-label="kind.label" :aria-pressed="searchForm.media_type === kind.value" />
-        </v-btn-toggle>
-        <v-btn type="submit" color="primary" variant="tonal" size="small" icon="mdi-magnify"
-          title="搜索网盘资源" aria-label="提交网盘资源搜索" :loading="searching" :disabled="Boolean(initialSearch) && !optionsLoaded" />
+        <div class="ph-search-form__actions">
+          <v-btn-toggle v-model="searchForm.media_type" mandatory color="primary" variant="text"
+            class="ph-media-toggle" role="group" aria-label="媒体类型">
+            <v-btn v-for="kind in mediaKinds" :key="kind.value" :value="kind.value" type="button"
+              class="ph-media-toggle__button" height="36" :icon="kind.icon" :title="kind.label" :aria-label="kind.label"
+              :aria-pressed="searchForm.media_type === kind.value" />
+          </v-btn-toggle>
+          <v-btn type="submit" color="primary" variant="tonal" size="small" icon="mdi-magnify"
+            class="ph-search-form__submit" title="搜索网盘资源" aria-label="提交网盘资源搜索"
+            :loading="searching" :disabled="Boolean(initialSearch) && !optionsLoaded" />
+        </div>
       </form>
 
       <!-- 一行紧凑过滤条：来源、网盘类型、排序 -->
       <div class="ph-compact-filters d-flex flex-wrap align-center justify-space-between ga-3 mt-3 pt-3">
         <div class="d-flex flex-wrap align-center ga-3">
           <!-- 来源 -->
-          <div class="d-flex align-center ga-1">
-            <span class="text-caption text-medium-emphasis mr-1">来源</span>
+          <div class="d-flex align-center ga-1" role="group" aria-label="搜索来源">
+            <span class="text-caption text-medium-emphasis mr-1" aria-hidden="true">来源</span>
             <button
               v-for="src in sourceOptions"
               :key="src.id"
               type="button"
               class="ph-chip"
-              :class="{ 'ph-chip--active': searchForm.sources.includes(src.id) }"
-              @click="toggleSource(src.id)"
+              :class="{ 'ph-chip--active': searchForm.source === src.id }"
+              :aria-pressed="searchForm.source === src.id"
+              @click="selectSource(src.id)"
             >
               {{ src.label || src.id }}
             </button>
@@ -169,9 +174,26 @@
 
     <!-- 卡片化结果列表 -->
     <template v-else>
-      <div class="d-flex flex-column ga-2">
+      <template v-for="group in resultGroups" :key="group.kind">
+        <div v-if="group.kind === 'invalid'" class="ph-invalid-disclosure" :class="{ 'mt-3': resultGroups.length > 1 }">
+          <div class="d-flex align-center ga-2" role="status">
+            <v-icon icon="mdi-link-off" size="18" aria-hidden="true" />
+            <span v-if="resultGroups.length === 1">
+              {{ searchMeta.total > group.items.length ? '当前页' : '当前' }} {{ group.items.length }} 条结果均已失效
+            </span>
+            <span v-else-if="invalidExpanded">{{ group.items.length }} 条失效链接</span>
+            <span v-else>已隐藏 {{ group.items.length }} 条失效链接</span>
+          </div>
+          <v-btn size="small" variant="text" color="primary"
+            :append-icon="invalidExpanded ? 'mdi-chevron-up' : 'mdi-chevron-down'"
+            :aria-expanded="invalidExpanded" @click="invalidExpanded = !invalidExpanded">
+            {{ invalidExpanded ? '收起' : '展开查看' }}
+          </v-btn>
+        </div>
+      <div v-if="group.kind === 'active' || invalidExpanded" class="d-flex flex-column ga-2"
+        :class="{ 'mt-2': group.kind === 'invalid' }" :data-result-list="group.kind">
         <div
-          v-for="item in sortedResults"
+          v-for="item in group.items"
           :key="item.id || item.share_url || item.url"
           class="ph-card ph-share-row pa-3 d-flex flex-column flex-md-row align-md-center justify-space-between ga-3"
           :class="{ 'ph-share-row--invalid': isInvalid(item) }"
@@ -226,6 +248,9 @@
             <div v-if="item.share_url || item.url" class="ph-share-url text-caption text-medium-emphasis" :title="item.share_url || item.url">
               {{ item.share_url || item.url }}
             </div>
+            <div v-if="group.kind === 'invalid' && statusFor(item)?.reason" class="text-caption text-medium-emphasis mt-1">
+              失效原因：{{ statusFor(item).reason }}
+            </div>
           </div>
 
           <!-- 右侧操作区 -->
@@ -277,11 +302,12 @@
           </div>
         </div>
       </div>
+      </template>
 
       <!-- 分页 -->
       <div v-if="searchTotalPages > 1" class="d-flex justify-center mt-5">
         <v-pagination
-          v-model="searchPage"
+          :model-value="searchPage"
           :length="searchTotalPages"
           :total-visible="7"
           density="comfortable"
@@ -517,17 +543,17 @@
     </v-dialog>
 
     <!-- ==================== 弹窗：一键转存 ==================== -->
-    <v-dialog v-model="transferDialog.open" max-width="620">
-      <v-card rounded="lg" class="panhub-ui">
-        <v-card-title class="text-subtitle-1 font-weight-bold d-flex align-center justify-space-between px-4 py-2">
+    <v-dialog v-model="transferDialog.open" max-width="680" scrollable aria-label="一键转存到网盘">
+      <v-card rounded="xl" class="panhub-ui ph-transfer-dialog">
+        <v-card-title class="ph-transfer-dialog__header text-subtitle-1 font-weight-bold d-flex align-center justify-space-between">
           <div class="d-flex align-center ga-2">
             <v-icon icon="mdi-cloud-download-outline" color="primary" size="20" />
             <span>一键转存到网盘</span>
           </div>
-          <v-btn icon="mdi-close" variant="text" size="small" density="compact" @click="transferDialog.open = false" />
+          <v-btn icon="mdi-close" variant="text" size="small" aria-label="关闭转存弹窗" @click="transferDialog.open = false" />
         </v-card-title>
         <v-divider />
-        <v-card-text class="pa-4">
+        <v-card-text class="ph-transfer-dialog__body">
           <v-alert
             v-if="!transferOptions.accounts.length"
             type="warning"
@@ -551,72 +577,77 @@
             {{ transferDialog.result.message }}
           </v-alert>
 
-          <v-row dense>
+          <v-row dense class="ph-transfer-dialog__grid">
             <v-col cols="12">
+              <div class="ph-transfer-label">资源标题</div>
               <v-text-field
                 v-model="transferDialog.form.title"
-                label="资源标题"
+                aria-label="资源标题"
                 density="compact"
                 variant="outlined"
-                hide-details="auto"
+                hide-details
               />
             </v-col>
 
             <v-col cols="12" sm="8">
+              <div class="ph-transfer-label">分享链接</div>
               <v-text-field
                 v-model="transferDialog.form.url"
-                label="分享链接"
+                aria-label="分享链接"
                 density="compact"
                 variant="outlined"
-                hide-details="auto"
+                hide-details
               />
             </v-col>
             <v-col cols="12" sm="4">
+              <div class="ph-transfer-label">提取码</div>
               <v-text-field
                 v-model="transferDialog.form.password"
-                label="提取码"
+                aria-label="提取码"
                 density="compact"
                 variant="outlined"
-                hide-details="auto"
+                hide-details
               />
             </v-col>
 
             <v-col cols="12" sm="6">
+              <div class="ph-transfer-label">目标网盘账号</div>
               <v-select
                 v-model="transferDialog.form.account_id"
                 :items="transferAccountItems"
-                label="目标网盘账号"
+                aria-label="目标网盘账号"
                 placeholder="默认账号"
                 density="compact"
                 variant="outlined"
                 clearable
-                hide-details="auto"
+                hide-details
                 @update:model-value="onTransferAccountChange"
               />
             </v-col>
             <v-col cols="12" sm="6">
+              <div class="ph-transfer-label">媒体类型</div>
               <v-select
                 v-model="transferDialog.form.media_type"
                 :items="transferMediaTypeOptions"
-                label="媒体类型"
+                aria-label="媒体类型"
                 density="compact"
                 variant="outlined"
-                hide-details="auto"
+                hide-details
                 @update:model-value="onTransferMediaTypeChange"
               />
             </v-col>
 
             <v-col cols="12">
-              <div class="d-flex align-center ga-2">
+              <div class="ph-transfer-label">目标保存目录</div>
+              <div class="ph-transfer-dialog__directory">
                 <v-text-field
                   v-model="transferDialog.form.target_path"
-                  label="目标保存目录"
+                  aria-label="目标保存目录"
                   placeholder="/影视/电影"
                   prepend-inner-icon="mdi-folder-outline"
                   density="compact"
                   variant="outlined"
-                  hide-details="auto"
-                  class="flex-grow-1"
+                  hide-details
                   @update:model-value="transferDialog.form.target_cid = '0'"
                 />
                 <v-btn
@@ -624,7 +655,7 @@
                   variant="tonal"
                   color="primary"
                   prepend-icon="mdi-folder-open-outline"
-                  class="flex-shrink-0"
+                  class="ph-transfer-dialog__browse"
                   :disabled="!transferOptions.accounts.length"
                   @click="transferDirPickerOpen = true"
                 >
@@ -634,46 +665,40 @@
             </v-col>
 
             <v-col cols="12" sm="6">
+              <div class="ph-transfer-label">重复冲突策略</div>
               <v-select
                 v-model="transferDialog.form.conflict_policy"
                 :items="TRANSFER_CONFLICT_OPTIONS"
-                label="重复冲突策略"
+                aria-label="重复冲突策略"
                 density="compact"
                 variant="outlined"
-                hide-details="auto"
+                hide-details
               />
             </v-col>
-            <v-col cols="12" sm="6" class="d-flex align-center">
-              <div class="ph-switch-row w-100">
-                <div class="ph-switch-row__text">
-                  <div class="ph-switch-row__title">按片名建子目录</div>
-                </div>
-                <div class="ph-switch-row__control">
-                  <v-switch
-                    v-model="transferDialog.form.create_subdir"
-                    color="primary"
-                    density="compact"
-                    hide-details
-                    inset
-                  />
-                </div>
+            <v-col cols="12" sm="6">
+              <div class="ph-transfer-label">按片名建子目录</div>
+              <div class="ph-transfer-dialog__switch">
+                <v-switch v-model="transferDialog.form.create_subdir" aria-label="按片名建子目录"
+                  :label="transferDialog.form.create_subdir ? '已开启' : '未开启'"
+                  color="primary" density="compact" hide-details inset />
               </div>
             </v-col>
 
             <v-col v-if="transferDialog.form.create_subdir" cols="12">
+              <div class="ph-transfer-label">子目录名称</div>
               <v-text-field
                 v-model="transferDialog.form.subdir_name"
-                label="子目录名称（留空使用资源标题）"
+                aria-label="子目录名称"
+                placeholder="留空使用资源标题"
                 density="compact"
                 variant="outlined"
-                hide-details="auto"
+                hide-details
               />
             </v-col>
           </v-row>
         </v-card-text>
         <v-divider />
-        <v-card-actions class="px-4 py-2">
-          <v-spacer />
+        <v-card-actions class="ph-transfer-dialog__footer justify-end ga-2">
           <v-btn variant="text" size="small" @click="transferDialog.open = false">关闭</v-btn>
           <v-btn
             color="primary"
@@ -799,21 +824,31 @@ const historyStatusOptions = [
 
 const searchForm = reactive({
   keyword: props.initialSearch?.keyword || "",
-  sources: ["pansou", "tg_channel"],
+  source: "pansou",
   cloud_types: ["115"],
   media_type: props.initialSearch?.mediaType || "",
   refresh: false,
 });
 
 const searchResults = ref([]);
+const invalidExpanded = ref(false);
 const { check, cancel, statusFor, isInvalid } = useLinkChecks(getClient);
 let queryController;
+let hasRequestedSearch = false;
 let disposed = false;
 onScopeDispose(() => {
   disposed = true;
   queryController?.abort();
 });
-watch(() => searchForm.keyword, () => cancel(true), { flush: "sync" });
+watch(searchForm, () => {
+  invalidExpanded.value = false;
+  // Keep resolved verdicts for the displayed rows, but stop callbacks for the edited query.
+  cancel(true);
+  queryController?.abort();
+  queryController = undefined;
+  searching.value = false;
+}, { flush: "sync" });
+watch(resultSort, () => { invalidExpanded.value = false; }, { flush: "sync" });
 const searchMeta = reactive({
   total: 0,
   took_ms: 0,
@@ -890,6 +925,16 @@ const sortedResults = computed(() => {
   return list;
 });
 
+const resultGroups = computed(() => {
+  const active = [];
+  const invalid = [];
+  for (const item of sortedResults.value) {
+    (isInvalid(item) ? invalid : active).push(item);
+  }
+  return [{ kind: "active", items: active }, { kind: "invalid", items: invalid }]
+    .filter(({ items }) => items.length);
+});
+
 const searchTotalPages = computed(() =>
   Math.max(1, Math.ceil((searchMeta.total || 0) / searchPageSize)),
 );
@@ -952,15 +997,14 @@ function formatDateText(val) {
   return String(val).replace("T", " ").slice(0, 16);
 }
 
-function toggleSource(id) {
-  const idx = searchForm.sources.indexOf(id);
-  if (idx >= 0) {
-    if (searchForm.sources.length > 1) {
-      searchForm.sources.splice(idx, 1);
-    }
-  } else {
-    searchForm.sources.push(id);
-  }
+function selectSource(id) {
+  if (searchForm.source === id) return;
+  searchForm.source = id; // Abort the previous query/checks before clearing its rows.
+  searchResults.value = [];
+  searchPage.value = 1;
+  hasSearched.value = false;
+  Object.assign(searchMeta, { total: 0, took_ms: 0, cached: false, errors: [] });
+  if (searchForm.keyword?.trim()) void handleSearch(1);
 }
 
 function transferStatusColor(status) {
@@ -1010,18 +1054,17 @@ async function loadOptions() {
   ]);
 
   if (searchOptRes.status === "fulfilled" && searchOptRes.value) {
+    // Late-arriving defaults must not edit the filters of a query already submitted.
     const data = searchOptRes.value;
     if (Array.isArray(data.sources) && data.sources.length) {
-      sourceOptions.value = data.sources;
-      const enabledIds = data.sources.filter((s) => s.enabled !== false).map((s) => s.id);
-      if (enabledIds.length) {
-        searchForm.sources = enabledIds;
-      }
+      sourceOptions.value = sourceOptions.value.map((option) =>
+        data.sources.find((source) => source.id === option.id) || option,
+      );
     }
     if (Array.isArray(data.cloud_types) && data.cloud_types.length) {
       cloudTypeOptions.value = data.cloud_types;
     }
-    if (Array.isArray(data.default_cloud_types) && data.default_cloud_types.length) {
+    if (!hasRequestedSearch && Array.isArray(data.default_cloud_types) && data.default_cloud_types.length) {
       searchForm.cloud_types = [...data.default_cloud_types];
     }
   }
@@ -1047,31 +1090,35 @@ async function handleSearch(page = 1) {
   queryController?.abort();
   const controller = new AbortController();
   queryController = controller;
-  cancel();
-  searchPage.value = typeof page === "number" ? page : 1;
+  hasRequestedSearch = true;
+  invalidExpanded.value = false;
+  cancel(true);
+  const targetPage = typeof page === "number" ? page : 1;
   searching.value = true;
-  hasSearched.value = true;
   try {
     const payload = {
       keyword: kw,
-      sources: [...searchForm.sources],
+      sources: [searchForm.source],
       cloud_types: [...searchForm.cloud_types],
       refresh: searchForm.refresh,
-      page: searchPage.value,
+      page: targetPage,
       page_size: searchPageSize,
     };
     if (searchForm.media_type) payload.media_type = searchForm.media_type;
 
     const data = await getClient().post("search/query", payload, { signal: controller.signal });
     if (controller.signal.aborted) return;
+    hasSearched.value = true;
+    searchPage.value = targetPage;
     searchResults.value = Array.isArray(data.items) ? data.items : [];
     searchMeta.total = data.total ?? searchResults.value.length;
     searchMeta.took_ms = data.took_ms ?? 0;
     searchMeta.cached = Boolean(data.cached);
     searchMeta.errors = Array.isArray(data.errors) ? data.errors : [];
-    if (kw === String(searchForm.keyword || "").trim()) void check(searchResults.value);
+    void check(searchResults.value);
   } catch (err) {
     if (controller.signal.aborted) return;
+    hasSearched.value = true;
     searchResults.value = [];
     searchMeta.total = 0;
     showError(extractErrorMessage(err, "搜索失败"));
@@ -1280,11 +1327,64 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.ph-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ph-search-form__input { flex: 1 1 260px; min-width: 0; }
+.ph-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.ph-search-form__input { flex: 1 1 220px; min-width: 0; }
+.ph-search-form__actions { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; }
+.ph-media-toggle.v-btn-toggle {
+  display: inline-flex;
+  height: auto;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background-color: rgba(var(--v-theme-on-surface), .06);
+}
+.ph-media-toggle .ph-media-toggle__button.v-btn {
+  width: 36px;
+  min-width: 36px;
+  border-radius: 9px;
+}
+.ph-media-toggle .ph-media-toggle__button[aria-pressed="true"] {
+  background-color: rgba(var(--v-theme-primary), .14);
+}
+.ph-search-form__actions .ph-search-form__submit.v-btn { width: 36px; height: 36px; }
 .ph-compact-filters > div, .ph-compact-filters > div > div { flex-wrap: wrap; min-width: 0; }
 .ph-compact-filters {
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
+.ph-transfer-dialog {
+  --ph-transfer-height: 44px;
+  --ph-transfer-gutter: 24px;
+}
+.ph-transfer-dialog .ph-transfer-dialog__header,
+.ph-transfer-dialog .ph-transfer-dialog__footer { padding: 12px var(--ph-transfer-gutter); }
+.ph-transfer-dialog .ph-transfer-dialog__body { padding: 18px var(--ph-transfer-gutter) 22px; }
+.ph-transfer-dialog__grid { row-gap: 8px; }
+.ph-transfer-dialog__grid > [class*="v-col"] { padding-inline: 7px; }
+.ph-transfer-label {
+  margin-bottom: 6px;
+  color: rgba(var(--v-theme-on-surface), .76);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ph-transfer-dialog__directory { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+.ph-transfer-dialog :deep(.v-field__input),
+.ph-transfer-dialog__switch { min-height: var(--ph-transfer-height); }
+.ph-transfer-dialog__browse.v-btn { height: var(--ph-transfer-height); border-radius: 9px; }
+.ph-transfer-dialog__switch {
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 12px;
+  border: 1px solid rgba(var(--v-border-color), .24);
+  border-radius: 9px;
+  background-color: rgba(var(--v-theme-on-surface), .025);
+}
+.ph-transfer-dialog__switch :deep(.v-selection-control) { justify-content: space-between; }
+.ph-transfer-dialog__switch :deep(.v-selection-control__wrapper) { order: 1; }
+@media (max-width: 599px) {
+  .ph-transfer-dialog { --ph-transfer-gutter: 16px; }
+  .ph-transfer-dialog__directory { gap: 8px; }
+  .ph-transfer-dialog__browse.v-btn { padding-inline: 9px; }
 }
 
 .ph-result-title {

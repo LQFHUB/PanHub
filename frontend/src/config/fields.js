@@ -236,6 +236,7 @@ export function createDefaultMapping(accountId = "", overrides = {}) {
 export function createDefaultConfig() {
   return {
     enabled: true,
+    auto_sync_host_subscribe: true,
     accounts: [],
     strm_mappings: [],
     sync: {
@@ -424,6 +425,12 @@ export function normalizeTelegramChannels(value) {
   });
 }
 
+export function hostSubscribeConfigScope(raw) {
+  return ["subscription", "discover"].find((key) =>
+    raw?.[key] && typeof raw[key] === "object" && !Array.isArray(raw[key]),
+  );
+}
+
 /**
  * 将后端下发的 initialConfig 与默认结构深度合并，确保所有嵌套字段安全可绑定
  */
@@ -501,8 +508,11 @@ export function normalizeConfig(raw) {
       ? list.map((item) => String(item || "").trim()).filter(Boolean)
       : [];
 
+  const hostSubscribeScope = hostSubscribeConfigScope(raw);
+  const autoSync = (hostSubscribeScope ? raw[hostSubscribeScope] : raw).auto_sync_host_subscribe;
   return {
     enabled: raw.enabled ?? base.enabled,
+    auto_sync_host_subscribe: typeof autoSync === "boolean" ? autoSync : base.auto_sync_host_subscribe,
     accounts: Array.isArray(raw.accounts)
       ? raw.accounts.map((acc) => ({
           ...createDefaultAccount(),
