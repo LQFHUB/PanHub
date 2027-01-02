@@ -7,7 +7,7 @@ PanHub 是面向 **MoviePilot v3** 的开源多网盘一体化插件：Phase 1 �
 - Phase 2 架构与契约设计：[`docs/PHASE2_DESIGN.md`](docs/PHASE2_DESIGN.md)
 - v0.3.0 设计与问题修复说明：[`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
 - v0.4.0 设计与实现说明：[`docs/V04_DESIGN.md`](docs/V04_DESIGN.md)
-- 插件版本：`0.8.9`
+- 插件版本：`0.8.10`
 - 开源仓库：<https://github.com/LQFHUB/PanHub>
 
 ## 功能特性
@@ -228,6 +228,11 @@ print('PanHub self-check OK')
 - 侧边栏三入口重构：影视榜单大厅 / 网盘搜索 / 订阅管理
 - 配置页 5 分组 + 高级设置折叠、概览驾驶舱与统一深浅色视觉规范
 - 详细设计见 [`docs/V03_DESIGN.md`](docs/V03_DESIGN.md)
+
+### v0.8.10 MediaWarp 自动发现与自启重载
+
+- MediaWarp 托管自动发现可用的 MediaWarp 二进制（无需手工填写路径），默认使用插件数据目录下独立的 `config_dir`，不覆盖旧的外置 MediaWarp `config.yaml`。
+- 启动与保存配置前自动按当前 PanHub/Emby/STRM 配置渲染 `config.yaml`；配置变更时同步运行态，自动拉起未运行进程或重载已运行进程，并在失败时返回明确诊断信息。
 
 ### v0.8.9 订阅追更转存前实时验活过滤
 
