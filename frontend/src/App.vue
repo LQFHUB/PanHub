@@ -4,9 +4,9 @@
     <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-4">
       <div class="text-h6 font-weight-bold">PanHub 本地预览</div>
       <v-btn-toggle v-model="view" mandatory density="compact" color="primary" class="flex-wrap h-auto">
-        <v-btn value="app-main">侧栏主入口</v-btn>
-        <v-btn value="app-search">侧栏搜索</v-btn>
-        <v-btn value="app-subscribe">侧栏订阅</v-btn>
+        <v-btn value="app-main">网盘榜单</v-btn>
+        <v-btn value="app-subscribe">网盘订阅</v-btn>
+        <v-btn value="app-search">独立搜索组件预览</v-btn>
         <v-btn value="page">状态概览</v-btn>
         <v-btn value="config">插件配置</v-btn>
         <v-btn value="dashboard">仪表板卡片</v-btn>
@@ -149,12 +149,20 @@ const fixtureSubscriptions = subscriptionFixture ? [
   { id: "tv-1", title: "电视剧订阅：群星", media_type: "tv", status: "active", season: 2,
     target_path: `/影视/${"LongFolderName".repeat(12)}`, total_episodes: 24, start_episode: 1,
     collected_episodes: 8, downloaded_episodes: [1, 2, 3, 4, 5, 6, 7, 8],
-    missing_episodes: Array.from({ length: 16 }, (_, i) => i + 9) },
+    missing_episodes: Array.from({ length: 16 }, (_, i) => i + 9),
+    original_title: "Stars", tmdb_id: 1400, sources: ["tg_channel"], cloud_types: ["115"],
+    keywords: ["原有关键词"], exclude_keywords: ["原有排除词"], auto_transfer: false, min_size_mb: 500,
+    max_size_mb: 2000, account_id: "acc-1", cron: "0 3 * * *",
+    quality_rules: { min_quality: "1080p", prefer_remux: false, prefer_4k: true, upgrade_enabled: false } },
   { id: "tv-2", title: "电视剧订阅：海岸", media_type: "tv", status: "completed", season: 1,
     total_episodes: 24, start_episode: 5, collected_episodes: 20,
     downloaded_episodes: Array.from({ length: 20 }, (_, i) => i + 5), missing_episodes: [] },
   { id: "mixed-1", title: "历史混合规则", media_type: "mixed", status: "paused" },
 ] : [];
+function emitSubscriptionFixture(patch, subscription) {
+  const detail = JSON.parse(JSON.stringify({ patch, subscription }));
+  window.dispatchEvent(new CustomEvent("panhub:subscription-fixture", { detail }));
+}
 const mockApi = {
   async get(url, { params = {} } = {}) {
     if (/^media\/\d+$/.test(url)) {
@@ -218,12 +226,19 @@ const mockApi = {
   async post(url, body) {
     if (url === "plugin/PanHub/subscriptions") {
       const subscription = { id: `example-subscription-${fixtureSubscriptions.length}`, ...body };
-      if (subscriptionFixture) fixtureSubscriptions.unshift(subscription);
+      if (subscriptionFixture) {
+        fixtureSubscriptions.unshift(subscription);
+        emitSubscriptionFixture(body, subscription);
+      }
       return { code: 0, data: { subscription } };
     }
     if (subscriptionFixture && /^plugin\/PanHub\/subscriptions\/[^/]+$/.test(url)) {
       const subscription = fixtureSubscriptions.find(({ id }) => id === url.split("/").pop());
-      if (subscription) Object.assign(subscription, body);
+      if (subscription) {
+        const qualityRules = { ...subscription.quality_rules, ...body.quality_rules };
+        Object.assign(subscription, body, { quality_rules: qualityRules });
+        emitSubscriptionFixture(body, subscription);
+      }
       return { code: 0, data: { subscription } };
     }
     if (url.endsWith("/search/query")) {

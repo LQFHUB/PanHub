@@ -4,7 +4,7 @@
     <div class="ph-page-header">
       <div class="d-flex flex-wrap align-center ga-2">
         <v-btn v-if="initialSearch" icon="mdi-arrow-left" size="small" variant="tonal"
-          title="返回影视榜单" aria-label="返回影视榜单" @click="$emit('back')" />
+          title="返回网盘榜单" aria-label="返回网盘榜单" @click="$emit('back')" />
         <h1 ref="heading" tabindex="-1" class="ph-page-title">{{ initialSearch || hasSearched ? '资源搜索结果' : '网盘搜索' }}</h1>
         <span v-if="hasSearched && !searching" class="text-caption text-medium-emphasis" aria-live="polite">
           {{ searchMeta.total }} 条结果（{{ searchMeta.took_ms ?? 0 }}ms）

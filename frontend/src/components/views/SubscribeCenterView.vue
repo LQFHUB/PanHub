@@ -2,7 +2,7 @@
   <div class="ph-page panhub-ui">
     <!-- 统一简洁页头 + 双子标签切换 -->
     <div class="ph-page-header">
-      <h1 class="ph-page-title">订阅管理</h1>
+      <h1 class="ph-page-title">网盘订阅</h1>
       <div class="ph-sub-view-toggle" role="group" aria-label="订阅视图">
         <v-btn v-for="tab in tabs" :key="tab.value" :icon="tab.icon" variant="text"
           class="ph-icon-action" :title="tab.label" :aria-label="tab.label"

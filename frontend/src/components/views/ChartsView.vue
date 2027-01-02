@@ -71,7 +71,7 @@
       </v-avatar>
       <div class="text-subtitle-1 font-weight-bold mb-1">暂无自动榜单订阅</div>
       <div class="text-caption text-medium-emphasis mb-4">
-        可在「影视榜单」大厅筛选后一键「存为自动榜单」，或在此手动新建规则。
+        可在「网盘榜单」大厅筛选后一键「存为自动榜单」，或在此手动新建规则。
       </div>
       <v-btn color="primary" variant="flat" size="small" prepend-icon="mdi-plus" @click="openEditor(null)">
         新建自动榜单
@@ -809,7 +809,7 @@ const catalog = reactive({
     { chart_key: "movie-top250", name: "豆瓣电影 TOP250", media_type: "movie" },
     { chart_key: "tv-hot", name: "豆瓣热门剧集", media_type: "tv" },
     { chart_key: "tv-top", name: "豆瓣高分剧集", media_type: "tv" },
-    { chart_key: "discover_custom", name: "影视榜单自定义筛选", media_type: "all" },
+    { chart_key: "discover_custom", name: "网盘榜单自定义筛选", media_type: "all" },
     { chart_key: "custom", name: "豆瓣自定义榜单 / Tag", media_type: "all" },
   ],
   tmdb: [
@@ -820,7 +820,7 @@ const catalog = reactive({
     { chart_key: "tv-top_rated", name: "TMDB 高分剧集", media_type: "tv" },
     { chart_key: "discover-movie", name: "TMDB 发现电影", media_type: "movie" },
     { chart_key: "discover-tv", name: "TMDB 发现剧集", media_type: "tv" },
-    { chart_key: "discover_custom", name: "影视榜单自定义筛选", media_type: "all" },
+    { chart_key: "discover_custom", name: "网盘榜单自定义筛选", media_type: "all" },
   ],
   tmdb_configured: false,
 });
@@ -892,11 +892,11 @@ const filteredCharts = computed(() => {
 const availableChartKeyOptions = computed(() => {
   const list = editorDialog.form.source === "tmdb" ? catalog.tmdb : catalog.douban;
   const opts = list.map((c) => ({
-    title: `${c.name} (${c.chart_key})`,
+    title: `${chartCatalogName(c)} (${c.chart_key})`,
     value: c.chart_key,
   }));
   if (!opts.some((o) => o.value === "discover_custom")) {
-    opts.push({ title: "影视榜单自定义筛选 (discover_custom)", value: "discover_custom" });
+    opts.push({ title: "网盘榜单自定义筛选 (discover_custom)", value: "discover_custom" });
   }
   return opts;
 });
@@ -939,10 +939,14 @@ function mediaTypeLabel(type) {
   return "全部";
 }
 
+function chartCatalogName(chart) {
+  return chart?.chart_key === "discover_custom" ? "网盘榜单自定义筛选" : chart?.name;
+}
+
 function chartDisplayName(source, key) {
   if (key === "discover_custom") return "自定义筛选榜单";
   const list = source === "tmdb" ? catalog.tmdb : catalog.douban;
-  return list.find((c) => c.chart_key === key)?.name || key;
+  return chartCatalogName(list.find((c) => c.chart_key === key)) || key;
 }
 
 function hasYearFilter(f = {}) {

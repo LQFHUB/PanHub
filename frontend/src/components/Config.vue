@@ -929,7 +929,7 @@
           <!-- 核心区：TMDB 宿主复用状态 + 定时同步开关 -->
           <div class="ph-section-card">
             <div class="ph-section-title">
-              <span>影视榜单与追更核心设置</span>
+              <span>网盘榜单与追更核心设置</span>
             </div>
 
             <!-- 只读 TMDB 宿主复用状态条（已移除独立 API Key / Bearer Token 配置） -->
@@ -953,7 +953,7 @@
             <div class="ph-switch-row">
               <div class="ph-switch-row__text">
                 <div class="ph-switch-row__title">榜单定时同步</div>
-                <div class="ph-switch-row__desc">按计划自动拉取并同步已启用的影视榜单订阅</div>
+                <div class="ph-switch-row__desc">按计划自动拉取并同步已启用的网盘榜单订阅</div>
               </div>
               <div class="ph-switch-row__control">
                 <v-switch
