@@ -443,6 +443,37 @@ class MediaWarpConfigRenderer:
         merge_real(configured_dict)
         merge_real(call_overrides_dict)
 
+        # 显式配置的 listen_port 应覆盖既有 config.yaml 中的旧端口（迁移保护仅在
+        # 用户未显式配置端口时保留旧文件 Port），避免改端口保存后仍监听旧端口。
+        def _has_port_override(source: Optional[dict[str, Any]]) -> bool:
+            if not isinstance(source, dict):
+                return False
+            if "listen_port" in source or "Port" in source:
+                return True
+            server_section = source.get("server")
+            return isinstance(server_section, dict) and "port" in server_section
+
+        configured_port_raw: Any = None
+        if isinstance(self.config, dict):
+            if "listen_port" in self.config:
+                configured_port_raw = self.config.get("listen_port")
+        elif self.config is not None and hasattr(self.config, "listen_port"):
+            fields_set = getattr(self.config, "model_fields_set", None)
+            raw_port = getattr(self.config, "listen_port", None)
+            if (fields_set is None) or ("listen_port" in fields_set) or raw_port not in (None, 9099):
+                configured_port_raw = raw_port
+        if (
+            configured_port_raw is not None
+            and not _has_port_override(configured_dict)
+            and not _has_port_override(call_overrides_dict)
+        ):
+            try:
+                candidate_port = int(configured_port_raw)
+                if 1 <= candidate_port <= 65535:
+                    merged["Port"] = candidate_port
+            except (TypeError, ValueError):
+                pass
+
         # 补齐 HTTPStrm 302 必需项：FinalURL 默认强制开启（除非调用方显式覆盖），
         # PrefixList 合并自动收集的 STRM/硬链路径与既有/覆盖配置中的前缀。
         http_strm = merged.setdefault("HTTPStrm", {})
@@ -539,6 +570,7 @@ class MediaWarpManager:
         host_servers: Any = _UNSET,
         emby_resolver: Optional[Callable[[Any], dict[str, Any]]] = None,
         prefixes: Optional[Any] = None,
+        data_dir: Optional[Union[str, Path]] = None,
         http_probe: Optional[Callable[..., Any]] = None,
         process_factory: Optional[Callable[..., Any]] = None,
         health_timeout: float = 2.0,
@@ -552,6 +584,9 @@ class MediaWarpManager:
     ) -> None:
         """初始化托管器配置、探测函数与进程管理状态。"""
         self.config = config
+        self.data_dir: Optional[Path] = (
+            Path(str(data_dir)).expanduser() if data_dir not in (None, "") else None
+        )
         self.prefixes = normalize_mediawarp_prefixes(
             prefixes if prefixes is not None else collect_mediawarp_prefixes(config)
         )
@@ -565,8 +600,17 @@ class MediaWarpManager:
         # 统一内置托管：缺失 managed 时默认 True，显式 false 仍向后兼容不自动拉起进程。
         self.managed = _cfg_bool(config, "managed", True)
         self.legacy_base_url = str(_cfg_value(config, "base_url", "") or "").strip().rstrip("/")
-        self.config_dir = str(_cfg_value(config, "config_dir", "") or "").strip()
-        self.binary_path = str(_cfg_value(config, "binary_path", "") or "").strip()
+        raw_config_dir = str(_cfg_value(config, "config_dir", "") or "").strip()
+        self._config_dir_auto = not bool(raw_config_dir)
+        self.config_dir = raw_config_dir or str(self.default_config_dir())
+        raw_binary_path = str(_cfg_value(config, "binary_path", "") or "").strip()
+        self._binary_configured = bool(raw_binary_path)
+        self._binary_auto = not self._binary_configured
+        self.binary_path = raw_binary_path
+        if not self.binary_path:
+            discovered = self.discover_binary()
+            if discovered:
+                self.binary_path = discovered
         self.overrides: dict[str, Any] = {}
         configured = _cfg_value(config, "overrides", {})
         if isinstance(configured, dict):
@@ -658,6 +702,107 @@ class MediaWarpManager:
         }
         return {"os": os_name, "arch": arch_map.get(machine, machine or "unknown")}
 
+    def default_data_dir(self) -> Path:
+        """返回 PanHub 插件数据目录（显式参数 > 环境变量 > 本地通用回退）。"""
+        if self.data_dir is not None:
+            return self.data_dir
+        override = str(os.environ.get("PANHUB_DATA_DIR", "") or "").strip()
+        if override:
+            return Path(override).expanduser()
+        return Path.cwd() / "data" / "plugins" / "PanHub"
+
+    def default_config_dir(self) -> Path:
+        """返回 PanHub 专属隔离的 MediaWarp 配置目录 ``<data_path>/mediawarp``。"""
+        return self.default_data_dir() / "mediawarp"
+
+    def binary_candidates(self) -> list[str]:
+        """按优先级返回标准插件目录约定与 PATH 中的 MediaWarp 二进制候选路径。"""
+        names = ["MediaWarp", "mediawarp"]
+        if os.name == "nt":
+            names = ["MediaWarp.exe", "mediawarp.exe", "MediaWarp", "mediawarp"]
+        bases: list[Path] = []
+        for base in (self.data_dir, self.default_data_dir()):
+            if base is not None and base not in bases:
+                bases.append(base)
+        candidates: list[str] = []
+        seen: set[str] = set()
+
+        def add(path: Path) -> None:
+            text = str(path)
+            if text and text not in seen:
+                seen.add(text)
+                candidates.append(text)
+
+        for base in bases:
+            for name in names:
+                add(base / name)
+                add(base / "mediawarp" / name)
+                add(base / "MediaWarp" / name)
+                add(base / "bin" / name)
+                add(base / "plugins" / "mediawarp" / name)
+                add(base / "plugins" / "MediaWarp" / name)
+                # 兼容 MoviePilot 标准插件目录：与 PanHub 数据目录同级的独立插件目录
+                add(base.parent / "mediawarp" / name)
+                add(base.parent / "MediaWarp" / name)
+        for fixed in (
+            Path("/config/plugins/mediawarp"),
+            Path("/config/plugins/MediaWarp"),
+            Path("/app/app/plugins/mediawarp"),
+            Path("/app/plugins/mediawarp"),
+        ):
+            for name in names:
+                add(fixed / name)
+        for name in names:
+            found = shutil.which(name)
+            if found:
+                add(Path(found))
+        return candidates
+
+    def discover_binary(self) -> str:
+        """按优先级探测当前环境中已存在的可执行 MediaWarp 二进制。"""
+        for candidate in self.binary_candidates():
+            try:
+                if self.validate_binary(candidate):
+                    return str(Path(candidate).expanduser())
+            except Exception:
+                continue
+        return ""
+
+    def ensure_binary_path(self) -> str:
+        """当配置未显式指定 binary_path 时，自动探测并缓存可用二进制。"""
+        if not self.binary_path and self._binary_auto:
+            discovered = self.discover_binary()
+            if discovered:
+                self.binary_path = discovered
+        return self.binary_path
+
+    def ensure_config_dir(self) -> Path:
+        """确保默认独立配置目录已解析并创建，返回可写目录路径。"""
+        if not self.config_dir:
+            self.config_dir = str(self.default_config_dir())
+            self._config_dir_auto = True
+        path = Path(self.config_dir).expanduser()
+        path.mkdir(parents=True, exist_ok=True)
+        if not path.is_dir():
+            raise NotADirectoryError(str(path))
+        return path
+
+    def _log(self, level: str, msg: str, *args: Any) -> None:
+        """通过注入的 PanHub 统一日志器记录运行事件，日志异常绝不影响主流程。"""
+        writer = getattr(self.logger, level, None)
+        if not callable(writer):
+            return
+        try:
+            writer(msg, *args)
+        except Exception:
+            pass
+
+    @property
+    def last_error(self) -> Optional[str]:
+        """返回最近一次失败原因（线程安全副本）。"""
+        with self._lock:
+            return self._last_error
+
     def validate_binary(self, binary_path: Optional[str] = None) -> bool:
         """校验外部二进制路径存在、为普通文件且具备可执行权限。"""
         raw = binary_path if binary_path is not None else self.binary_path
@@ -675,6 +820,7 @@ class MediaWarpManager:
 
     def binary_info(self) -> dict[str, Any]:
         """返回二进制校验与平台探测信息。"""
+        self.ensure_binary_path()
         path_text = self.binary_path
         return {
             "binary_path": path_text,
@@ -747,14 +893,32 @@ class MediaWarpManager:
         *,
         write_file: bool = True,
     ) -> dict[str, Any]:
-        """校验并写入 MediaWarp 配置，返回写入状态与配置哈希。"""
+        """校验并写入 MediaWarp 配置；运行中配置变化时自动重启进程。"""
         if isinstance(overrides, dict):
             self.overrides = _deep_merge(self.overrides, overrides)
+        try:
+            self.ensure_config_dir()
+        except Exception as exc:
+            self._last_error = f"failed to prepare config_dir: {type(exc).__name__}: {exc}"
+            self._log("error", "PanHub MediaWarp 配置目录准备失败: %s", self._last_error)
+            return {
+                "written": False,
+                "changed": False,
+                "restarted": False,
+                "config_hash": "",
+                "last_applied_at": int(time.time()),
+                "path": "",
+                "error": self._last_error,
+            }
         text = self.render_config()
         digest = self.renderer.config_hash(text)
+        previous_hash = self._config_hash
+        changed = previous_hash is not None and previous_hash != digest
         now = int(time.time())
         result: dict[str, Any] = {
             "written": False,
+            "changed": changed,
+            "restarted": False,
             "config_hash": digest,
             "last_applied_at": now,
             "path": "",
@@ -768,6 +932,7 @@ class MediaWarpManager:
         if target is None:
             result["error"] = "config_dir not configured"
             self._last_error = result["error"]
+            self._log("error", "PanHub MediaWarp 配置写入失败: %s", result["error"])
             return result
         try:
             base_dir = target.parent.resolve()
@@ -786,7 +951,21 @@ class MediaWarpManager:
         except Exception as exc:  # pragma: no cover - 依赖文件系统权限
             result["error"] = f"{type(exc).__name__}: {exc}"
             self._last_error = result["error"]
+            self._log("error", "PanHub MediaWarp 配置写入失败: %s", self._last_error)
+            return result
+        if changed and self.enabled and self.managed and self._process_alive(self._process):
+            result["restarted"] = self._restart_service_for_config_change()
         return result
+
+    def _restart_service_for_config_change(self) -> bool:
+        """配置发生实际变更后重启托管进程，使新配置立即生效。"""
+        try:
+            self.stop()
+            return bool(self.start())
+        except Exception as exc:
+            self._last_error = f"restart after config change failed: {type(exc).__name__}: {exc}"
+            self._log("error", "PanHub MediaWarp 配置变更后重启失败: %s", self._last_error)
+            return False
 
     # ------------------------------------------------------------------
     # 健康探测
@@ -964,16 +1143,26 @@ class MediaWarpManager:
             except Exception:
                 pass
             self._process = None
+        self.ensure_binary_path()
         if not self.validate_binary():
             self._last_error = "binary path is missing or not executable"
+            self._log(
+                "warning",
+                "PanHub MediaWarp 无法启动: %s (binary_path=%s, config_dir=%s)",
+                self._last_error,
+                self.binary_path or "<empty>",
+                self.config_dir or "<empty>",
+            )
             return False
         try:
             process = self._create_process(self._build_command())
         except Exception as exc:
             self._last_error = f"failed to start process: {type(exc).__name__}: {exc}"
+            self._log("error", "PanHub MediaWarp 进程启动失败: %s", self._last_error)
             return False
         if process is None:
             self._last_error = "process factory returned None"
+            self._log("error", "PanHub MediaWarp 进程启动失败: %s", self._last_error)
             return False
         self._process = process
         self._started_at = int(time.time())
@@ -1046,6 +1235,7 @@ class MediaWarpManager:
                 if stderr_text:
                     detail = f"{detail}: {stderr_text}"
                 self._last_error = detail
+                self._log("error", "PanHub MediaWarp 启动后立即退出: %s", detail)
                 self._close_process_handles(process)
                 self._process = None
                 return False
@@ -1056,16 +1246,24 @@ class MediaWarpManager:
                 return self._process_alive(process)
 
     def start(self) -> bool:
-        """启动托管服务；``managed=False`` 时仅置为启用状态不拉起进程。"""
+        """启动托管服务；启动前自动渲染写入 ``config.yaml`` 再拉起/重载进程。"""
         with self._lock:
             self.enabled = True
             if not self.managed:
                 self._manual_stop = False
                 return True
-            if self._process_alive(self._process):
-                return True
             self._manual_stop = False
             self._stop_event.clear()
+            self.ensure_binary_path()
+            if self._process_alive(self._process):
+                # 已运行：重新渲染配置，发生实际变更时由 apply_config 自动重启
+                self.apply_config(write_file=True)
+                return self._process_alive(self._process)
+            apply_result = self.apply_config(write_file=True)
+            if apply_result.get("error"):
+                self._last_error = f"failed to write config: {apply_result.get('error')}"
+                self._log("error", "PanHub MediaWarp 启动前写入配置失败: %s", self._last_error)
+                return False
             ok = self._spawn_locked()
             if not ok:
                 return False

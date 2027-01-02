@@ -347,8 +347,15 @@ def test_mediawarp_manager_binary_detection_and_platform(tmp_path: Path):
     dry = writer.apply_config(write_file=False)
     assert dry["written"] is False
     assert dry["error"] is None
-    no_dir = MediaWarpManager({"enabled": True, "managed": False}).apply_config()
-    assert no_dir["written"] is False and "config_dir" in no_dir["error"]
+    auto_dir = tmp_path / "auto-data"
+    auto_writer = MediaWarpManager(
+        {"enabled": True, "managed": False, "binary_path": str(exe)},
+        data_dir=auto_dir,
+    )
+    assert auto_writer.config_dir == str(auto_dir / "mediawarp")
+    auto_result = auto_writer.apply_config()
+    assert auto_result["written"] is True
+    assert (auto_dir / "mediawarp" / "config.yaml").exists()
 
     # 无托管时 start 仅启用；版本读取本地脚本
     assert writer.start() is True
@@ -442,18 +449,19 @@ def test_mediawarp_manager_process_lifecycle_health_and_restart(tmp_path: Path):
 
     # 二进制缺失时启动失败
     bad = MediaWarpManager({"enabled": True, "managed": True, "binary_path": str(tmp_path / "missing")},
-                           process_factory=factory)
+                           process_factory=factory, data_dir=tmp_path / "bad-data")
     assert bad.start() is False
     assert "binary" in (bad.status()["last_error"] or "")
 
     # 工厂返回 None 启动失败
     none_mgr = MediaWarpManager({"enabled": True, "managed": True, "binary_path": str(exe)},
-                                process_factory=lambda *a, **k: None)
+                                process_factory=lambda *a, **k: None, data_dir=tmp_path / "none-data")
     assert none_mgr.start() is False
 
     # 无 base_url 时通过进程存活判断健康
     no_url = MediaWarpManager({"enabled": True, "managed": True, "binary_path": str(exe)},
-                              process_factory=factory, auto_restart=False, stop_timeout=0.2)
+                              process_factory=factory, auto_restart=False, stop_timeout=0.2,
+                              data_dir=tmp_path / "no-url-data")
     assert no_url.health_check() is False
     assert no_url.start() is True
     assert no_url.health_check() is True
@@ -477,6 +485,7 @@ def test_mediawarp_manager_watchdog_auto_restart(tmp_path: Path):
         watchdog_interval=0.03,
         restart_backoff_base=0.01,
         stop_timeout=0.2,
+        data_dir=tmp_path / "watchdog-data",
     )
     try:
         assert manager.start() is True
@@ -495,6 +504,7 @@ def test_mediawarp_manager_watchdog_auto_restart(tmp_path: Path):
 
     # 上下文管理器自动启停
     with MediaWarpManager({"enabled": True, "managed": True, "binary_path": str(exe)},
-                          process_factory=factory, auto_restart=False, stop_timeout=0.2) as mgr:
+                          process_factory=factory, auto_restart=False, stop_timeout=0.2,
+                          data_dir=tmp_path / "ctx-data") as mgr:
         assert mgr.status()["running"] is True
     assert mgr.status()["running"] is False
