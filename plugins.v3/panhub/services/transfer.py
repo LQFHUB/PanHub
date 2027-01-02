@@ -492,6 +492,342 @@ class TransferService:
         }
 
     # ------------------------------------------------------------------
+    # 分享快照 / 目标目录视频扫描（订阅追更判定使用）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _normalize_snapshot_files(snapshot: Any) -> list[dict[str, Any]]:
+        files_raw = _obj_field(snapshot, "files", default=[]) or []
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in files_raw:
+            fid = str(_obj_field(item, "file_id", "id", default="") or "")
+            name = str(_obj_field(item, "name", "file_name", default="") or "")
+            is_dir = bool(_obj_field(item, "is_dir", default=False))
+            size = _safe_int(
+                _obj_field(item, "size_bytes", "size", "file_size", default=0), 0
+            )
+            key = fid or name
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "file_id": fid,
+                "name": name,
+                "is_dir": is_dir,
+                "size_bytes": size,
+            })
+        return out
+
+    def _call_preview(
+        self,
+        provider_obj: Any,
+        session: Any,
+        parsed: Any,
+        *,
+        cid: str = "",
+    ) -> Any:
+        preview_fn = getattr(provider_obj, "preview_share", None)
+        if not callable(preview_fn):
+            raise TransferServiceError(f"驱动不支持分享预览: {getattr(provider_obj, 'provider_id', '-')}", 4205)
+        with self._get_semaphore():
+            if cid:
+                try:
+                    return self._call_with_timeout(
+                        preview_fn, session, parsed.share_url, parsed.password, cid=cid,
+                    )
+                except TypeError:
+                    return self._call_with_timeout(
+                        preview_fn, session, parsed.share_url, parsed.password,
+                    )
+            return self._call_with_timeout(
+                preview_fn, session, parsed.share_url, parsed.password,
+            )
+
+    def list_share_files(
+        self,
+        url: str,
+        password: str = "",
+        account_id: Optional[str] = None,
+        *,
+        recursive: bool = True,
+        max_depth: int = 2,
+    ) -> dict[str, Any]:
+        """通过分享快照接口列出分享内文件（必要时递归子目录）。"""
+        self._ensure_transfer_enabled()
+        parsed = self._parse_link(url, password)
+        provider_id = provider_from_resource_type(parsed.resource_type) or "p115"
+        account = self._select_account(account_id, provider_hint=provider_id)
+        provider_obj = self._get_provider(account["provider"], account["id"])
+        session = self._resolve_session(account["provider"], account["id"])
+        first = self._call_preview(provider_obj, session, parsed)
+        root_files = self._normalize_snapshot_files(first)
+        all_files: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def add_entries(entries: list[dict[str, Any]], path: str = "") -> None:
+            for entry in entries:
+                key = entry.get("file_id") or entry.get("name") or ""
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                copied = dict(entry)
+                if path:
+                    copied["path"] = f"{path.rstrip('/')}/{entry.get('name') or ''}".strip("/")
+                else:
+                    copied["path"] = entry.get("name") or ""
+                all_files.append(copied)
+
+        add_entries(root_files, "")
+        if recursive and max_depth > 0:
+            pending: list[tuple[str, int, str]] = [
+                (str(item.get("file_id") or ""), 1, str(item.get("name") or ""))
+                for item in root_files
+                if item.get("is_dir") and item.get("file_id")
+            ]
+            visited_dirs: set[str] = set()
+            while pending:
+                dir_id, depth, dir_path = pending.pop(0)
+                if not dir_id or dir_id in visited_dirs or depth > max_depth:
+                    continue
+                visited_dirs.add(dir_id)
+                try:
+                    sub_snapshot = self._call_preview(
+                        provider_obj, session, parsed, cid=dir_id,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "PanHub 分享快照子目录展开失败（忽略继续）: share_code=%s cid=%s error=%s",
+                        parsed.share_code, dir_id, _safe_log_fragment(exc),
+                    )
+                    continue
+                entries = self._normalize_snapshot_files(sub_snapshot)
+                add_entries(entries, dir_path)
+                for entry in entries:
+                    if entry.get("is_dir") and entry.get("file_id"):
+                        pending.append((
+                            str(entry.get("file_id")),
+                            depth + 1,
+                            f"{dir_path}/{entry.get('name') or ''}".strip("/"),
+                        ))
+        return {
+            "share_code": str(_obj_field(first, "share_code", default=parsed.share_code) or parsed.share_code),
+            "title": str(_obj_field(first, "title", default="") or ""),
+            "total_size": _safe_int(_obj_field(first, "total_size", default=0), 0),
+            "files": all_files,
+        }
+
+    @staticmethod
+    def _coerce_dir_items(page: Any) -> tuple[list[Any], Optional[str]]:
+        if isinstance(page, dict):
+            items = page.get("items") or page.get("files") or []
+            cursor = page.get("next_cursor")
+        else:
+            items = getattr(page, "items", None) or []
+            cursor = getattr(page, "next_cursor", None)
+        if isinstance(items, dict):
+            items = items.get("items") or items.get("files") or []
+        return list(items or []), (str(cursor) if cursor not in (None, "") else None)
+
+    def _list_provider_dir(
+        self, provider_obj: Any, session: Any, dir_id: str, *, limit: int = 200
+    ) -> list[Any]:
+        list_dir = getattr(provider_obj, "list_dir", None)
+        if not callable(list_dir):
+            return []
+        items: list[Any] = []
+        cursor: Optional[str] = None
+        seen_cursors: set[str] = set()
+        for _ in range(200):
+            try:
+                page = list_dir(session, str(dir_id), cursor=cursor, limit=limit)
+            except TypeError:
+                page = list_dir(session, str(dir_id))
+            batch, next_cursor = self._coerce_dir_items(page)
+            items.extend(batch)
+            if not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        return items
+
+    @staticmethod
+    def _entry_field(item: Any, *names: str, default: Any = None) -> Any:
+        if isinstance(item, dict):
+            for name in names:
+                if item.get(name) is not None:
+                    return item.get(name)
+            return default
+        for name in names:
+            value = getattr(item, name, None)
+            if value is not None:
+                return value
+        return default
+
+    def _resolve_provider_dir_id(
+        self, provider_obj: Any, session: Any, target_path: str
+    ) -> str:
+        path = validate_target_path(target_path or "/")
+        if path == "/":
+            return "0"
+        find_by_path = getattr(provider_obj, "find_by_path", None)
+        if callable(find_by_path):
+            try:
+                found = find_by_path(session, path)
+            except Exception:
+                found = None
+            if found is not None:
+                if isinstance(found, str):
+                    return found
+                found_id = self._entry_field(found, "file_id", "id", "cid", default="")
+                is_dir = self._entry_field(found, "is_dir", default=True)
+                if found_id not in (None, "") and bool(is_dir):
+                    return str(found_id)
+        # 回退：从根目录按路径逐级匹配
+        current_id = "0"
+        for segment in [seg for seg in path.split("/") if seg]:
+            matched = None
+            for item in self._list_provider_dir(provider_obj, session, current_id):
+                name = str(self._entry_field(item, "name", "file_name", default="") or "")
+                is_dir = bool(self._entry_field(item, "is_dir", default=False))
+                if is_dir and name == segment:
+                    matched = item
+                    break
+            if matched is None:
+                raise TransferServiceError(f"目标目录不存在: {path}", 4204)
+            matched_id = self._entry_field(matched, "file_id", "id", "cid", default="")
+            if matched_id in (None, ""):
+                raise TransferServiceError(f"目标目录缺少 ID: {path}", 4204)
+            current_id = str(matched_id)
+        return current_id
+
+    def list_remote_video_files(
+        self,
+        *,
+        provider: str = "p115",
+        account_id: Optional[str] = None,
+        target_path: str = "/",
+        media_type: str = "tv",
+        title: str = "",
+        original_title: str = "",
+        season: Optional[int] = None,
+        max_depth: int = 4,
+    ) -> list[dict[str, Any]]:
+        """递归列出订阅目标目录（及片名/季子目录）下的实际视频文件。"""
+        from ..search.matching import is_video_filename, normalize_title
+
+        provider_hint = str(provider or "p115").strip().lower() or "p115"
+        try:
+            account = self._select_account(account_id, provider_hint=provider_hint)
+        except TransferServiceError:
+            accounts = [a for a in self._accounts() if a.get("enabled")]
+            if provider_hint:
+                accounts = [a for a in accounts if a.get("provider") == provider_hint] or accounts
+            if account_id:
+                matched = [a for a in accounts if a.get("id") == str(account_id)]
+                accounts = matched or accounts
+            if not accounts:
+                raise
+            account = accounts[0]
+        provider_obj = self._get_provider(account["provider"], account["id"])
+        session = self._resolve_session(account["provider"], account["id"])
+        base_path = validate_target_path(target_path or "/")
+        if not str(target_path or "").strip():
+            cfg = self.transfer_config
+            if str(media_type or "").lower() == "tv":
+                base_path = validate_target_path(
+                    str(cfg.get("tv_target_path") or "").strip()
+                    or str(cfg.get("default_target_path") or "/")
+                )
+            elif str(media_type or "").lower() == "movie":
+                base_path = validate_target_path(
+                    str(cfg.get("movie_target_path") or "").strip()
+                    or str(cfg.get("default_target_path") or "/")
+                )
+            else:
+                base_path = validate_target_path(str(cfg.get("default_target_path") or "/"))
+        base_id = self._resolve_provider_dir_id(provider_obj, session, base_path)
+        title_keys = [
+            key for key in (
+                normalize_title(title), normalize_title(original_title),
+            ) if key
+        ]
+        base_segments = [seg for seg in base_path.split("/") if seg]
+        base_relevant = bool(
+            title_keys and base_segments
+            and any(key in normalize_title(base_segments[-1]) for key in title_keys)
+        )
+        results: list[dict[str, Any]] = []
+        seen_files: set[str] = set()
+
+        def add_file(item: Any, parent_path: str) -> None:
+            name = str(self._entry_field(item, "name", "file_name", default="") or "")
+            if not name or not is_video_filename(name):
+                return
+            fid = str(self._entry_field(item, "file_id", "id", "cid", default="") or "")
+            key = fid or f"{parent_path}/{name}"
+            if key in seen_files:
+                return
+            seen_files.add(key)
+            results.append({
+                "file_id": fid,
+                "name": name,
+                "is_dir": False,
+                "size_bytes": _safe_int(
+                    self._entry_field(item, "size", "size_bytes", "file_size", default=0), 0
+                ),
+                "path": f"{parent_path.rstrip('/')}/{name}" if parent_path else name,
+            })
+
+        def dir_relevant(name: str) -> bool:
+            child_norm = normalize_title(name)
+            if any(key in child_norm or (child_norm and child_norm in key) for key in title_keys):
+                return True
+            if title_keys and season not in (None, "", 0):
+                try:
+                    s = int(season)
+                except (TypeError, ValueError):
+                    s = 0
+                if s and re.search(
+                    rf"(?:S0?{s}(?!\d)|Season[\s._-]*0?{s}(?!\d)|第\s*0?{s}\s*季)",
+                    name, re.IGNORECASE,
+                ):
+                    return True
+            return False
+
+        def scan(dir_id: str, dir_path: str, depth: int, inherited: bool) -> None:
+            if depth > max_depth:
+                return
+            entries = self._list_provider_dir(provider_obj, session, dir_id)
+            root_filter = bool(not inherited and depth == 0 and title_keys and not base_relevant)
+            has_matching_child = False
+            if root_filter:
+                for item in entries:
+                    if not bool(self._entry_field(item, "is_dir", default=False)):
+                        continue
+                    name = str(self._entry_field(item, "name", "file_name", default="") or "")
+                    if dir_relevant(name):
+                        has_matching_child = True
+                        break
+            for item in entries:
+                is_dir = bool(self._entry_field(item, "is_dir", default=False))
+                name = str(self._entry_field(item, "name", "file_name", default="") or "")
+                if not is_dir:
+                    if root_filter and has_matching_child:
+                        name_norm = normalize_title(name)
+                        if not any(key in name_norm for key in title_keys):
+                            continue
+                    add_file(item, dir_path)
+                    continue
+                child_path = f"{dir_path.rstrip('/')}/{name}" if dir_path else name
+                if inherited or base_relevant or dir_relevant(name):
+                    child_id = self._entry_field(item, "file_id", "id", "cid", default="")
+                    if child_id not in (None, ""):
+                        scan(str(child_id), child_path, depth + 1, True)
+
+        scan(base_id, "", 0, base_relevant)
+        return results
+
+    # ------------------------------------------------------------------
     # 目标目录解析
     # ------------------------------------------------------------------
     def _resolve_target_cid(self, payload: dict[str, Any]) -> Optional[str]:
@@ -695,8 +1031,9 @@ class TransferService:
                 f"{resource_type}|{share_url}|{password}".encode("utf-8")
             ).hexdigest()
 
-        # 1) 去重跳过
-        if conflict_policy == "skip":
+        # 1) 去重跳过（同分享增量追更明确声明 incremental 时允许再次转存新文件）
+        incremental_transfer = bool(data.get("incremental"))
+        if conflict_policy == "skip" and not incremental_transfer:
             existing = self.store.find_successful_transfer(
                 provider, account["id"], parsed.share_code or "", effective_path
             )

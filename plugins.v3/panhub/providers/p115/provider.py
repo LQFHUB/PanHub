@@ -1441,11 +1441,15 @@ class P115Provider(CloudProvider):
         session: AuthSession,
         source_url: str,
         receive_code: str = "",
+        cid: str = "",
     ) -> ShareSnapshot:
-        """解析分享链接并返回 115 share/snap 快照，供上层转存预览调用。"""
+        """解析分享链接并返回 115 share/snap 快照，供上层转存预览调用。
+
+        传入 ``cid`` 时展开分享内对应子目录（用于订阅增量追更检查分享文件列表）。
+        """
         self._bind_session_cookie(session)
         share_code, password = P115ShareService.parse_link(source_url, receive_code)
-        return self._share_service().snapshot(share_code, password)
+        return self._share_service().snapshot(share_code, password, cid=cid)
 
     def _resolve_target_dir_id(self, session: AuthSession, source: TransferRequest) -> str:
         target_dir_id = getattr(source, "target_dir_id", None)

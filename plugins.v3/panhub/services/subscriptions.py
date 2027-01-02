@@ -21,8 +21,16 @@ from typing import Any, Callable, Optional
 
 from ..search.aggregator import CLOUD_TYPE_VALUES
 from ..search.link_check import MAX_BATCH, link_checker
-from ..search.matching import infer_media_type, parse_quality_info, parse_size_bytes, title_matches
+from ..search.matching import (
+    infer_media_type,
+    is_video_filename,
+    parse_episode_numbers,
+    parse_quality_info,
+    parse_size_bytes,
+    title_matches,
+)
 from ..search.types import SearchRequest
+from .tmdb_episodes import TmdbEpisodeClient
 
 try:  # 相对导入（作为插件包加载）
     from ..core.logging import logger
@@ -137,8 +145,14 @@ def _normalize_str_list(value: Any) -> list[str]:
     raise SubscriptionError("关键词参数必须是字符串列表", 4301)
 
 
-def normalize_quality_rules(value: Any) -> dict[str, Any]:
-    """规范化画质/洗版规则，兼容 dict / JSON 字符串。"""
+def normalize_quality_rules(
+    value: Any, *, media_type: Optional[str] = None
+) -> dict[str, Any]:
+    """规范化画质/洗版规则，兼容 dict / JSON 字符串。
+
+    - v0.9.0 起 ``upgrade_enabled`` 默认 ``False``（默认不洗版）；
+    - 电影订阅默认 ``prefer_4k=True`` / ``prefer_remux=True``，优先 Remux 与 4K。
+    """
     if value in (None, ""):
         raw: dict[str, Any] = {}
     elif isinstance(value, str):
@@ -154,12 +168,36 @@ def normalize_quality_rules(value: Any) -> dict[str, Any]:
     min_raw = str(raw.get("min_quality") or "").strip().lower()
     if min_raw not in _QUALITY_ALIASES:
         raise SubscriptionError(f"无效的最低画质: {min_raw}", 4301)
+    prefer_default = str(media_type or "").strip().lower() == "movie"
     return {
-        "prefer_4k": bool(raw.get("prefer_4k", False)),
-        "prefer_remux": bool(raw.get("prefer_remux", False)),
+        "prefer_4k": bool(raw.get("prefer_4k", prefer_default)),
+        "prefer_remux": bool(raw.get("prefer_remux", prefer_default)),
         "min_quality": _QUALITY_ALIASES[min_raw],
-        "upgrade_enabled": bool(raw.get("upgrade_enabled", True)),
+        "upgrade_enabled": bool(raw.get("upgrade_enabled", False)),
     }
+
+
+def _normalize_episode_list(value: Any, field_name: str) -> list[int]:
+    """规范化集号列表（支持列表或逗号字符串），仅允许正整数集号。"""
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        text = value.strip().strip("[]")
+        raw_items = [part.strip() for part in text.replace("，", ",").split(",") if part.strip()]
+    elif isinstance(value, (list, tuple, set)):
+        raw_items = list(value)
+    else:
+        raise SubscriptionError(f"{field_name} 必须是整数列表", 4301)
+    episodes: set[int] = set()
+    for item in raw_items:
+        try:
+            ep = int(item)
+        except (TypeError, ValueError) as exc:
+            raise SubscriptionError(f"{field_name} 包含无效集号: {item}", 4301) from exc
+        if ep <= 0:
+            raise SubscriptionError(f"{field_name} 集号必须为正整数: {item}", 4301)
+        episodes.add(ep)
+    return sorted(episodes)
 
 
 def subscription_dedupe_key(
@@ -229,12 +267,15 @@ class SubscriptionService:
         transfer_service: Any,
         *,
         notification: Optional[Callable[[str, str, str], None]] = None,
+        tmdb_client: Optional[Any] = None,
     ) -> None:
         self.config = config
         self.store = store
         self.search_service = search_service
         self.transfer_service = transfer_service
         self.notification = notification
+        self.tmdb_client = tmdb_client
+        self._manual_total_ids: set[str] = set()
         try:
             self.store.ensure_initialized()
         except Exception:
@@ -333,7 +374,65 @@ class SubscriptionService:
             raise SubscriptionError(f"无效的订阅状态: {status}", 4301)
         enabled = status == "active"
 
-        quality_rules = normalize_quality_rules(data.get("quality_rules"))
+        quality_rules = normalize_quality_rules(
+            data.get("quality_rules"), media_type=media_type
+        )
+
+        raw_start = data.get("start_episode")
+        if raw_start in (None, ""):
+            start_episode = _safe_int(
+                existing.get("start_episode") if existing else 1, 1
+            ) or 1
+        else:
+            try:
+                start_episode = int(raw_start)
+            except (TypeError, ValueError) as exc:
+                raise SubscriptionError("start_episode 必须为 >= 1 的正整数", 4301) from exc
+            if start_episode < 1:
+                raise SubscriptionError("start_episode 必须为 >= 1 的正整数", 4301)
+
+        raw_total = data.get("total_episodes")
+        if raw_total in (None, ""):
+            total_episodes = _safe_int(
+                existing.get("total_episodes") if existing else 0, 0
+            )
+        else:
+            try:
+                total_episodes = int(raw_total)
+            except (TypeError, ValueError) as exc:
+                raise SubscriptionError("total_episodes 必须为 >= 0 的整数", 4301) from exc
+            if total_episodes < 0:
+                raise SubscriptionError("total_episodes 必须为 >= 0 的整数", 4301)
+
+        if "collected_episodes" in data and data.get("collected_episodes") not in (None, ""):
+            try:
+                collected_episodes = int(data.get("collected_episodes"))
+            except (TypeError, ValueError) as exc:
+                raise SubscriptionError("collected_episodes 必须为 >= 0 的整数", 4301) from exc
+            if collected_episodes < 0:
+                raise SubscriptionError("collected_episodes 必须为 >= 0 的整数", 4301)
+        else:
+            collected_episodes = _safe_int(
+                existing.get("collected_episodes") if existing else 0, 0
+            )
+
+        if "downloaded_episodes" in data:
+            downloaded_episodes = _normalize_episode_list(
+                data.get("downloaded_episodes"), "downloaded_episodes"
+            )
+        elif existing is not None:
+            downloaded_episodes = list(existing.get("downloaded_episodes") or [])
+        else:
+            downloaded_episodes = []
+
+        if "missing_episodes" in data:
+            missing_episodes = _normalize_episode_list(
+                data.get("missing_episodes"), "missing_episodes"
+            )
+        elif existing is not None:
+            missing_episodes = list(existing.get("missing_episodes") or [])
+        else:
+            missing_episodes = []
 
         min_size_mb = _safe_int(data.get("min_size_mb"), _safe_int(cfg.get("min_size_mb"), 0))
         max_size_mb = _safe_int(data.get("max_size_mb"), _safe_int(cfg.get("max_size_mb"), 0))
@@ -372,6 +471,11 @@ class SubscriptionService:
             "min_size_mb": min_size_mb,
             "max_size_mb": max_size_mb,
             "enabled": enabled,
+            "total_episodes": total_episodes,
+            "start_episode": start_episode,
+            "collected_episodes": collected_episodes,
+            "downloaded_episodes": downloaded_episodes,
+            "missing_episodes": missing_episodes,
         }
         if existing is None:
             record["best_quality_score"] = 0
@@ -426,10 +530,234 @@ class SubscriptionService:
     def get(self, sub_id: str) -> Optional[dict[str, Any]]:
         return self.store.get_subscription(str(sub_id))
 
+    # ------------------------------------------------------------------
+    # TMDB 季总集数 / 115 实际集数核对
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _effective_tv_season(sub: dict[str, Any]) -> int:
+        raw = sub.get("season")
+        if raw in (None, ""):
+            return 1
+        try:
+            season = int(raw)
+        except (TypeError, ValueError):
+            return 1
+        return season if season >= 0 else 1
+
+    def _resolve_tmdb_client(self) -> Any:
+        if self.tmdb_client is None:
+            self.tmdb_client = TmdbEpisodeClient(self.config)
+        return self.tmdb_client
+
+    def _fetch_tmdb_episode_count(
+        self, sub: dict[str, Any], *, use_cache: bool = True
+    ) -> int:
+        """查询 TMDB 该季总集数；任何异常安全回退为 0，绝不中断追更。"""
+        try:
+            client = self._resolve_tmdb_client()
+        except Exception as exc:
+            logger.warning("[PanHub] TMDB 客户端初始化失败，跳过总集数查询: %s", exc)
+            return 0
+        tmdb_id = sub.get("tmdb_id")
+        try:
+            tmdb_id = int(tmdb_id) if tmdb_id not in (None, "") else None
+        except (TypeError, ValueError):
+            tmdb_id = None
+        season = self._effective_tv_season(sub)
+        title = str(sub.get("title") or "")
+        year = sub.get("year")
+        fetched = None
+        for method_name in (
+            "fetch_season_episode_count",
+            "get_season_episode_count",
+            "fetch_total_episodes",
+        ):
+            fn = getattr(client, method_name, None)
+            if not callable(fn):
+                continue
+            try:
+                fetched = fn(
+                    tmdb_id=tmdb_id, season=season,
+                    title=title, year=year, use_cache=use_cache,
+                )
+            except TypeError:
+                try:
+                    fetched = fn(tmdb_id, season, title=title, year=year)
+                except Exception as exc:
+                    logger.warning(
+                        "[PanHub] TMDB 季总集数查询失败（安全回退）: title=%s error=%s",
+                        title, exc,
+                    )
+                    return 0
+            except Exception as exc:
+                logger.warning(
+                    "[PanHub] TMDB 季总集数查询失败（安全回退）: title=%s error=%s",
+                    title, exc,
+                )
+                return 0
+            break
+        if fetched is None:
+            return 0
+        try:
+            count = int(fetched)
+        except (TypeError, ValueError):
+            return 0
+        if count > 0:
+            logger.info(
+                "[PanHub] TMDB 季总集数获取成功: title=%s tmdb_id=%s season=%s total_episodes=%s",
+                title, tmdb_id, season, count,
+            )
+        return count if count > 0 else 0
+
+    def _apply_tmdb_total_if_needed(
+        self, record: dict[str, Any], *, allow_when_positive: bool = False,
+        use_cache: bool = True,
+    ) -> None:
+        if str(record.get("media_type") or "").lower() != "tv":
+            return
+        current_total = _safe_int(record.get("total_episodes"), 0)
+        if current_total > 0 and not allow_when_positive:
+            return
+        try:
+            count = self._fetch_tmdb_episode_count(record, use_cache=use_cache)
+        except Exception:
+            count = 0
+        if count > 0:
+            record["total_episodes"] = count
+
+    def collect_existing_episodes(self, sub: dict[str, Any]) -> list[int]:
+        """从 115 目标转存目录（含片名/季子目录）核对实际已落盘视频集号。"""
+        fn = getattr(self.transfer_service, "list_remote_video_files", None)
+        if not callable(fn):
+            return []
+        season = self._effective_tv_season(sub)
+        try:
+            files = fn(
+                provider=str(sub.get("provider") or "p115"),
+                account_id=sub.get("account_id") or None,
+                target_path=str(sub.get("target_path") or ""),
+                media_type=str(sub.get("media_type") or "tv"),
+                title=str(sub.get("title") or ""),
+                original_title=str(sub.get("original_title") or ""),
+                season=season,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[PanHub] 115 目标目录实际集数核对失败（跳过本次核对）: title=%s error=%s",
+                sub.get("title") or "", exc,
+            )
+            return []
+        episodes: set[int] = set()
+        for entry in files or []:
+            if isinstance(entry, str):
+                name = entry
+            elif isinstance(entry, dict):
+                if entry.get("is_dir"):
+                    continue
+                name = str(entry.get("name") or entry.get("file_name") or "")
+            else:
+                if bool(getattr(entry, "is_dir", False)):
+                    continue
+                name = str(getattr(entry, "name", "") or "")
+            if not name or not is_video_filename(name):
+                continue
+            episodes.update(parse_episode_numbers(name, season=season))
+        return sorted(episodes)
+
+    def _apply_collected_state(
+        self,
+        sub: dict[str, Any],
+        existing_eps: list[int],
+        *,
+        persist: bool = True,
+    ) -> bool:
+        """根据实际已存在的集号更新收集进度；齐集时返回 True 并结束订阅。"""
+        sub_id = str(sub.get("id") or "")
+        total_episodes = _safe_int(sub.get("total_episodes"), 0)
+        start_episode = max(1, _safe_int(sub.get("start_episode"), 1))
+        existing_set = {int(ep) for ep in existing_eps if int(ep) > 0}
+        target_set: set[int] = set()
+        if total_episodes > 0:
+            target_set = set(range(start_episode, total_episodes + 1))
+            missing = sorted(target_set - existing_set)
+            collected = len(target_set & existing_set)
+        else:
+            missing = []
+            collected = len(existing_set)
+        downloaded = sorted(existing_set)
+        completed = bool(
+            total_episodes > 0
+            and target_set
+            and target_set.issubset(existing_set)
+        )
+        updates: dict[str, Any] = {
+            "total_episodes": total_episodes,
+            "start_episode": start_episode,
+            "collected_episodes": collected,
+            "downloaded_episodes": downloaded,
+            "missing_episodes": missing,
+        }
+        sub.update(updates)
+        if completed:
+            already_completed = (
+                str(sub.get("status") or "").lower() == "completed"
+                and not bool(sub.get("enabled"))
+            )
+            sub["status"] = "completed"
+            sub["enabled"] = False
+            updates["status"] = "completed"
+            updates["enabled"] = False
+            if not already_completed:
+                logger.info(
+                    "[PanHub] 剧集齐集自动结束订阅: sub_id=%s title=%s season=%s "
+                    "start_episode=%s total_episodes=%s collected=%s",
+                    sub_id,
+                    sub.get("title") or "",
+                    self._effective_tv_season(sub),
+                    start_episode,
+                    total_episodes,
+                    collected,
+                )
+        if persist and sub_id:
+            try:
+                self.store.update_subscription_stats(sub_id, **updates)
+            except Exception:
+                logger.warning(
+                    "[PanHub] 更新订阅剧集进度失败: sub_id=%s", sub_id, exc_info=True,
+                )
+        return completed
+
+    def refresh_tv_progress(
+        self,
+        sub: dict[str, Any],
+        *,
+        refresh_tmdb: bool = False,
+        allow_positive_total: bool = True,
+        use_cache: bool = True,
+        persist: bool = True,
+    ) -> tuple[list[int], bool]:
+        """刷新剧集总集数并核对 115 实际集数，返回 ``(existing_eps, completed)``。"""
+        if refresh_tmdb:
+            self._apply_tmdb_total_if_needed(
+                sub, allow_when_positive=allow_positive_total, use_cache=use_cache,
+            )
+        existing = self.collect_existing_episodes(sub)
+        completed = self._apply_collected_state(sub, existing, persist=persist)
+        return existing, completed
+
     def create(self, payload: dict[str, Any]) -> dict[str, Any]:
         record = self._normalize_payload(payload, existing=None)
+        explicit_total = (
+            "total_episodes" in (payload or {})
+            and (payload or {}).get("total_episodes") not in (None, "")
+            and _safe_int((payload or {}).get("total_episodes"), 0) > 0
+        )
+        self._apply_tmdb_total_if_needed(record, allow_when_positive=False)
         self._ensure_unique_dedupe(record["dedupe_key"])
-        return self.store.upsert_subscription(record)
+        created = self.store.upsert_subscription(record)
+        if explicit_total and created.get("id"):
+            self._manual_total_ids.add(str(created["id"]))
+        return created
 
     def update(self, sub_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         existing = self.store.get_subscription(str(sub_id))
@@ -459,6 +787,11 @@ class SubscriptionService:
             "min_size_mb": existing.get("min_size_mb"),
             "max_size_mb": existing.get("max_size_mb"),
             "enabled": existing.get("enabled"),
+            "total_episodes": existing.get("total_episodes"),
+            "start_episode": existing.get("start_episode"),
+            "collected_episodes": existing.get("collected_episodes"),
+            "downloaded_episodes": existing.get("downloaded_episodes"),
+            "missing_episodes": existing.get("missing_episodes"),
         }
         # status / enabled 联动
         if "status" in patch and patch.get("status") not in (None, ""):
@@ -485,8 +818,53 @@ class SubscriptionService:
             elif key in merged:
                 merged[key] = value
         record = self._normalize_payload(merged, existing=existing)
+        explicit_total = (
+            "total_episodes" in patch
+            and patch.get("total_episodes") not in (None, "")
+        )
+        identity_changed = (
+            str(existing.get("tmdb_id") or "") != str(record.get("tmdb_id") or "")
+            or str(existing.get("season") or "") != str(record.get("season") or "")
+        )
+        if str(record.get("media_type") or "").lower() == "tv":
+            if explicit_total:
+                if _safe_int(record.get("total_episodes"), 0) <= 0:
+                    self._apply_tmdb_total_if_needed(record, allow_when_positive=False)
+            elif identity_changed:
+                # TMDB ID 或季号变化：旧总集数失效，重新按新季查询
+                record["total_episodes"] = 0
+                self._apply_tmdb_total_if_needed(record, allow_when_positive=False)
+            elif _safe_int(record.get("total_episodes"), 0) <= 0:
+                self._apply_tmdb_total_if_needed(record, allow_when_positive=False)
+        # 修改 start_episode 扩大目标区间（如改小）/ total_episodes 增大时，
+        # 若此前已 completed 则自动重新激活追更。
+        status_patch_explicit = (
+            ("status" in patch and patch.get("status") not in (None, ""))
+            or ("enabled" in patch and patch.get("enabled") is not None)
+        )
+        if (
+            not status_patch_explicit
+            and str(existing.get("status") or "").lower() == "completed"
+        ):
+            old_start = max(1, _safe_int(existing.get("start_episode"), 1))
+            new_start = max(1, _safe_int(record.get("start_episode"), 1))
+            old_total = _safe_int(existing.get("total_episodes"), 0)
+            new_total = _safe_int(record.get("total_episodes"), 0)
+            if new_start < old_start or new_total > old_total:
+                record["status"] = "active"
+                record["enabled"] = True
+                logger.info(
+                    "[PanHub] 订阅目标区间扩大，重新激活追更: sub_id=%s title=%s "
+                    "start_episode=%s->%s total_episodes=%s->%s",
+                    sub_id, record.get("title") or "",
+                    old_start, new_start, old_total, new_total,
+                )
         self._ensure_unique_dedupe(record["dedupe_key"], exclude_id=str(sub_id))
         record["id"] = str(sub_id)
+        if explicit_total and _safe_int(record.get("total_episodes"), 0) > 0:
+            self._manual_total_ids.add(str(sub_id))
+        elif identity_changed or ("total_episodes" in patch and patch.get("total_episodes") in (0, "0")):
+            self._manual_total_ids.discard(str(sub_id))
         return self.store.upsert_subscription(record)
 
     def delete(self, sub_id: str) -> bool:
@@ -581,6 +959,154 @@ class SubscriptionService:
         }
         return record, dedupe_key
 
+    def _make_transfer_payload(
+        self,
+        sub: dict[str, Any],
+        candidate: dict[str, Any],
+        *,
+        sub_id: str,
+        sub_title: str,
+        sub_media: str,
+        sub_year: Any,
+        sub_season: Any,
+        sub_provider: str,
+        hit_id: str,
+        extra: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        share_url = str(candidate.get("share_url") or candidate.get("url") or "")
+        payload = {
+            "url": share_url,
+            "password": candidate.get("password") or "",
+            "title": candidate.get("title") or sub_title,
+            "resource_type": candidate.get("resource_type") or candidate.get("cloud_type") or "115",
+            "provider": candidate.get("provider") or sub_provider,
+            "account_id": sub.get("account_id") or None,
+            "target_path": sub.get("target_path") or None,
+            "media_type": candidate.get("_media_type") or sub_media,
+            "year": candidate.get("year") if candidate.get("year") is not None else sub_year,
+            "season": candidate.get("season") if candidate.get("season") is not None else sub_season,
+            "size_bytes": int(candidate.get("_size_bytes") or 0),
+            "source": "subscription",
+            "source_channel": candidate.get("source_channel") or candidate.get("channel") or "",
+            "source_url": candidate.get("source_url") or candidate.get("message_url") or "",
+            "subscription_id": sub_id,
+            "hit_id": hit_id,
+        }
+        if extra:
+            payload.update(extra)
+        return payload
+
+    @staticmethod
+    def _preview_file_entries(preview: Any) -> list[dict[str, Any]]:
+        if isinstance(preview, dict):
+            files = preview.get("files") or []
+        else:
+            files = getattr(preview, "files", None) or []
+        entries: list[dict[str, Any]] = []
+        for item in files or []:
+            if isinstance(item, dict):
+                entries.append({
+                    "file_id": str(item.get("file_id") or item.get("id") or ""),
+                    "name": str(item.get("name") or item.get("file_name") or ""),
+                    "is_dir": bool(item.get("is_dir", False)),
+                })
+            else:
+                entries.append({
+                    "file_id": str(getattr(item, "file_id", "") or ""),
+                    "name": str(getattr(item, "name", "") or ""),
+                    "is_dir": bool(getattr(item, "is_dir", False)),
+                })
+        return entries
+
+    def _inspect_incremental_share(
+        self,
+        sub: dict[str, Any],
+        share_url: str,
+        password: str,
+        existing_eps: list[int],
+    ) -> dict[str, Any]:
+        """检查同分享链接是否包含目标区间内的新剧集，返回可精准转存的 file_id 列表。"""
+        list_fn = getattr(self.transfer_service, "list_share_files", None)
+        preview_fn = getattr(self.transfer_service, "preview", None)
+        if not callable(list_fn) and not callable(preview_fn):
+            return {"available": False}
+        account_id = sub.get("account_id") or None
+        try:
+            if callable(list_fn):
+                preview = list_fn(share_url, password, account_id)
+            else:
+                preview = preview_fn(share_url, password, account_id)
+        except TypeError:
+            try:
+                if callable(list_fn):
+                    preview = list_fn(share_url, password)
+                else:
+                    preview = preview_fn(share_url, password)
+            except Exception as exc:
+                logger.warning(
+                    "[PanHub] 分享快照查询失败，跳过同分享增量检查: sub_id=%s error=%s",
+                    sub.get("id") or "", exc,
+                )
+                return {"available": False, "error": str(exc)}
+        except Exception as exc:
+            logger.warning(
+                "[PanHub] 分享快照查询失败，跳过同分享增量检查: sub_id=%s error=%s",
+                sub.get("id") or "", exc,
+            )
+            return {"available": False, "error": str(exc)}
+        entries = self._preview_file_entries(preview)
+        season = self._effective_tv_season(sub)
+        share_eps: set[int] = set()
+        episode_files: list[tuple[set[int], str]] = []
+        for entry in entries:
+            if entry.get("is_dir"):
+                continue
+            name = entry.get("name") or ""
+            if not name or not is_video_filename(name):
+                continue
+            eps = set(parse_episode_numbers(name, season=season))
+            if not eps:
+                continue
+            share_eps.update(eps)
+            file_id = str(entry.get("file_id") or "")
+            if file_id:
+                episode_files.append((eps, file_id))
+        existing_set = {int(ep) for ep in existing_eps if int(ep) > 0}
+        total_episodes = _safe_int(sub.get("total_episodes"), 0)
+        start_episode = max(1, _safe_int(sub.get("start_episode"), 1))
+        new_eps = {ep for ep in share_eps - existing_set if ep >= start_episode}
+        if total_episodes > 0:
+            new_eps = {ep for ep in new_eps if ep <= total_episodes}
+        file_ids: list[str] = []
+        for eps, fid in episode_files:
+            if eps & new_eps and fid not in file_ids:
+                file_ids.append(fid)
+        return {
+            "available": True,
+            "share_episodes": sorted(share_eps),
+            "new_episodes": sorted(new_eps),
+            "file_ids": file_ids,
+        }
+
+    def _mark_movie_completed(self, sub: dict[str, Any], *, reason: str) -> None:
+        sub_id = str(sub.get("id") or "")
+        already = str(sub.get("status") or "").lower() == "completed" and not bool(sub.get("enabled"))
+        sub["status"] = "completed"
+        sub["enabled"] = False
+        if sub_id:
+            try:
+                self.store.update_subscription_stats(sub_id, status="completed", enabled=False)
+            except Exception:
+                logger.warning(
+                    "[PanHub] 更新订阅完成状态失败: sub_id=%s", sub_id, exc_info=True,
+                )
+        if not already:
+            logger.info(
+                "[PanHub] 电影订阅转存完成且未开启洗版，自动结束追更: "
+                "sub_id=%s title=%s reason=%s",
+                sub_id, sub.get("title") or "", reason,
+            )
+
     def _run_one(
         self,
         sub: dict[str, Any],
@@ -598,11 +1124,65 @@ class SubscriptionService:
         sub_year = sub.get("year")
         sub_season = sub.get("season")
         sub_provider = str(sub.get("provider") or "p115").strip().lower() or "p115"
-        rules = normalize_quality_rules(sub.get("quality_rules") or {})
-        upgrade_enabled = bool(rules.get("upgrade_enabled", True))
+        is_tv = sub_media == "tv"
+        rules = normalize_quality_rules(
+            sub.get("quality_rules") or {}, media_type=sub_media
+        )
+        upgrade_enabled = bool(rules.get("upgrade_enabled", False))
         min_quality_rank = _QUALITY_RANK.get(_QUALITY_ALIASES.get(rules.get("min_quality", ""), ""), 0)
         min_size_mb = _safe_int(sub.get("min_size_mb"), 0)
         max_size_mb = _safe_int(sub.get("max_size_mb"), 0)
+
+        best_quality = _safe_int(sub.get("best_quality_score"), 0)
+        best_episodes = _safe_int(sub.get("best_episode_count"), 0)
+        transferred_total = _safe_int(sub.get("transferred_count"), 0)
+        hit_count_total = _safe_int(sub.get("hit_count"), 0)
+        run_count = _safe_int(sub.get("run_count"), 0) + 1
+
+        # 追更前：剧集订阅刷新 TMDB 季总集数并核对 115 目标目录实际文件，
+        # 若旧目标区间已齐集则立即 completed 并结束追更，不再搜索。
+        existing_eps: set[int] = set()
+        completed_flag = False
+        if is_tv:
+            allow_positive_refresh = True
+            current_total = _safe_int(sub.get("total_episodes"), 0)
+            if current_total > 0 and sub_id in self._manual_total_ids:
+                allow_positive_refresh = False
+            existing_list, completed_before = self.refresh_tv_progress(
+                sub, refresh_tmdb=True,
+                allow_positive_total=allow_positive_refresh,
+                use_cache=True, persist=True,
+            )
+            existing_eps = set(existing_list)
+            if completed_before:
+                finished = _now()
+                self.store.update_subscription_stats(
+                    sub_id,
+                    run_count=run_count,
+                    hit_count=hit_count_total,
+                    transferred_count=transferred_total,
+                    best_quality_score=best_quality,
+                    best_episode_count=best_episodes,
+                    last_run_at=finished,
+                    last_run_status="success",
+                    last_error=None,
+                )
+                updated_sub = self.store.get_subscription(sub_id) or sub
+                return {
+                    "sub_id": sub_id,
+                    "searched": 0,
+                    "matched": 0,
+                    "transferred": 0,
+                    "hits": [],
+                    "errors": [],
+                    "status": "success",
+                    "completed": True,
+                    "skipped_duplicate": 0,
+                    "skipped_lower_quality": 0,
+                    "skipped_invalid": 0,
+                    "skipped_no_new_episodes": 0,
+                    "subscription": updated_sub,
+                }
 
         # 搜索关键词：仅使用 title 或显式 keywords，绝不拼接年份
         keywords = sub_keywords or [sub_title]
@@ -614,6 +1194,7 @@ class SubscriptionService:
         new_hits_count = 0
         skipped_duplicate = 0
         skipped_lower_quality = 0
+        skipped_no_new_episodes = 0
         hits: list[dict[str, Any]] = []
         candidates: list[dict[str, Any]] = []
 
@@ -651,69 +1232,137 @@ class SubscriptionService:
                 candidates.append(item_dict)
             searched += len(raw_items)
 
-        # 预过滤 + 画质评分
-        scored: list[dict[str, Any]] = []
-        for item in candidates:
+        # 预过滤 + 画质评分（核心匹配与规则过滤分开，保留匹配池用于防滤空兜底）
+        matched_core: list[dict[str, Any]] = []
+
+        def evaluate_candidate(item: dict[str, Any], *, relaxed: bool) -> Optional[dict[str, Any]]:
             title = str(item.get("title") or "")
             if not title:
-                continue
+                return None
             tags = list(item.get("tags") or [])
             description = str(item.get("description") or "")
             item_media = str(item.get("media_type") or "").strip().lower()
             if not item_media:
                 item_media = infer_media_type(title, tags)
             if sub_media in {"movie", "tv"} and item_media in {"movie", "tv"} and item_media != sub_media:
-                continue
+                return None
             if not title_matches(
                 match_titles, title, year=sub_year, season=sub_season
             ):
-                continue
+                return None
+            item["_media_type"] = item_media or sub_media
+            if item not in matched_core:
+                matched_core.append(item)
             haystack = " ".join([title, description, *[str(t) for t in tags]]).lower()
-            if exclude_keywords and any(ex in haystack for ex in exclude_keywords):
-                continue
+            # relaxed 模式放宽非核心画质/体积/排除标签限制，只保留核心影片匹配
+            if not relaxed and exclude_keywords and any(ex in haystack for ex in exclude_keywords):
+                return None
             size_bytes = _safe_int(item.get("size_bytes"), 0)
             if size_bytes <= 0 and item.get("size_text"):
                 size_bytes = parse_size_bytes(item.get("size_text"))
             size_mb = (size_bytes / (1024 * 1024)) if size_bytes > 0 else 0.0
-            if size_mb > 0 and min_size_mb > 0 and size_mb < min_size_mb:
-                continue
-            if size_mb > 0 and max_size_mb > 0 and size_mb > max_size_mb:
-                continue
+            if not relaxed:
+                if size_mb > 0 and min_size_mb > 0 and size_mb < min_size_mb:
+                    return None
+                if size_mb > 0 and max_size_mb > 0 and size_mb > max_size_mb:
+                    return None
             info = parse_quality_info(title, tags)
             resolution = str(info.get("resolution") or "")
             medium = str(info.get("medium") or "")
+            dynamic_range = str(info.get("dynamic_range") or "")
             quality_score = int(info.get("quality_score") or 0)
             episode_count = int(info.get("episode_count") or 0)
-            if min_quality_rank > 0 and _resolution_rank(resolution) < min_quality_rank:
-                continue
+            if not relaxed and min_quality_rank > 0 and _resolution_rank(resolution) < min_quality_rank:
+                return None
+            # 电影候选显式加权：4K Remux 最高，其次 4K 与 Remux，明显高于 1080p WEB-DL/WEBRip
+            if (item_media or sub_media) == "movie":
+                if resolution == "2160p" and medium == "remux":
+                    quality_score += 160
+                elif resolution == "2160p":
+                    quality_score += 80
+                elif medium == "remux":
+                    quality_score += 60
             if rules.get("prefer_4k") and resolution == "2160p":
                 quality_score += 40
             if rules.get("prefer_remux") and medium == "remux":
                 quality_score += 40
+            # 排序核心优先级：Remux > HDR(DV/HDR10+/HDR10) > 4K(2160p)
+            priority_score = 0
+            if medium == "remux":
+                priority_score += 300
+            if dynamic_range:
+                priority_score += 200
+            if resolution == "2160p":
+                priority_score += 100
             item["_quality_score"] = quality_score
+            item["_priority_score"] = priority_score
             item["_episode_count"] = episode_count
             item["_resolution"] = resolution
+            item["_dynamic_range"] = dynamic_range
+            item["_medium"] = medium
             item["_size_bytes"] = size_bytes
             item["_media_type"] = item_media or sub_media
-            scored.append(item)
+            return item
 
-        # 质量高 / 集数多的候选优先处理
-        scored.sort(
-            key=lambda x: (int(x.get("_quality_score") or 0), int(x.get("_episode_count") or 0)),
-            reverse=True,
-        )
+        def sort_candidates(items: list[dict[str, Any]]) -> None:
+            # 先按 Remux / HDR / 4K 档位，再按文件体积降序（核心次级条件），
+            # 同档同体积再比较质量分与集数；绝不因帧率标注进行过滤。
+            items.sort(
+                key=lambda x: (
+                    int(x.get("_priority_score") or 0),
+                    int(x.get("_size_bytes") or 0),
+                    int(x.get("_quality_score") or 0),
+                    int(x.get("_episode_count") or 0),
+                ),
+                reverse=True,
+            )
+
+        scored = []
+        for item in candidates:
+            evaluated = evaluate_candidate(item, relaxed=False)
+            if evaluated is not None:
+                item["_strict_scored"] = True
+                scored.append(evaluated)
+        sort_candidates(scored)
 
         # 转存前按当次验活结果实时过滤明确失效链接（不持久化黑名单）：
         # 仅跳过 invalid，valid 与 unknown 均保留，验活异常时降级保留全部候选。
         scored, skipped_invalid = self._prefilter_invalid_candidates(sub_id, scored)
 
-        best_quality = _safe_int(sub.get("best_quality_score"), 0)
-        best_episodes = _safe_int(sub.get("best_episode_count"), 0)
-        transferred_total = _safe_int(sub.get("transferred_count"), 0)
-        hit_count_total = _safe_int(sub.get("hit_count"), 0)
-        run_count = _safe_int(sub.get("run_count"), 0) + 1
+        # 防滤空兜底：规则过滤（含画质/体积/排除标签/失效链接过滤）后无候选，
+        # 但原始搜索中仍有匹配影片的资源时，放宽非核心限制按
+        # 「Remux / HDR / 4K → 体积较大」择优，绝不因过严规则导致什么都下载不到。
+        if not scored and matched_core:
+            fallback_candidates: list[dict[str, Any]] = []
+            for item in matched_core:
+                if item.get("_strict_scored"):
+                    continue
+                evaluated = evaluate_candidate(item, relaxed=True)
+                if evaluated is not None:
+                    fallback_candidates.append(evaluated)
+            sort_candidates(fallback_candidates)
+            fallback_candidates, fallback_invalid = self._prefilter_invalid_candidates(
+                sub_id, fallback_candidates,
+            )
+            if fallback_candidates:
+                logger.info(
+                    "[PanHub] 订阅规则过滤后无可用候选，触发防滤空兜底选片: "
+                    "sub_id=%s title=%s matched=%d fallback_candidates=%d invalid=%d "
+                    "selected=%s size=%s",
+                    sub_id, sub_title, len(matched_core), len(fallback_candidates),
+                    fallback_invalid,
+                    fallback_candidates[0].get("title") or "-",
+                    int(fallback_candidates[0].get("_size_bytes") or 0),
+                )
+                scored = fallback_candidates
+                skipped_invalid += fallback_invalid
+            else:
+                logger.info(
+                    "[PanHub] 订阅规则过滤后无可用候选，已尝试防滤空兜底但无有效匹配资源: "
+                    "sub_id=%s title=%s matched=%d fallback_invalid=%d",
+                    sub_id, sub_title, len(matched_core), fallback_invalid,
+                )
 
-        is_tv = sub_media == "tv"
         eff_auto_transfer = (
             bool(auto_transfer)
             if auto_transfer is not None
@@ -727,27 +1376,142 @@ class SubscriptionService:
             episode_count = int(candidate.get("_episode_count") or 0)
 
             # 1) 同链接去重：先插入 hit；已存在返回 None
-            hit_record, _dedupe = self._build_hit(
+            hit_record, dedupe_key = self._build_hit(
                 sub, candidate, keyword=keyword, status="new"
             )
+            existing_hit = self.store.find_subscription_hit(sub_id, dedupe_key)
             inserted = self.store.insert_subscription_hit(hit_record)
             if inserted is None:
+                existing_hit = existing_hit or self.store.find_subscription_hit(
+                    sub_id, dedupe_key
+                )
+                # v0.9.0：追更中的剧集同分享链接不再一刀切跳过，先查分享快照新增集数
+                if (
+                    is_tv
+                    and eff_auto_transfer
+                    and existing_hit is not None
+                    and str(existing_hit.get("status") or "") in {"transferred", "skipped_duplicate"}
+                ):
+                    share_url = str(candidate.get("share_url") or candidate.get("url") or "")
+                    share_password = str(candidate.get("password") or "")
+                    inc = self._inspect_incremental_share(
+                        sub, share_url, share_password, sorted(existing_eps),
+                    )
+                    if inc.get("available"):
+                        new_eps = list(inc.get("new_episodes") or [])
+                        now = _now()
+                        if not new_eps:
+                            self.store.update_subscription_hit(
+                                existing_hit["id"], last_seen_at=now,
+                            )
+                            logger.info(
+                                "[PanHub] 同分享链接无新增剧集，跳过转存: sub_id=%s title=%s "
+                                "share_code=%s existing=%s",
+                                sub_id, sub_title,
+                                candidate.get("share_code") or "-",
+                                sorted(existing_eps),
+                            )
+                            skipped_duplicate += 1
+                            skipped_no_new_episodes += 1
+                            continue
+                        if not share_url:
+                            errors.append("增量追更缺少可转存链接")
+                            skipped_duplicate += 1
+                            continue
+                        inc_payload = self._make_transfer_payload(
+                            sub, candidate,
+                            sub_id=sub_id, sub_title=sub_title, sub_media=sub_media,
+                            sub_year=sub_year, sub_season=sub_season,
+                            sub_provider=sub_provider, hit_id=str(existing_hit["id"]),
+                            extra={
+                                "file_ids": list(inc.get("file_ids") or []),
+                                "incremental": True,
+                                "new_episodes": new_eps,
+                            },
+                        )
+                        logger.info(
+                            "[PanHub] 同分享链接检测到新增剧集，执行增量转存: sub_id=%s "
+                            "title=%s new_episodes=%s files=%d",
+                            sub_id, sub_title, new_eps,
+                            len(inc_payload.get("file_ids") or []),
+                        )
+                        try:
+                            outcome = self.transfer_service.execute(inc_payload)
+                        except Exception as exc:
+                            message = str(getattr(exc, "message", "") or exc)
+                            errors.append(f"增量转存失败: {message}")
+                            self.store.update_subscription_hit(
+                                existing_hit["id"], status="failed", last_seen_at=now,
+                            )
+                            existing_hit["status"] = "failed"
+                            existing_hit["last_seen_at"] = now
+                            continue
+                        record = outcome.get("record") or {}
+                        duplicate = bool(outcome.get("duplicate")) or bool(outcome.get("skipped"))
+                        rec_status = str(record.get("status") or "")
+                        if duplicate or rec_status == "skipped":
+                            self.store.update_subscription_hit(
+                                existing_hit["id"], last_seen_at=now,
+                                transfer_id=record.get("id"),
+                            )
+                            skipped_duplicate += 1
+                            continue
+                        if rec_status == "success":
+                            transferred += 1
+                            transferred_total += 1
+                            best_episodes = max(best_episodes, max(new_eps))
+                            self.store.update_subscription_hit(
+                                existing_hit["id"], status="transferred",
+                                transfer_id=record.get("id"), last_seen_at=now,
+                            )
+                            existing_hit["status"] = "transferred"
+                            existing_hit["transfer_id"] = record.get("id")
+                            existing_hit["last_seen_at"] = now
+                            hits.append(existing_hit)
+                            sub_state = self.store.get_subscription(sub_id) or sub
+                            existing_list, tv_completed = self.refresh_tv_progress(
+                                sub_state, refresh_tmdb=False, persist=True,
+                            )
+                            existing_eps = set(existing_list)
+                            sub = sub_state
+                            if tv_completed:
+                                completed_flag = True
+                                break
+                        else:
+                            message = str(record.get("error_message") or "增量转存写入失败")
+                            errors.append(f"增量转存失败: {message}")
+                            self.store.update_subscription_hit(
+                                existing_hit["id"], status="failed",
+                                transfer_id=record.get("id"), last_seen_at=now,
+                            )
+                            existing_hit["status"] = "failed"
+                            existing_hit["transfer_id"] = record.get("id")
+                            existing_hit["last_seen_at"] = now
+                        continue
+                    # 无法查询分享快照时保持兼容：跳过重复链接
+                    skipped_duplicate += 1
+                    continue
                 skipped_duplicate += 1
                 continue
 
             existing_transferred = (
                 transferred_total > 0 or best_quality > 0 or best_episodes > 0
             )
-            is_better = quality_score > best_quality or (
-                (is_tv or candidate.get("_media_type") == "tv") and episode_count > best_episodes
-            )
-            if existing_transferred and not (upgrade_enabled and is_better):
-                self.store.update_subscription_hit(inserted["id"], status="skipped_lower_quality")
-                inserted["status"] = "skipped_lower_quality"
-                hits.append(inserted)
-                new_hits_count += 1
-                skipped_lower_quality += 1
-                continue
+            if existing_transferred:
+                if is_tv:
+                    allow_refresh = (
+                        episode_count > best_episodes
+                        or (upgrade_enabled and quality_score > best_quality)
+                    )
+                else:
+                    allow_refresh = upgrade_enabled and quality_score > best_quality
+                if not allow_refresh:
+                    self.store.update_subscription_hit(inserted["id"], status="skipped_lower_quality")
+                    inserted["status"] = "skipped_lower_quality"
+                    hits.append(inserted)
+                    new_hits_count += 1
+                    skipped_lower_quality += 1
+                    continue
 
             new_hits_count += 1
             hits.append(inserted)
@@ -760,24 +1524,12 @@ class SubscriptionService:
                 inserted["status"] = "failed"
                 errors.append("命中缺少可转存链接")
                 continue
-            transfer_payload = {
-                "url": share_url,
-                "password": candidate.get("password") or "",
-                "title": candidate.get("title") or sub_title,
-                "resource_type": candidate.get("resource_type") or candidate.get("cloud_type") or "115",
-                "provider": candidate.get("provider") or sub_provider,
-                "account_id": sub.get("account_id") or None,
-                "target_path": sub.get("target_path") or None,
-                "media_type": candidate.get("_media_type") or sub_media,
-                "year": candidate.get("year") if candidate.get("year") is not None else sub_year,
-                "season": candidate.get("season") if candidate.get("season") is not None else sub_season,
-                "size_bytes": int(candidate.get("_size_bytes") or 0),
-                "source": "subscription",
-                "source_channel": candidate.get("source_channel") or candidate.get("channel") or "",
-                "source_url": candidate.get("source_url") or candidate.get("message_url") or "",
-                "subscription_id": sub_id,
-                "hit_id": inserted["id"],
-            }
+            transfer_payload = self._make_transfer_payload(
+                sub, candidate,
+                sub_id=sub_id, sub_title=sub_title, sub_media=sub_media,
+                sub_year=sub_year, sub_season=sub_season,
+                sub_provider=sub_provider, hit_id=str(inserted["id"]),
+            )
             try:
                 outcome = self.transfer_service.execute(transfer_payload)
             except Exception as exc:
@@ -807,6 +1559,23 @@ class SubscriptionService:
                 )
                 inserted["status"] = "transferred"
                 inserted["transfer_id"] = record.get("id")
+                if is_tv:
+                    # 每次转存完成后核对 115 实际落盘集数，齐集自动结束订阅
+                    sub_state = self.store.get_subscription(sub_id) or sub
+                    existing_list, tv_completed = self.refresh_tv_progress(
+                        sub_state, refresh_tmdb=False, persist=True,
+                    )
+                    existing_eps = set(existing_list)
+                    sub = sub_state
+                    if tv_completed:
+                        completed_flag = True
+                        break
+                elif not upgrade_enabled:
+                    # 电影默认不洗版：成功转存后自动 completed，避免每小时重复扫描
+                    self._mark_movie_completed(
+                        sub, reason="transfer_success_upgrade_disabled",
+                    )
+                    completed_flag = True
             else:
                 message = str(record.get("error_message") or "转存写入失败")
                 errors.append(f"转存失败: {message}")
@@ -840,9 +1609,11 @@ class SubscriptionService:
             "hits": hits,
             "errors": errors,
             "status": last_status,
+            "completed": completed_flag,
             "skipped_duplicate": skipped_duplicate,
             "skipped_lower_quality": skipped_lower_quality,
             "skipped_invalid": skipped_invalid,
+            "skipped_no_new_episodes": skipped_no_new_episodes,
             "subscription": updated_sub,
         }
 

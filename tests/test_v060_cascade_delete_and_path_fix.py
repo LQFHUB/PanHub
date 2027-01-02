@@ -401,7 +401,7 @@ def test_cascade_config_store_v5_logs_stats_and_find_asset(tmp_path: Path):
 
     store = AssetStore(tmp_path / "cascade.db")
     store.initialize()
-    assert SCHEMA_VERSION == 5
+    assert SCHEMA_VERSION == 6
     tables = {row["name"] for row in store.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "cascade_delete_logs" in tables
     cols = {row["name"] for row in store.conn.execute("PRAGMA table_info(cascade_delete_logs)")}

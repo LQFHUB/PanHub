@@ -266,8 +266,8 @@ def test_asset_store_wal_and_versioned_migrations(tmp_path: Path):
     assert store.conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
     assert store.conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     versions = {row["version"] for row in store.conn.execute("SELECT version FROM schema_migrations")}
-    assert versions == {1, 2, 3, 4, 5}
-    assert SCHEMA_VERSION == 5
+    assert versions == {1, 2, 3, 4, 5, 6}
+    assert SCHEMA_VERSION == 6
 
     columns = {row["name"] for row in store.conn.execute("PRAGMA table_info(assets)")}
     assert {
@@ -281,7 +281,7 @@ def test_asset_store_wal_and_versioned_migrations(tmp_path: Path):
     # 幂等迁移
     store.initialize()
     versions_again = [row["version"] for row in store.conn.execute("SELECT version FROM schema_migrations")]
-    assert sorted(versions_again) == [1, 2, 3, 4, 5]
+    assert sorted(versions_again) == [1, 2, 3, 4, 5, 6]
     store.close()
     assert store._conn is None
 
