@@ -2,11 +2,26 @@
   <div class="panhub-subscriptions panhub-ui">
     <!-- 精简工具条 -->
     <div class="ph-card pa-3 mb-4">
+      <div class="ph-sub-types mb-3" role="group" aria-label="订阅类型">
+        <button
+          v-for="type in visibleTypes"
+          :key="type.value"
+          type="button"
+          class="ph-sub-type"
+          :aria-pressed="selectedType === type.value"
+          @click="selectType(type.value)"
+        >
+          <v-icon :icon="type.icon" size="16" aria-hidden="true" />
+          {{ type.title }}
+          <span class="ph-sub-type-count">{{ typeItems[type.value].length }}</span>
+        </button>
+      </div>
       <div class="d-flex flex-wrap align-center justify-space-between ga-3">
         <div class="d-flex flex-wrap align-center ga-2 flex-grow-1">
           <v-text-field
             v-model="filters.keyword"
             placeholder="搜索订阅标题或关键词"
+            aria-label="搜索订阅标题或关键词"
             prepend-inner-icon="mdi-magnify"
             density="compact"
             variant="outlined"
@@ -16,7 +31,7 @@
             @keyup.enter="fetchSubscriptions(1)"
           />
 
-          <div class="d-flex align-center ga-1">
+          <div class="d-flex flex-wrap align-center ga-1">
             <button
               v-for="opt in statusFilterOptions"
               :key="opt.value"
@@ -60,11 +75,11 @@
       <div class="text-caption text-medium-emphasis mt-2">正在加载追更订阅...</div>
     </div>
 
-    <div v-else-if="!filteredItems.length" class="ph-card pa-10 text-center">
+    <div v-else-if="!pageItems.length" class="ph-card pa-8 text-center">
       <v-avatar color="primary" variant="tonal" size="52" class="mb-3">
         <v-icon icon="mdi-bookmark-multiple-outline" size="26" />
       </v-avatar>
-      <div class="text-subtitle-1 font-weight-bold mb-1">暂无追更订阅</div>
+      <div class="text-subtitle-1 font-weight-bold mb-1">暂无{{ mediaTypeLabel(selectedType) }}订阅</div>
       <div class="text-caption text-medium-emphasis mb-4">
         可直接在「影视榜单」点击订阅，或在此手动创建追更规则。
       </div>
@@ -75,8 +90,8 @@
 
     <!-- 订阅卡片列表 -->
     <v-row v-else dense>
-      <v-col v-for="sub in filteredItems" :key="sub.id" cols="12" lg="6">
-        <div class="ph-card h-100 d-flex flex-column">
+      <v-col v-for="sub in pageItems" :key="sub.id" cols="12" lg="6">
+        <article class="ph-card h-100 d-flex flex-column" :aria-label="sub.title">
           <div class="pa-3 flex-grow-1">
             <div class="d-flex ga-3">
               <!-- 海报缩略图 -->
@@ -94,16 +109,10 @@
 
               <div class="flex-grow-1 ph-min-w-0">
                 <div class="d-flex align-center justify-space-between ga-2 mb-1">
-                  <div class="d-flex align-center ga-2 ph-min-w-0">
-                    <span class="text-subtitle-2 font-weight-bold text-truncate" :title="sub.title">
-                      {{ sub.title }}
-                    </span>
-                    <v-chip size="x-small" :color="statusColor(resolveStatus(sub))" variant="tonal">
-                      {{ statusLabel(resolveStatus(sub)) }}
-                    </v-chip>
-                  </div>
+                  <h3 class="text-subtitle-2 font-weight-bold text-truncate" :title="sub.title">{{ sub.title }}</h3>
                   <v-switch
                     :model-value="resolveStatus(sub) === 'active'"
+                    :aria-label="`启用${sub.title}追更`"
                     color="primary"
                     density="compact"
                     hide-details
@@ -115,13 +124,12 @@
 
                 <!-- 精简标签区 -->
                 <div class="d-flex flex-wrap ga-1 mb-2">
-                  <v-chip size="x-small" variant="outlined">
-                    {{ mediaTypeLabel(sub.media_type) }}
+                  <v-chip size="x-small" variant="outlined">{{ mediaTypeLabel(sub.media_type) }}</v-chip>
+                  <v-chip v-if="sub.media_type === 'tv' && sub.season" size="x-small" variant="tonal">第 {{ sub.season }} 季</v-chip>
+                  <v-chip size="x-small" :color="statusColor(resolveStatus(sub))" variant="tonal">
+                    {{ statusLabel(resolveStatus(sub)) }}
                   </v-chip>
                   <v-chip v-if="sub.year" size="x-small" variant="tonal">{{ sub.year }}</v-chip>
-                  <v-chip v-if="sub.season" size="x-small" variant="tonal">
-                    第 {{ sub.season }} 季
-                  </v-chip>
                   <v-chip
                     v-if="sub.quality_rules?.prefer_4k"
                     size="x-small"
@@ -142,7 +150,7 @@
 
                 <!-- 统计摘要 -->
                 <div class="d-flex flex-wrap ga-3 text-caption text-medium-emphasis">
-                  <span>目录：{{ sub.target_path || "默认目录" }}</span>
+                  <span class="ph-sub-path" :title="sub.target_path || undefined">目录：{{ sub.target_path || "默认目录" }}</span>
                   <span>命中 <strong>{{ sub.hit_count ?? 0 }}</strong></span>
                   <span>已转存 <strong class="text-success">{{ sub.transferred_count ?? 0 }}</strong></span>
                   <span v-if="sub.last_run_at">{{ formatTimestamp(sub.last_run_at) }}</span>
@@ -162,7 +170,7 @@
 
           <v-divider />
 
-          <div class="px-3 py-2 d-flex align-center ga-1">
+          <div class="px-3 py-2 d-flex flex-wrap align-center ga-1">
             <v-btn
               size="x-small"
               variant="tonal"
@@ -187,6 +195,7 @@
               icon="mdi-pencil-outline"
               variant="text"
               title="编辑订阅"
+              aria-label="编辑订阅"
               @click="openEditor(sub)"
             />
             <v-btn
@@ -195,21 +204,21 @@
               variant="text"
               color="error"
               title="删除订阅"
+              aria-label="删除订阅"
               :loading="deletingId === sub.id"
               @click="requestDelete(sub)"
             />
           </div>
-        </div>
+        </article>
       </v-col>
     </v-row>
 
-    <div v-if="totalPages > 1" class="d-flex justify-center mt-5">
+    <div v-if="!loading && totalPages > 1" class="d-flex justify-center mt-5">
       <v-pagination
         v-model="page"
         :length="totalPages"
-        :total-visible="7"
-        density="comfortable"
-        @update:model-value="fetchSubscriptions"
+        :total-visible="5"
+        density="compact"
       />
     </div>
 
@@ -247,7 +256,7 @@
             <v-col cols="6" sm="3">
               <v-select
                 v-model="editorDialog.form.media_type"
-                :items="MEDIA_TYPE_OPTIONS"
+                :items="editorTypes"
                 label="媒体类型"
                 density="compact"
                 variant="outlined"
@@ -275,7 +284,7 @@
                 hide-details="auto"
               />
             </v-col>
-            <v-col cols="6" sm="3">
+            <v-col v-if="editorDialog.form.media_type !== 'movie'" cols="6" sm="3">
               <v-text-field
                 v-model.number="editorDialog.form.season"
                 label="季数"
@@ -579,7 +588,6 @@ import {
 } from "../../api/http.js";
 import {
   CLOUD_TYPE_OPTIONS,
-  MEDIA_TYPE_OPTIONS,
   QUALITY_LEVEL_OPTIONS,
   SEARCH_SOURCE_OPTIONS,
   SUBSCRIPTION_STATUS_OPTIONS,
@@ -604,9 +612,11 @@ const togglingId = ref("");
 const deletingId = ref("");
 
 const items = ref([]);
-const total = ref(0);
+const selectedType = ref("movie");
 const page = ref(1);
 const pageSize = 20;
+const requestPageSize = 500;
+let listSeq = 0;
 const accounts = ref([]);
 const defaultAccountId = ref("");
 const dirPickerOpen = ref(false);
@@ -630,6 +640,12 @@ const statusFilterOptions = [
   { value: "completed", label: "已完成" },
 ];
 
+const subscriptionTypes = [
+  { value: "movie", title: "电影", icon: "mdi-movie-outline" },
+  { value: "tv", title: "电视剧", icon: "mdi-television" },
+  { value: "mixed", title: "混合", icon: "mdi-playlist-play" },
+];
+
 const hitStatusOptions = [
   { title: "新命中", value: "new" },
   { title: "已转存", value: "transferred" },
@@ -638,12 +654,12 @@ const hitStatusOptions = [
   { title: "转存失败", value: "failed" },
 ];
 
-function createEmptySubForm() {
+function createEmptySubForm(mediaType = "movie") {
   return {
     id: "",
     title: "",
     original_title: "",
-    media_type: "movie",
+    media_type: mediaType,
     status: "active",
     year: null,
     season: null,
@@ -675,6 +691,8 @@ const editorDialog = reactive({
   form: createEmptySubForm(),
 });
 
+const editorTypes = computed(() => subscriptionTypes.filter((type) => editorDialog.isEdit || type.value !== "mixed"));
+
 const hitsDialog = reactive({
   open: false,
   loading: false,
@@ -702,18 +720,34 @@ function onEditorDirSelected(sel) {
   editorTargetCid.value = sel.cid || "0";
 }
 
-const filteredItems = computed(() => {
-  if (filters.status === "all") return items.value;
-  return items.value.filter((sub) => resolveStatus(sub) === filters.status);
+const typeItems = computed(() => {
+  const groups = { movie: [], tv: [], mixed: [] };
+  for (const sub of items.value) {
+    if (filters.status !== "all" && resolveStatus(sub) !== filters.status) continue;
+    const type = sub.media_type || "movie";
+    (Object.hasOwn(groups, type) ? groups[type] : groups.mixed).push(sub);
+  }
+  return groups;
 });
+// 已有混合规则仍可管理，但新建默认只提供电影与电视剧。
+const visibleTypes = computed(() => subscriptionTypes.filter(({ value }) =>
+  value !== "mixed" || typeItems.value.mixed.length || selectedType.value === "mixed",
+));
+const selectedItems = computed(() => typeItems.value[selectedType.value]);
+const totalPages = computed(() => Math.max(1, Math.ceil(selectedItems.value.length / pageSize)));
+const pageItems = computed(() => selectedItems.value.slice((page.value - 1) * pageSize, page.value * pageSize));
+
+function selectType(type) {
+  if (type === selectedType.value) return;
+  selectedType.value = type;
+  page.value = 1;
+}
 
 function onStatusFilterChange(statusVal) {
   if (filters.status === statusVal) return;
   filters.status = statusVal;
   fetchSubscriptions(1);
 }
-
-const totalPages = computed(() => Math.max(1, Math.ceil((total.value || 0) / pageSize)));
 
 function getClient() {
   return createPanHubClient(props.api, props.pluginId);
@@ -735,9 +769,7 @@ function statusLabel(status) {
 }
 
 function mediaTypeLabel(type) {
-  if (type === "movie") return "电影";
-  if (type === "tv") return "剧集";
-  return "混合";
+  return subscriptionTypes.find(({ value }) => value === (type || "movie"))?.title || "混合";
 }
 
 function hitStatusColor(status) {
@@ -774,26 +806,36 @@ async function fetchAccounts() {
 }
 
 async function fetchSubscriptions(targetPage = page.value) {
-  page.value = typeof targetPage === "number" ? targetPage : 1;
+  const seq = ++listSeq;
+  page.value = targetPage;
   loading.value = true;
   try {
-    const params = { page: page.value, page_size: pageSize };
+    const client = getClient();
+    const params = { page_size: requestPageSize };
     if (filters.keyword?.trim()) params.keyword = filters.keyword.trim();
-    if (filters.status && filters.status !== "all") params.status = filters.status;
-    const data = await getClient().get("subscriptions", params);
-    items.value = Array.isArray(data.items) ? data.items : [];
-    total.value = data.total ?? items.value.length;
+    if (filters.status !== "all") params.status = filters.status;
+    // 现有 API 不能按媒体类型过滤；先读完匹配结果，再按类型计数、分页。
+    const result = [];
+    for (let requestPage = 1; ; requestPage++) {
+      const data = await client.get("subscriptions", { ...params, page: requestPage });
+      if (seq !== listSeq) return;
+      const batch = Array.isArray(data.items) ? data.items : [];
+      result.push(...batch);
+      if (!batch.length || result.length >= (data.total ?? result.length)) break;
+    }
+    items.value = result;
+    page.value = Math.min(page.value, totalPages.value);
   } catch (err) {
-    showError(extractErrorMessage(err, "加载订阅列表失败"));
+    if (seq === listSeq) showError(extractErrorMessage(err, "加载订阅列表失败"));
   } finally {
-    loading.value = false;
+    if (seq === listSeq) loading.value = false;
   }
 }
 
 function openEditor(sub) {
   if (!sub) {
     editorDialog.isEdit = false;
-    editorDialog.form = createEmptySubForm();
+    editorDialog.form = createEmptySubForm(selectedType.value === "tv" ? "tv" : "movie");
   } else {
     editorDialog.isEdit = true;
     editorDialog.form = {
@@ -839,7 +881,7 @@ async function saveEditor() {
       status: f.status || "active",
       enabled: f.status === "active",
       year: f.year ? Number(f.year) : null,
-      season: f.season ? Number(f.season) : null,
+      season: f.media_type !== "movie" && f.season ? Number(f.season) : null,
       tmdb_id: f.tmdb_id ? Number(f.tmdb_id) : null,
       douban_id: f.douban_id ? String(f.douban_id).trim() : null,
       keywords: f.keywords || [],
@@ -860,6 +902,7 @@ async function saveEditor() {
       success("订阅已更新");
     } else {
       await getClient().post("subscriptions", payload);
+      selectType(payload.media_type);
       success("订阅已创建");
     }
     editorDialog.open = false;
@@ -959,7 +1002,10 @@ function cancelHits() {
 }
 watch(() => hitsDialog.open, (open) => { if (!open) cancelHits(); }, { flush: "sync" });
 onDeactivated(() => { hitsDialog.open = false; });
-onScopeDispose(cancelHits);
+onScopeDispose(() => {
+  listSeq += 1;
+  cancelHits();
+});
 
 async function fetchHits(targetPage = 1) {
   if (!hitsDialog.sub?.id) return;
@@ -988,6 +1034,52 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.ph-sub-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ph-sub-type {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: rgba(var(--v-theme-on-surface), 0.75);
+}
+
+.ph-sub-type:hover,
+.ph-sub-type[aria-pressed="true"] {
+  background: rgba(var(--v-theme-primary), 0.08);
+  color: rgb(var(--v-theme-primary));
+}
+
+.ph-sub-type[aria-pressed="true"] {
+  border-color: rgba(var(--v-theme-primary), 0.24);
+}
+
+.ph-sub-type-count {
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: 10px;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  background: rgba(var(--v-theme-on-surface), 0.07);
+}
+
+.ph-sub-path {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ph-sub-poster {
   width: 56px;
   height: 82px;

@@ -442,18 +442,10 @@ export function normalizeConfig(raw) {
 
   const mwRaw = raw.mediawarp || {};
   const mwOverridesRaw = mwRaw.overrides || {};
-  const rawListenPort =
-    mwRaw.listen_port !== undefined && mwRaw.listen_port !== null && mwRaw.listen_port !== ""
-      ? Number(mwRaw.listen_port)
-      : mwOverridesRaw.server?.port !== undefined &&
-          mwOverridesRaw.server?.port !== null &&
-          mwOverridesRaw.server?.port !== ""
-        ? Number(mwOverridesRaw.server.port)
-        : base.mediawarp.listen_port;
-  const resolvedListenPort =
-    !Number.isNaN(rawListenPort) && rawListenPort >= 1 && rawListenPort <= 65535
-      ? Math.round(rawListenPort)
-      : base.mediawarp.listen_port;
+  const resolvedListenPort = [
+    mwOverridesRaw.Port, mwOverridesRaw.listen_port, mwOverridesRaw.server?.port, mwRaw.listen_port,
+  ].map(Number).find((port) => Number.isInteger(port) && port >= 1 && port <= 65535)
+    ?? base.mediawarp.listen_port;
   const chartsRaw = raw.charts && typeof raw.charts === "object" ? { ...raw.charts } : {};
   const resolvedMinRating =
     chartsRaw.min_rating !== undefined && chartsRaw.min_rating !== null && chartsRaw.min_rating !== ""
@@ -476,22 +468,14 @@ export function normalizeConfig(raw) {
 
   const legacyCustomRaw =
     mwOverridesRaw.custom && typeof mwOverridesRaw.custom === "object" ? mwOverridesRaw.custom : {};
-  const legacyBool = (value) => {
-    if (value && typeof value === "object") return Boolean(value.enable ?? value.Enable);
+  const legacyToggle = (value) => value && typeof value === "object" ? value.enable ?? value.Enable : value;
+  const resolveWebToggle = (key, legacyKey) => {
+    const value = mwOverridesRaw.Web?.[key] ?? mwOverridesRaw[`${legacyKey}_enable`]
+      ?? legacyToggle(legacyCustomRaw[`${legacyKey}_enable`]) ?? legacyToggle(legacyCustomRaw[legacyKey]);
+    if (value == null) return base.mediawarp.overrides.Web[key];
+    if (typeof value === "string") return /^(1|true|yes|on|enabled)$/i.test(value.trim());
     return Boolean(value);
   };
-  const resolvedWebExternal =
-    mwOverridesRaw.Web && mwOverridesRaw.Web.ExternalPlayerUrl !== undefined
-      ? Boolean(mwOverridesRaw.Web.ExternalPlayerUrl)
-      : legacyCustomRaw.external_player !== undefined
-        ? legacyBool(legacyCustomRaw.external_player)
-        : base.mediawarp.overrides.Web.ExternalPlayerUrl;
-  const resolvedWebTogether =
-    mwOverridesRaw.Web && mwOverridesRaw.Web.VideoTogether !== undefined
-      ? Boolean(mwOverridesRaw.Web.VideoTogether)
-      : legacyCustomRaw.video_together !== undefined
-        ? legacyBool(legacyCustomRaw.video_together)
-        : base.mediawarp.overrides.Web.VideoTogether;
   const cdRaw =
     raw.cascade_delete && typeof raw.cascade_delete === "object" ? raw.cascade_delete : {};
   const clampInt = (val, fallback, min, max = null) => {
@@ -597,8 +581,8 @@ export function normalizeConfig(raw) {
         Web: {
           ...base.mediawarp.overrides.Web,
           ...(mwOverridesRaw.Web || {}),
-          ExternalPlayerUrl: resolvedWebExternal,
-          VideoTogether: resolvedWebTogether,
+          ExternalPlayerUrl: resolveWebToggle("ExternalPlayerUrl", "external_player"),
+          VideoTogether: resolveWebToggle("VideoTogether", "video_together"),
         },
       },
     },

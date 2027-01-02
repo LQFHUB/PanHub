@@ -91,6 +91,24 @@ if (configFixture) {
     remote_path: "/影视", local_path: "/media/strm" }];
   config.search.tg_channels = ["legacy_channel", { username: "existing_channel", label: "已有中文名" }];
   config.search.pansou_timeout_seconds = 47;
+  Object.assign(config.gateway, {
+    enabled: false, sign_enabled: false, sign_secret: "***", token_ttl_seconds: 720,
+    link_cache_ttl_seconds: 45, cache_max_entries: 987, user_agent: "Fixture UA",
+    allowed_client_cidrs: ["192.0.2.0/24"],
+  });
+  Object.assign(config.mediawarp, {
+    managed: false, base_url: "http://legacy.invalid", config_dir: "/fixture/mediawarp",
+    binary_path: "/fixture/bin/mediawarp", emby_server_name: "MoviePilot Emby",
+    use_custom_emby: true, emby_host: "https://legacy-emby.invalid", emby_api_key: "***",
+    listen_port: 9099,
+    overrides: {
+      Port: 8098, server: { port: 8097, emby_url: "https://legacy-emby.invalid" },
+      proxy: { enable: false, instances: [{ api_key: "***", timeout: 15 }] },
+      strm: { enable: false }, custom: { external_player: { enable: false } },
+      Web: { VideoTogether: false, Head: "<meta name=fixture>" },
+      HTTPStrm: { FinalURL: false, PrefixList: ["/fixture/legacy-prefix"] },
+    },
+  });
   config.transfer.default_target_path = "/影视";
   config.transfer.default_target_cid = "1234567890123456789";
   config.transfer.movie_target_path = "/影视/电影";
@@ -123,6 +141,15 @@ const fixtureLibraries = [
 const sampleOverview = Array.from({ length: 9 }, (_, index) =>
   `第 ${index + 1} 幕。此合成示例用于本地验证影片详情、追更订阅以及从榜单发起网盘资源搜索。画面沿着夜色渐入海岸，街巷里的灯光逐一亮起。`,
 ).join("\n\n");
+const subscriptionFixture = fixtureParams.has("subscription-fixture");
+const fixtureSubscriptions = subscriptionFixture ? [
+  ...Array.from({ length: 21 }, (_, index) => ({
+    id: `movie-${index + 1}`, title: `电影订阅 ${index + 1}`, media_type: "movie", status: "active", season: 9,
+  })),
+  { id: "tv-1", title: "电视剧订阅：群星", media_type: "tv", status: "active", season: 2,
+    target_path: `/影视/${"LongFolderName".repeat(12)}` },
+  { id: "mixed-1", title: "历史混合规则", media_type: "mixed", status: "paused" },
+] : [];
 const mockApi = {
   async get(url, { params = {} } = {}) {
     if (/^media\/\d+$/.test(url)) {
@@ -143,6 +170,12 @@ const mockApi = {
         emby_library_names: fixtureLibraries[index] ?? [],
       }));
       return { code: 0, data: { items, page, total: 60, has_more: page === 1 } };
+    }
+    if (subscriptionFixture && url === "plugin/PanHub/subscriptions") {
+      const { keyword = "", status, page = 1, page_size = 50 } = params;
+      const matches = fixtureSubscriptions.filter((item) => item.title.includes(keyword) && (!status || item.status === status));
+      const size = Math.min(page_size, 8); // Force multiple API pages even with a small fixture.
+      return { code: 0, data: { items: matches.slice((page - 1) * size, page * size), total: matches.length } };
     }
     if (String(url).endsWith("search/options")) {
       return {
@@ -178,8 +211,10 @@ const mockApi = {
     return { code: 0, msg: "ok", data: { items: [], total: 0 } };
   },
   async post(url, body) {
-    if (url.endsWith("/subscriptions")) {
-      return { code: 0, data: { subscription: { id: "example-subscription" } } };
+    if (url === "plugin/PanHub/subscriptions") {
+      const subscription = { id: `example-subscription-${fixtureSubscriptions.length}`, ...body };
+      if (subscriptionFixture) fixtureSubscriptions.unshift(subscription);
+      return { code: 0, data: { subscription } };
     }
     if (url.endsWith("/search/query")) {
       const [source] = body.sources || ["pansou"];
@@ -236,5 +271,6 @@ const mockApi = {
 
 function onSave(payload) {
   devConfig.value = payload;
+  if (configFixture) window.dispatchEvent(new CustomEvent("panhub:config-saved", { detail: payload }));
 }
 </script>

@@ -10,7 +10,7 @@ import math
 import os
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -259,18 +259,7 @@ def desktop(page):
     expect(tabs).to_be_visible()
     assert tabs.get_by_role("tab").first.bounding_box()["height"] == 46
     tabs.get_by_role("tab", name="302 与 MediaWarp").click()
-    body = page.locator(".panhub-modal-body")
-    page.wait_for_function("""() => {
-      const node = document.querySelector('.panhub-modal-body');
-      return node.scrollHeight > node.clientHeight && !node.querySelector('.v-window--is-transitioning');
-    }""")
-    body.hover()
-    for _ in range(4):
-        page.mouse.wheel(0, 350)
-        page.wait_for_timeout(150)
-        if body.evaluate("node => node.scrollTop > 0"):
-            break
-    assert body.evaluate("node => node.scrollTop > 0")
+    expect(page.locator(".panhub-modal-body").get_by_label("302 反代监听端口")).to_be_visible()
     page.locator('button[value="page"]').click()
     expect(page.locator(".panhub-modal-shell")).to_be_visible()
 
@@ -612,6 +601,76 @@ def host_search(page):
     assert events() == ["其他输入", "结果页宿主搜索", "卸载后宿主搜索", "form-submit", "mobile-click"], events()
 
 
+def subscription_types(page):
+    page.goto(urljoin(BASE, '?subscription-fixture'))
+    page.get_by_role('button', name='侧栏订阅', exact=True).click()
+    view = page.locator('.panhub-subscriptions')
+    types = page.get_by_role('group', name='订阅类型')
+    movie = types.get_by_role('button', name='电影')
+    tv = types.get_by_role('button', name='电视剧')
+    mixed = types.get_by_role('button', name='混合')
+    expect(movie).to_have_text('电影 21')
+    expect(tv).to_have_text('电视剧 1')
+    expect(mixed).to_have_text('混合 1')
+    expect(movie).to_have_attribute('aria-pressed', 'true')
+    expect(view.get_by_role('article')).to_have_count(20)
+    expect(view.get_by_role('article', name='电视剧订阅：群星')).to_have_count(0)
+    expect(view.get_by_text('第 9 季', exact=True)).to_have_count(0)
+    no_overflow(page)
+    view.locator('.v-pagination').get_by_role('button').filter(has_text=re.compile(r'^2$')).click()
+    expect(view.get_by_role('article', name='电影订阅 21')).to_be_visible()
+    expect(view.get_by_role('article')).to_have_count(1)
+
+    def open_editor(type_title):
+        view.get_by_role('button', name='新建订阅', exact=True).first.click()
+        dialog = page.get_by_role('dialog').filter(has_text='新建追更订阅')
+        expect(dialog.locator('.v-select__selection').first).to_have_text(type_title)
+        assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+        return dialog
+
+    dialog = open_editor('电影')
+    expect(dialog.get_by_label('季数')).to_have_count(0)
+    dialog.get_by_role('button', name='取消', exact=True).click()
+    tv.click()
+    expect(tv).to_have_attribute('aria-pressed', 'true')
+    expect(view.get_by_role('article')).to_have_count(1)
+    card = view.get_by_role('article', name='电视剧订阅：群星')
+    expect(card.get_by_text('第 2 季', exact=True)).to_be_visible()
+    assert_icon(card.get_by_role('button', name='编辑订阅'))
+    assert_icon(card.get_by_role('button', name='删除订阅'))
+    no_overflow(page)
+    if SHOTS:
+        page.screenshot(path=Path(SHOTS) / f'subscription-{page.viewport_size["width"]}.png')
+    dialog = open_editor('电视剧')
+    dialog.get_by_label('订阅标题（纯片名）').fill('测试新建电视剧')
+    dialog.get_by_role('spinbutton', name='季数', exact=True).fill('3')
+    dialog.get_by_role('button', name='保存订阅').click()
+    expect(tv).to_have_text('电视剧 2')
+    expect(view.get_by_role('article', name='测试新建电视剧').get_by_text('第 3 季')).to_be_visible()
+    expect(movie).to_have_text('电影 21')
+    mixed.click()
+    expect(view.get_by_role('article', name='历史混合规则')).to_be_visible()
+
+    auto_chart = page.get_by_role('button', name='自动榜单', exact=True)
+    assert_icon(auto_chart)
+    auto_chart.click()
+    expect(page.get_by_text('暂无自动榜单订阅', exact=True)).to_be_visible()
+    follow = page.get_by_role('button', name='追更订阅', exact=True)
+    assert_icon(follow)
+    follow.click()
+    expect(mixed).to_have_attribute('aria-pressed', 'true')
+    movie.click()
+    search = view.get_by_role('textbox', name='搜索订阅标题或关键词')
+    search.fill('不存在的片名')
+    search.press('Enter')
+    expect(view.get_by_text('暂无电影订阅', exact=True)).to_be_visible()
+    expect(movie).to_have_text('电影 0')
+    tv.click()
+    expect(view.get_by_text('暂无电视剧订阅', exact=True)).to_be_visible()
+    expect(tv).to_have_text('电视剧 0')
+    no_overflow(page)
+
+
 def federation(page):
     def serve_asset(route):
         asset = DIST / Path(urlparse(route.request.url).path).name
@@ -673,6 +732,8 @@ with sync_playwright() as playwright:
                                  ("搜索控件和转存弹框", {"width": 1280, "height": 900}, search_controls),
                                  ("搜索控件和转存弹框（窄屏）", {"width": 390, "height": 844}, search_controls),
                                  ("宿主搜索", {"width": 1280, "height": 900}, host_search),
+                                 ("电影与电视剧订阅", {"width": 1280, "height": 900}, subscription_types),
+                                 ("电影与电视剧订阅（窄屏）", {"width": 390, "height": 844}, subscription_types),
                                  ("生产联邦", {"width": 1280, "height": 900}, federation)]:
         page = browser.new_page(viewport=viewport, has_touch=name == "触屏", is_mobile=name == "触屏")
         failures = []
